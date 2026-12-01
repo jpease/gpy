@@ -22,6 +22,7 @@ mod doorbell;
 mod git_hints;
 mod git_routing;
 mod incremental_oracle;
+mod language_due;
 
 fn make_theme_manager() -> Arc<ThemeManager> {
     Arc::new(ThemeManager::builtin("default").expect("theme manager"))

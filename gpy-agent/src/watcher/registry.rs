@@ -20,6 +20,10 @@ pub struct WatchRegistry {
     /// Watched git roots; mirrors `MultiRepoWatcher::watched_repos` keys and is
     /// used for longest-prefix event attribution.
     roots: Mutex<HashSet<PathBuf>>,
+    /// Watched roots whose working tree has a live recursive watch. The rest
+    /// (worktree watching off, the home directory, a watch the OS refused)
+    /// report changes inside their git directory only.
+    worktree_roots: Mutex<HashSet<PathBuf>>,
     /// See [`ExternalGitDirs`].
     external_gitdirs: RwLock<ExternalGitDirs>,
     /// See [`CommonGitDirs`].
@@ -45,6 +49,7 @@ impl WatchRegistry {
     pub(crate) fn with_ignore(ignore: filesystem::IgnoreCaches) -> Self {
         Self {
             roots: Mutex::new(HashSet::new()),
+            worktree_roots: Mutex::new(HashSet::new()),
             external_gitdirs: RwLock::new(ExternalGitDirs::new()),
             common_gitdirs: RwLock::new(CommonGitDirs::new()),
             config_paths: RwLock::new(HashSet::new()),
@@ -90,14 +95,33 @@ impl WatchRegistry {
     /// Drop every root in `roots` from the watched set, under one lock.
     pub(crate) fn remove_roots<'a>(&self, roots: impl IntoIterator<Item = &'a Path>) {
         let mut guard = self.roots.lock_or_recover();
+        let mut worktree_guard = self.worktree_roots.lock_or_recover();
         for root in roots {
             guard.remove(root);
+            worktree_guard.remove(root);
         }
     }
 
     /// Forget every watched root.
     pub(crate) fn clear_roots(&self) {
         self.roots.lock_or_recover().clear();
+        self.worktree_roots.lock_or_recover().clear();
+    }
+
+    /// Record whether the working tree of `root` has a live recursive watch.
+    /// The watcher calls this wherever it sets a repository's worktree state.
+    pub(crate) fn set_root_worktree_watched(&self, root: &Path, watched: bool) {
+        let mut guard = self.worktree_roots.lock_or_recover();
+        if !watched {
+            guard.remove(root);
+        } else if !guard.contains(root) {
+            guard.insert(root.to_path_buf());
+        }
+    }
+
+    /// Whether changes in the working tree of `root` are being reported.
+    pub(crate) fn root_worktree_watched(&self, root: &Path) -> bool {
+        self.worktree_roots.lock_or_recover().contains(root)
     }
 
     /// Whether `root` is a registered watched root.

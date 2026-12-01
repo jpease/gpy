@@ -100,6 +100,8 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
                 repo.git_dir = git_dir.to_path_buf();
                 repo.git_dir_id = dir_identity(git_dir);
                 repo.worktree = repo_watches.worktree;
+                self.registry
+                    .set_root_worktree_watched(git_root, repo.worktree == WorktreeWatch::Armed);
                 repo.armed = repo_watches.armed;
                 repo.last_arm_attempt = Instant::now();
                 // The stale watch may have missed changes before this one went live.
@@ -130,12 +132,14 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
         }
         let mut repos = self.watched_repos.lock_or_recover();
         if let Some(repo) = repos.get_mut(git_root) {
-            match restored {
-                Ok(repo_watches) => {
-                    repo.worktree = repo_watches.worktree;
-                    repo.armed = repo_watches.armed;
-                }
-                Err(_) => repo.armed.clear(),
+            if let Ok(repo_watches) = restored {
+                repo.worktree = repo_watches.worktree;
+                self.registry
+                    .set_root_worktree_watched(git_root, repo.worktree == WorktreeWatch::Armed);
+                repo.armed = repo_watches.armed;
+            } else {
+                repo.armed.clear();
+                self.registry.set_root_worktree_watched(git_root, false);
             }
             repo.last_arm_attempt = Instant::now();
             // Changes made while nothing was armed were never delivered.
@@ -316,6 +320,7 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
                     "watching the working tree of {} again",
                     git_root.display()
                 );
+                self.registry.set_root_worktree_watched(&git_root, true);
                 repo.armed.push(git_root);
                 repo.worktree = WorktreeWatch::Armed;
             }

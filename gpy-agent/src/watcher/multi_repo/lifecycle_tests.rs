@@ -251,6 +251,55 @@ fn degraded_repo_is_rearmed_when_another_repo_releases_its_watches() {
     );
 }
 
+/// The registry tells the language cache whether a working tree is being
+/// watched: not while its watch is degraded, again once re-armed, and not
+/// after the repository is released.
+#[test]
+fn registry_reports_a_worktree_watch_only_while_it_is_live() {
+    let (_temp, roots) = plain_repos(&["a", "b"]);
+    let degraded = roots.first().expect("repo a").clone();
+    let other = roots.get(1).expect("repo b").clone();
+    let failing = Arc::new(AtomicBool::new(true));
+    let failing_for_fault = Arc::clone(&failing);
+    let faulty_root = degraded.clone();
+    let watcher = recording_watcher(
+        test_registry(true),
+        Arc::new(move |path: &Path| {
+            (path == faulty_root && failing_for_fault.load(Ordering::SeqCst))
+                .then(|| Error::watcher("injected watch-limit failure (test)"))
+        }),
+    );
+
+    watcher
+        .attach_client(1, &degraded)
+        .expect("attach degraded");
+    watcher.attach_client(2, &other).expect("attach other");
+    assert!(!watcher.registry().root_worktree_watched(&degraded));
+    assert!(watcher.registry().root_worktree_watched(&other));
+
+    failing.store(false, Ordering::SeqCst);
+    watcher.unregister_client(2);
+    assert!(
+        watcher.registry().root_worktree_watched(&degraded),
+        "re-armed"
+    );
+    assert!(
+        !watcher.registry().root_worktree_watched(&other),
+        "released"
+    );
+}
+
+#[test]
+fn registry_reports_no_worktree_watch_when_worktree_watching_is_off() {
+    let (_temp, roots) = plain_repos(&["a"]);
+    let root = roots.first().expect("repo a").clone();
+    let watcher = recording_watcher(test_registry(false), no_fault());
+
+    watcher.attach_client(1, &root).expect("attach");
+
+    assert!(!watcher.registry().root_worktree_watched(&root));
+}
+
 /// A change made before a repo's watch is live (e.g. a checkout racing the
 /// shell's registration) has no event; arming queues one refresh after the
 /// watch call, and joining the live repo queues none.

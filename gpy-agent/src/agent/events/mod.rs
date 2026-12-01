@@ -246,30 +246,25 @@ fn detected_languages_for(
 ) -> Option<Vec<crate::language::DetectedLanguage>> {
     match mode {
         LanguageRefreshMode::Immediate => {
+            let seen = ctx.language_cache.stamp(root);
             let detected = detect_languages(ctx, root);
-            if let Some(signature) = ctx
+            let signature = ctx
                 .cache
                 .get(root)
-                .map(|status| git_status_signature(&status))
-            {
-                ctx.language_cache
-                    .set_with_signature(root, detected.clone(), signature);
-            } else {
-                ctx.language_cache.set(root, detected.clone());
-            }
+                .map(|status| git_status_signature(&status));
+            ctx.language_cache
+                .set_detected(root, detected.clone(), signature, seen);
             Some(detected)
         }
         LanguageRefreshMode::Throttled { signature } => {
             // Re-checked: another job may have refreshed this repo since scheduling.
-            if !ctx
-                .language_cache
-                .should_refresh(root, signature, LANGUAGE_REFRESH_INTERVAL)
-            {
+            if !language_refresh_due(ctx, root, signature) {
                 return None;
             }
+            let seen = ctx.language_cache.stamp(root);
             let detected = detect_languages(ctx, root);
             ctx.language_cache
-                .set_with_signature(root, detected.clone(), signature);
+                .set_detected(root, detected.clone(), Some(signature), seen);
             Some(detected)
         }
         LanguageRefreshMode::CachedOnly => ctx.language_cache.get(root),
@@ -505,6 +500,7 @@ fn refresh_repo_status_with<B: GitBackend>(
         Ok(Some(CompleteStatus {
             status: scanned,
             files,
+            head,
         })) => {
             debug_log!(
                 "agent",
@@ -523,6 +519,7 @@ fn refresh_repo_status_with<B: GitBackend>(
                     cache_write: CacheWriteOutcome::NotAttempted,
                 };
             };
+            ctx.language_cache.note_head(git_root, head.as_deref());
             let cache_write = write_status_caches(ctx, git_root, config, &status);
             RepoRefresh {
                 status: Some(status),
@@ -608,10 +605,7 @@ fn schedule_language_refresh_from_git_status(
 
     let signature = git_status_signature(status);
     // Pre-check; `refresh_language_for` re-checks when the job runs.
-    if !ctx
-        .language_cache
-        .should_refresh(repo_root, signature, LANGUAGE_REFRESH_INTERVAL)
-    {
+    if !language_refresh_due(ctx, repo_root, signature) {
         return;
     }
 
@@ -633,11 +627,23 @@ fn schedule_language_refresh_from_git_status(
     crate::ipc::handlers::spawn_detached(job);
 }
 
+/// Whether the detection cache wants `root` re-detected under `signature`.
+/// A repository whose working tree has no live watch never counts as quiet.
+fn language_refresh_due(ctx: &AgentContext, root: &Path, signature: u64) -> bool {
+    ctx.language_cache.should_refresh(
+        root,
+        signature,
+        LANGUAGE_REFRESH_INTERVAL,
+        ctx.watch_registry.root_worktree_watched(root),
+    )
+}
+
 /// What a git status says about the worktree's content, for re-detection
 /// gating: the file counts, plus the branch and upstream position, so a
 /// checkout or a fast-forward on a clean tree (counts unchanged) still
-/// re-detects once the refresh interval has passed. Changes this misses
-/// (a pull with no prior fetch) wait for the detection cache's age limit.
+/// re-detects once the refresh interval has passed. A commit that moves none
+/// of these (a pull with no prior fetch) is caught by the `HEAD` commit the
+/// detection cache tracks beside the signature.
 fn git_status_signature(status: &crate::git::RepositoryStatus) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (
@@ -659,6 +665,34 @@ fn git_status_signature(status: &crate::git::RepositoryStatus) -> u64 {
 /// `handle_file_event`, whose tests use an empty registry.
 fn git_event_lacks_subscriber(ctx: &AgentContext, event: &DebouncedEvent) -> bool {
     matches!(event.event, FileEvent::Git { .. }) && !ctx.registry.has_subscriber(&event.repo)
+}
+
+/// Tell the detection cache about a git event that reports a change in the
+/// working tree. The watcher callback runs this for every event, before it
+/// drops those no client subscribes to: the cache treats a repository as
+/// quiet only while nothing was reported, so it must hear of every report.
+fn note_worktree_change(ctx: &AgentContext, event: &DebouncedEvent) {
+    if let FileEvent::Git { paths } = &event.event
+        && touches_worktree(paths, &event.repo)
+    {
+        ctx.language_cache.note_worktree_change(&event.repo);
+    }
+}
+
+/// Whether a git event covers a path of the working tree, not only paths
+/// inside a git directory. A whole-repository event does: the watcher sends
+/// one whenever changes may have gone unreported (overflow, a watch that
+/// just went live, a client returning to a repository nobody subscribed to).
+fn touches_worktree(paths: &GitPaths, git_root: &Path) -> bool {
+    paths.as_slice().is_none_or(|changed| {
+        changed.iter().any(|path| {
+            path.strip_prefix(git_root).is_ok_and(|relative| {
+                !relative
+                    .components()
+                    .any(|component| component.as_os_str() == ".git")
+            })
+        })
+    })
 }
 
 #[cfg(test)]

@@ -513,6 +513,7 @@ impl NativeGitBackend {
         Ok(Some(CompleteStatus {
             status,
             files: parsed.files,
+            head: parsed.oid,
         }))
     }
 
