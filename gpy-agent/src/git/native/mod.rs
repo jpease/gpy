@@ -373,18 +373,9 @@ impl NativeGitBackend {
         .is_some()
     }
 
-    /// Count stash entries via `git stash list -z`; skipped when disabled.
+    /// Count stash entries; zero when the stash segment is off.
     fn get_stash_count(repo_path: &Path, stash_enabled: bool, deadline: Instant) -> u32 {
-        if !stash_enabled {
-            return 0;
-        }
-
-        run_git_until(repo_path, &["stash", "list", "-z"], deadline)
-            .ok()
-            .map_or_default(|output| {
-                u32::try_from(output.split('\0').filter(|entry| !entry.is_empty()).count())
-                    .unwrap_or(u32::MAX)
-            })
+        stash::StashSource::for_repo(repo_path, stash_enabled).count(repo_path, deadline)
     }
 
     /// Interactive-rebase progress: `msgnum` plus remaining `git-rebase-todo` lines.
@@ -767,6 +758,9 @@ mod untracked_guard;
 
 /// Rate-limited warning log for failed git commands.
 mod failure_log;
+
+/// Stash count from the reflog file, or from git on reftable.
+mod stash;
 
 #[cfg(test)]
 mod tests;
