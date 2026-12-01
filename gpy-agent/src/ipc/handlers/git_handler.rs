@@ -429,7 +429,7 @@ impl GitHandler {
                 job_spec.failures.remove(&job_spec.git_root);
             }
             let shared_result = match result {
-                Ok(Some(crate::git::CompleteStatus { status, files })) => {
+                Ok(Some(crate::git::CompleteStatus { status, files, .. })) => {
                     // `git_root` is already canonical.
                     let applied = if unwatched {
                         job_spec.cache.apply_unwatched_full_scan(

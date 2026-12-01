@@ -312,6 +312,8 @@ pub struct CompleteStatus {
     pub status: RepositoryStatus,
     /// Per-file statuses the summary was aggregated from.
     pub files: HashMap<PathBuf, FileStatus>,
+    /// Commit id of `HEAD`; `None` for an unborn branch.
+    pub head: Option<String>,
 }
 
 /// An incremental scan of named paths: their statuses and the

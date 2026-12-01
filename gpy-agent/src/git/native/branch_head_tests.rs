@@ -52,3 +52,23 @@ fn detached_head_short_hash_is_reused_per_commit() {
     .expect("the memo names the commit");
     assert_eq!(again, first);
 }
+
+#[test]
+fn full_scan_reports_the_head_commit_and_none_before_the_first() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let unborn = fs::canonicalize(dir.path()).expect("canonicalize temp dir");
+    let deadline = NativeGitBackend::default_deadline();
+    run_git_until(&unborn, &["init", "-q"], deadline).expect("git init");
+    let scan_head = |repo: &Path| {
+        NativeGitBackend::get_complete_status(repo, 0, false, Duration::from_secs(10))
+            .expect("scan should succeed")
+            .expect("repository should be found")
+            .head
+    };
+
+    assert_eq!(scan_head(&unborn), None);
+
+    let (_dir, repo) = init_test_repo();
+    let oid = run_git_until(&repo, &["rev-parse", "HEAD"], deadline).expect("rev-parse HEAD");
+    assert_eq!(scan_head(&repo), Some(oid));
+}

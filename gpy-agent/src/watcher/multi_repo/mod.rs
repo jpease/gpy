@@ -594,6 +594,8 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
             );
         }
 
+        self.registry
+            .set_root_worktree_watched(&root_key, repo_watches.worktree == WorktreeWatch::Armed);
         self.registry.insert_root(root_key);
     }
 

@@ -142,7 +142,7 @@ When a branch name exceeds the configured length, it will be truncated with an e
 
 Which indicators `icon_set` changes, and the glyphs each set uses: [`[git]`](configuration-reference.md#git) and [`[git.icons]`](configuration-reference.md#giticons).
 
-`stash_enabled = false` skips the `git stash list` call, so `$stash` is always empty.
+`stash_enabled = false` skips the stash count, so `$stash` is always empty.
 
 To override an individual glyph directly (independent of `icon_set`). A theme's own `*_icon` wins over these; icon precedence is described in the [Configuration Reference](configuration-reference.md#giticons):
 

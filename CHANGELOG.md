@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- With `language.detection_mode = "content"` or `"hybrid"`, the agent no longer re-walks every watched repository every 5 minutes. A repository whose working tree reported no change is re-walked once an hour; one that changed, or whose working tree is not watched, keeps the 5-minute limit. A commit, checkout or pull now re-detects after 30 seconds even when it moves no status count (before, a pull with no prior fetch waited for the 5-minute limit).
+- A content-mode language scan reads the tree once instead of twice, compiles its exclusion patterns once per agent instead of once per scan, and on macOS uses at most 4 threads instead of one per core. On a 16-core Mac a scan of 5,000 files went from 429 ms of CPU and 40 ms to 62 ms and 19 ms. The 20,000-file limit above which these modes fall back to `"markers"` now counts only files the scan visits, so vendored and documentation trees no longer count toward it.
+- The stash count is read from the stash reflog file instead of running `git stash list`, so a status refresh runs one git process instead of two (CPU per refresh 17.6 ms to 6.5 ms on a 100-file repository). Repositories on git's reftable backend still run `git stash list`.
+
 ## [0.12.2] - 2026-11-26
 
 ### Changed
