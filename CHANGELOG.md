@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
 ### Changed
 - With `language.detection_mode = "content"` or `"hybrid"`, the agent no longer re-walks every watched repository every 5 minutes. A repository whose working tree reported no change is re-walked once an hour; one that changed, or whose working tree is not watched, keeps the 5-minute limit. A commit, checkout or pull now re-detects after 30 seconds even when it moves no status count (before, a pull with no prior fetch waited for the 5-minute limit).
 - A content-mode language scan reads the tree once instead of twice, compiles its exclusion patterns once per agent instead of once per scan, and on macOS uses at most 4 threads instead of one per core. On a 16-core Mac a scan of 5,000 files went from 429 ms of CPU and 40 ms to 62 ms and 19 ms. The 20,000-file limit above which these modes fall back to `"markers"` now counts only files the scan visits, so vendored and documentation trees no longer count toward it.
@@ -1262,7 +1264,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
 [0.12.2]: https://github.com/jpease/gpy/releases/tag/v0.12.2
 [0.12.1]: https://github.com/jpease/gpy/releases/tag/v0.12.1
 [0.12.0]: https://github.com/jpease/gpy/releases/tag/v0.12.0

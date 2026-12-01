@@ -6,7 +6,7 @@ GPY is a personal project with one release line. Security fixes land on the late
 
 | Version | Supported |
 | ------- | --------- |
-| 0.12.x  | Yes       |
+| 0.13.x  | Yes       |
 
 ## Reporting a Vulnerability
 
