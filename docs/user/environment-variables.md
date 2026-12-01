@@ -74,7 +74,7 @@ Read by the agent. Each is off, or at the default shown, unless set.
 | `GPY_DISABLE_WATCHER` | off | A true value skips the git/language file watcher at agent startup. See [below](#gpy_disable_watcher). |
 | `GPY_THEME_WATCH_POLL_MS` | off | Positive integer: also poll the active theme's files on this interval; the theme is re-resolved only when a directory listing or plugin manifest changes. `0` or unset: notifications only. |
 | `GPY_CONFIG_WATCH_POLL_MS` | off | The same for `config.toml`, floored at the 1-second config debounce. The fix when editing the file never applies until `gpy restart`. |
-| `GPY_RECONCILE_INTERVAL_SECS` | `45` | Seconds between reconcile scans of all watched repositories; capped at `86400`. See [Prompt freshness](#prompt-freshness). |
+| `GPY_RECONCILE_INTERVAL_SECS` | `45` | Seconds between reconcile scans of all watched repositories; capped at `86400`. While unset, quiet repositories are scanned less often. See [Prompt freshness](#prompt-freshness). |
 | `GPY_WATCH_FORCE_POLL` | off | A true value starts the watchers on the polling backend with no health probe. See [below](#watcher-backends). |
 | `GPY_WATCH_PROBE_MS` | `2000` | Milliseconds the native watcher gets to deliver its probe event before polling replaces it. `0` disables the probe. |
 | `GPY_WATCH_POLL_MS` | `2000` | Interval of the polling backend, once armed or forced. See [below](#watcher-backends). |
@@ -137,4 +137,4 @@ Three timers decide how stale a segment can be:
 
 - **Shell, 5 s.** The shell shows a git entry the agent confirmed within `GPY_GIT_INSTANT_CACHE_TTL_SECONDS` (5 s) at once, and refreshes it in the background after that. The language entry uses `GPY_LANGUAGE_CACHE_TTL_SECONDS` (30 s).
 - **Agent, 30 s, 2 s and 150 ms.** The agent reuses its git status for 30 s from its last full scan, and never recomputes it within 150 ms of its previous update of any kind. A status scanned while the repository was unwatched (no live watch, `agent.live_updates = false`, or the watcher failed to start) is reused for up to 2 s instead of being rescanned every prompt; an invalidation or a full-scan change event ends that reuse at once. None of these values is tunable.
-- **Reconcile, 45 s.** `GPY_RECONCILE_INTERVAL_SECS` sets how often the agent rescans every watched repository to catch events the watcher missed.
+- **Reconcile, 45 s to 4.5 min.** The agent rescans watched repositories to catch events the watcher missed. A repository is rescanned every 45 s until a rescan finds nothing new; then, while its working tree is watched and nothing is reported, after 90 s, 3 min and every 4.5 min from there. A reported change, or a rescan that finds one, returns it to 45 s. A prompt still refreshes its git entry as described above, whatever the reconcile interval. Setting `GPY_RECONCILE_INTERVAL_SECS` rescans every watched repository at that interval, with no backoff.

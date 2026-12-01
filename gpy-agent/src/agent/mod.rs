@@ -55,6 +55,23 @@ fn reconcile_interval_secs() -> u64 {
         .min(MAX_RECONCILE_INTERVAL_SECS)
 }
 
+/// Most reconcile ticks a quiet repository goes between scans: 270 s at the
+/// default 45 s tick, the longest stretch of whole ticks within 5 minutes.
+const QUIET_RECONCILE_MAX_STRIDE: u32 = 6;
+
+/// How far the reconcile scan may back off a quiet repository, in ticks
+/// (see [`events::ReconcilePace`]): [`QUIET_RECONCILE_MAX_STRIDE`], or 1
+/// (every tick) when `GPY_RECONCILE_INTERVAL_SECS` is set, since whoever
+/// sets it asks for scans at that interval.
+fn reconcile_max_stride() -> u32 {
+    let (_, source) = crate::env_config::RECONCILE_INTERVAL_SECS.effective();
+    if source == crate::env_config::Source::Env {
+        1
+    } else {
+        QUIET_RECONCILE_MAX_STRIDE
+    }
+}
+
 /// Runs `scan_fn` over `repos` on a blocking thread (git status is a subprocess).
 /// Where panics unwind (debug and test builds; release aborts), a panic in
 /// `scan_fn` is logged, not propagated.
@@ -192,13 +209,16 @@ fn handle_clock_tick(
 
 /// Start a reconcile scan unless one is running (then just mark `pending`).
 /// Clears `in_flight` here if there is nothing to scan; otherwise
-/// [`run_reconcile_scan`] owns clearing it.
+/// [`run_reconcile_scan`] owns clearing it. Each pass scans the watched
+/// repositories that are due under [`events::ReconcilePace`], which backs a
+/// quiet repository off to every `max_stride`-th tick at most.
 fn spawn_reconcile_scan(
     ctx: &events::AgentContext,
     watcher_slot: &SharedWatcherSlot,
     config: Arc<crate::config::Config>,
     in_flight: &Arc<AtomicBool>,
     pending: &Arc<AtomicBool>,
+    max_stride: u32,
 ) {
     if in_flight.swap(true, Ordering::AcqRel) {
         pending.store(true, Ordering::Release);
@@ -209,10 +229,19 @@ fn spawn_reconcile_scan(
         return;
     }
 
-    let repos = watcher_slot
-        .lock_or_recover()
-        .as_ref()
-        .map_or_default(|w| w.watched_roots());
+    // Only a repository whose working tree has a live watch backs off:
+    // without one, this scan is all that notices a working-tree change.
+    let watcher_for_reconcile = Arc::clone(watcher_slot);
+    let pace = Arc::clone(&ctx.reconcile_pace);
+    let watch_registry = Arc::clone(&ctx.watch_registry);
+    let roots_fn = move || {
+        let watched = watcher_for_reconcile
+            .lock_or_recover()
+            .as_ref()
+            .map_or_default(|w| w.watched_roots());
+        pace.due(watched, |root| watch_registry.root_worktree_watched(root))
+    };
+    let repos = roots_fn();
     if repos.is_empty() {
         in_flight.store(false, Ordering::Release);
         return;
@@ -221,20 +250,18 @@ fn spawn_reconcile_scan(
     // Await the blocking scan in an outer task so a panic is logged and the
     // in-flight guard is always cleared.
     let reconcile_ctx = ctx.clone();
-    let watcher_for_reconcile = Arc::clone(watcher_slot);
     let in_flight_for_scan = Arc::clone(in_flight);
     let pending_for_scan = Arc::clone(pending);
     let scan_fn = move |scan_repos: Vec<PathBuf>| {
         for git_root in scan_repos {
+            let reports_before = reconcile_ctx.reconcile_pace.reports(&git_root);
             // Coalesce with watcher-dispatched scans of the same repo.
-            events::refresh_and_notify_coalesced(&reconcile_ctx, &git_root, &config, None);
+            let unchanged =
+                events::refresh_and_notify_coalesced(&reconcile_ctx, &git_root, &config, None);
+            reconcile_ctx
+                .reconcile_pace
+                .scanned(&git_root, unchanged, reports_before, max_stride);
         }
-    };
-    let roots_fn = move || {
-        watcher_for_reconcile
-            .lock_or_recover()
-            .as_ref()
-            .map_or_default(|w| w.watched_roots())
     };
     tokio::spawn(run_reconcile_scan(
         repos,
@@ -305,6 +332,7 @@ impl Agent {
             dispatch_guard: Arc::new(events::RepoRefreshCoordinator::default()),
             watch_registry,
             announce_gate: Arc::new(Mutex::new(())),
+            reconcile_pace: Arc::default(),
         };
 
         Self::setup_hot_reload(&ctx, &watcher_slot, watcher_config);
@@ -536,6 +564,7 @@ impl Agent {
         let reconcile_in_flight = Arc::new(AtomicBool::new(false));
         // Set when a tick is skipped mid-scan; consumed by the catch-up pass.
         let reconcile_pending = Arc::new(AtomicBool::new(false));
+        let reconcile_stride_max = reconcile_max_stride();
         let shutdown_tx = server.shutdown_sender();
         let mut server_task = tokio::spawn(async move { server.start().await });
         let mut shutdown_signal = startup::create_shutdown_signal();
@@ -626,6 +655,7 @@ impl Agent {
                             reconcile_config,
                             &reconcile_in_flight,
                             &reconcile_pending,
+                            reconcile_stride_max,
                         );
                     }
                 }

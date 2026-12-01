@@ -438,6 +438,7 @@ mod clock_tick_tests {
             dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
             watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
             announce_gate: Arc::new(Mutex::new(())),
+            reconcile_pace: Arc::default(),
         };
         (ctx, rings)
     }

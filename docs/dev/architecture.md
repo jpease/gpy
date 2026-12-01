@@ -292,7 +292,8 @@ The wire type `ipc::LanguageInfo` is also the domain type: `language/display.rs`
   (SIGINT/SIGTERM), `clock_timer` (1 s; a tick is a no-op while `agent.live_updates` is off),
   `pruning_timer` (60 s: prune dead clients, re-nudge shells) and
   `reconcile_timer` (45 s `DEFAULT_RECONCILE_INTERVAL_SECS`,
-  `GPY_RECONCILE_INTERVAL_SECS` override; a tick is a no-op while `live_updates` is off).
+  `GPY_RECONCILE_INTERVAL_SECS` override; a tick is a no-op while `live_updates` is off;
+  `events::ReconcilePace` skips ticks for quiet repositories, up to every 6th).
 - Git and language work runs in `spawn_blocking`.
 
 ### Watcher threads

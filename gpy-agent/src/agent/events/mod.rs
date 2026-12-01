@@ -19,10 +19,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod coalesce;
+mod pace;
 mod refresh;
 mod reload;
 pub use coalesce::RepoRefreshCoordinator;
 use coalesce::run_coalesced;
+pub use pace::ReconcilePace;
 pub(crate) use refresh::{config_refresh_required, git_repo_filter, git_segment_bg};
 pub(in crate::agent) use reload::{
     check_reloaded_theme, create_watcher, handle_config_reload, handle_theme_reload,
@@ -55,6 +57,8 @@ pub struct AgentContext {
     /// Held by each config or theme reload over its theme reload, so one
     /// theme change is seen as new, and rung for, by one path.
     pub announce_gate: Arc<Mutex<()>>,
+    /// Which watched repositories each reconcile tick scans.
+    pub reconcile_pace: Arc<ReconcilePace>,
 }
 
 /// Handle a debounced file system event.
@@ -301,12 +305,15 @@ struct RepoRefresh {
 /// Recompute a repo's git status, refresh caches, and notify clients when the
 /// status changed or a cache write recovered. A `Failed` write suppresses the
 /// repaint (the shell would re-read a stale file); the next refresh retries.
+///
+/// Returns whether the refresh found nothing new: a current status that
+/// needed no repaint and no cache write.
 pub(super) fn refresh_and_notify_if_changed(
     ctx: &AgentContext,
     git_root: &Path,
     config: &Config,
     paths_hint: Option<&[PathBuf]>,
-) {
+) -> bool {
     // Ignore TTL: an expired entry must not count as "changed".
     let previous = ctx.cache.get_any_canonical(git_root);
 
@@ -335,30 +342,41 @@ pub(super) fn refresh_and_notify_if_changed(
             git_root.display()
         );
     }
+
+    !should_notify
+        && !matches!(refresh.cache_write, CacheWriteOutcome::Failed)
+        && refresh.status.is_some_and(|status| !status.stale_error)
 }
 
 /// Per-repo-serialized [`refresh_and_notify_if_changed`]; production callers
 /// (watcher events, reconcile ticks) must use this, as it applies the
 /// [`Config::git_enabled_for`](crate::config::Config::git_enabled_for)
 /// gate. Follow-up passes force a full scan since the original hint is stale.
+///
+/// Returns whether this call scanned the repository and every pass found
+/// nothing new; `false` when git is off for it or another thread owns its
+/// refresh.
 pub(super) fn refresh_and_notify_coalesced(
     ctx: &AgentContext,
     git_root: &Path,
     config: &Config,
     paths_hint: Option<&[PathBuf]>,
-) {
+) -> bool {
     if !config.git_enabled_for(git_root) {
         debug_log!(
             "agent",
             "Skipping git refresh for {} (git unlisted or git.skip_paths)",
             git_root.display()
         );
-        return;
+        return false;
     }
+    let mut passes_unchanged = None;
     run_coalesced(&ctx.dispatch_guard, git_root, |is_follow_up| {
         let hint = if is_follow_up { None } else { paths_hint };
-        refresh_and_notify_if_changed(ctx, git_root, config, hint);
+        let unchanged = refresh_and_notify_if_changed(ctx, git_root, config, hint);
+        passes_unchanged = Some(passes_unchanged.unwrap_or(true) && unchanged);
     });
+    passes_unchanged.unwrap_or(false)
 }
 
 /// Whether a status transition warrants notifying clients.
@@ -665,6 +683,15 @@ fn git_status_signature(status: &crate::git::RepositoryStatus) -> u64 {
 /// `handle_file_event`, whose tests use an empty registry.
 fn git_event_lacks_subscriber(ctx: &AgentContext, event: &DebouncedEvent) -> bool {
     matches!(event.event, FileEvent::Git { .. }) && !ctx.registry.has_subscriber(&event.repo)
+}
+
+/// Tell the reconcile pacing that the watcher reported a git change in
+/// `event`'s repository. Like [`note_worktree_change`], the watcher callback
+/// runs this for every event, before it drops those nobody subscribes to.
+fn note_reported_change(ctx: &AgentContext, event: &DebouncedEvent) {
+    if matches!(event.event, FileEvent::Git { .. }) {
+        ctx.reconcile_pace.reported(&event.repo);
+    }
 }
 
 /// Tell the detection cache about a git event that reports a change in the
