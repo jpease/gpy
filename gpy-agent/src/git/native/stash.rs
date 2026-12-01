@@ -217,6 +217,17 @@ mod tests {
 
         assert_eq!(StashSource::for_repo(&path, true), StashSource::Git);
         assert_matches_git(&path, 2, "reftable");
+
+        // A full scan runs this count on a thread beside `git status`.
+        let scan = NativeGitBackend::get_complete_status(
+            &path,
+            0,
+            true,
+            std::time::Duration::from_secs(10),
+        )
+        .expect("scan should succeed")
+        .expect("repository should be found");
+        assert_eq!(scan.status.stash_count, 2);
     }
 
     #[test]

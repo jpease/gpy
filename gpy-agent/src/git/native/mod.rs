@@ -404,43 +404,45 @@ impl NativeGitBackend {
         count_todo_steps(std::io::BufReader::new(file))
     }
 
-    /// Run status-v2, repo-state, and stash-count captures in parallel.
+    /// Capture status-v2, repository state and stash count.
+    ///
+    /// With the files ref backend only `git status` is a subprocess: state
+    /// and stash read a few files, so everything runs on the calling thread.
+    /// A reftable repository answers both through git, so they run beside
+    /// `git status` instead of adding their spawns to its latency.
     ///
     /// # Errors
     ///
-    /// Returns an error if a capture thread panics.
-    fn run_parallel_captures(
+    /// Returns an error if `git status` fails or a capture thread panics.
+    fn run_captures(
         repo_root: &Path,
         max_ahead_behind: usize,
         stash_enabled: bool,
         deadline: Instant,
-    ) -> Result<(Result<StatusV2>, Option<RepositoryState>, u32)> {
-        let (status_v2_join_result, state_join_result, stash_join_result) =
-            std::thread::scope(|s| {
-                let status_v2_handle =
-                    s.spawn(|| Self::get_status_v2(repo_root, max_ahead_behind, deadline));
-                let state_handle = s.spawn(|| Self::get_repo_state(repo_root, deadline));
-                let stash_handle =
-                    s.spawn(|| Self::get_stash_count(repo_root, stash_enabled, deadline));
+    ) -> Result<(StatusV2, Option<RepositoryState>, u32)> {
+        if !Self::resolve_git_dir(repo_root).join("reftable").is_dir() {
+            let status_v2 = Self::get_status_v2(repo_root, max_ahead_behind, deadline)?;
+            return Ok((
+                status_v2,
+                Self::get_repo_state(repo_root, deadline),
+                Self::get_stash_count(repo_root, stash_enabled, deadline),
+            ));
+        }
 
-                let status_v2_result = status_v2_handle
-                    .join()
-                    .map_err(|panic| Error::git(format!("status worker panicked: {panic:?}")));
-                let state_result = state_handle
-                    .join()
-                    .map_err(|panic| Error::git(format!("state worker panicked: {panic:?}")));
-                let stash_result = stash_handle
-                    .join()
-                    .map_err(|panic| Error::git(format!("stash worker panicked: {panic:?}")));
+        std::thread::scope(|s| {
+            let state_handle = s.spawn(|| Self::get_repo_state(repo_root, deadline));
+            let stash_handle =
+                s.spawn(|| Self::get_stash_count(repo_root, stash_enabled, deadline));
+            let status_v2 = Self::get_status_v2(repo_root, max_ahead_behind, deadline);
 
-                (status_v2_result, state_result, stash_result)
-            });
-
-        Ok((
-            status_v2_join_result?,
-            state_join_result?,
-            stash_join_result?,
-        ))
+            let state = state_handle
+                .join()
+                .map_err(|panic| Error::git(format!("state worker panicked: {panic:?}")))?;
+            let stash_count = stash_handle
+                .join()
+                .map_err(|panic| Error::git(format!("stash worker panicked: {panic:?}")))?;
+            Ok((status_v2?, state, stash_count))
+        })
     }
 
     /// Get complete git status: branch, ahead/behind, files, state, stash, rebase progress.
@@ -471,14 +473,15 @@ impl NativeGitBackend {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             crate::Error::git("status timeout is too large for the clock".to_owned())
         })?;
-        let (status_v2_res, state_opt, stash_count) =
-            Self::run_parallel_captures(&repo_root, max_ahead_behind, stash_enabled, deadline)?;
-
-        let StatusV2 {
-            branch,
-            detached,
-            parsed,
-        } = status_v2_res?;
+        let (
+            StatusV2 {
+                branch,
+                detached,
+                parsed,
+            },
+            state_opt,
+            stash_count,
+        ) = Self::run_captures(&repo_root, max_ahead_behind, stash_enabled, deadline)?;
         let counts = StatusAggregate::from_file_statuses(parsed.files.values());
 
         let state = resolve_overall_state(
