@@ -6,6 +6,7 @@
 
 use ignore::overrides::{Override, OverrideBuilder};
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// Vendored-code exclusions (bundled deps, generated scaffolding, third-party JS).
 const VENDOR_GLOBS: &[&str] = &[
@@ -177,16 +178,39 @@ const DOCUMENTATION_GLOBS: &[&str] = &[
     "!**/[Ss]amples/**",
 ];
 
-/// Builds the exclusion [`Override`] rooted at `root`. Globs are validated by
-/// tests; failure arms degrade to an unfiltered walk rather than abort the daemon.
-pub(super) fn exclusion_overrides(root: &Path) -> Override {
-    let mut builder = OverrideBuilder::new(root);
+/// The exclusion globs, compiled once per process: compiling them costs more
+/// than walking a small repository. Every glob starts with `**/`, so the set
+/// has no root of its own and is matched against root-relative paths.
+static EXCLUSIONS: LazyLock<Override> = LazyLock::new(build_exclusions);
+
+/// Builds the exclusion [`Override`]. Globs are validated by tests; failure
+/// arms degrade to an unfiltered walk rather than abort the daemon.
+fn build_exclusions() -> Override {
+    let mut builder = OverrideBuilder::new("./");
     for glob in DOCUMENTATION_GLOBS.iter().chain(VENDOR_GLOBS) {
         if builder.add(glob).is_err() {
             return Override::empty();
         }
     }
     builder.build().unwrap_or_else(|_| Override::empty())
+}
+
+/// Whether the walk rooted at `root` skips `entry`. The match is on the path
+/// below `root`, so a project that itself lives under a directory named
+/// `vendor` or `docs` is still scanned.
+pub(super) fn is_excluded(root: &Path, entry: &ignore::DirEntry) -> bool {
+    let is_dir = entry
+        .file_type()
+        .is_some_and(|file_type| file_type.is_dir());
+    entry
+        .path()
+        .strip_prefix(root)
+        .is_ok_and(|relative| excludes(relative, is_dir))
+}
+
+/// Whether the exclusion globs match `relative`, a path below the walk root.
+fn excludes(relative: &Path, is_dir: bool) -> bool {
+    EXCLUSIONS.matched(relative, is_dir).is_ignore()
 }
 
 #[cfg(test)]
@@ -205,7 +229,6 @@ mod tests {
 
     #[test]
     fn vendored_and_documentation_paths_are_ignored() {
-        let overrides = exclusion_overrides(Path::new("./"));
         for path in [
             "vendor/bundled.rs",
             "node_modules/pkg/index.js",
@@ -214,7 +237,7 @@ mod tests {
             "docs/guide.md",
         ] {
             assert!(
-                overrides.matched(path, false).is_ignore(),
+                excludes(Path::new(path), false),
                 "{path} should be excluded"
             );
         }
@@ -222,10 +245,9 @@ mod tests {
 
     #[test]
     fn ordinary_source_paths_are_not_ignored() {
-        let overrides = exclusion_overrides(Path::new("./"));
         for path in ["src/main.rs", "lib/app.py", "cmd/server/main.go"] {
             assert!(
-                overrides.matched(path, false).is_none(),
+                !excludes(Path::new(path), false),
                 "{path} should not be excluded"
             );
         }

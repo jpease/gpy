@@ -38,7 +38,7 @@ impl Detector {
     }
 
     fn detect_directory_impl(path: &Path, include_file_sizes: bool) -> Vec<DetectedLanguage> {
-        let detections = walk_directory(path, include_file_sizes);
+        let detections = walk_directory(path, include_file_sizes, usize::MAX).unwrap_or_default();
         languages_from_aggregates(aggregate_detections(detections))
     }
 
@@ -60,7 +60,14 @@ impl Detector {
     /// one, so only a real marker distinguishes "a project of X".
     #[must_use]
     pub(crate) fn detect_directory_hybrid(path: &Path) -> Vec<DetectedLanguage> {
-        let content = Self::detect_directory(path);
+        Self::retain_marker_file_languages(path, Self::detect_directory(path))
+    }
+
+    /// `content` narrowed to the languages whose marker file is in `path`.
+    fn retain_marker_file_languages(
+        path: &Path,
+        content: Vec<DetectedLanguage>,
+    ) -> Vec<DetectedLanguage> {
         if content.is_empty() {
             return content;
         }
@@ -101,23 +108,26 @@ impl Detector {
     }
 
     /// [`Self::detect_directory_bounded`] with a content scan capped at `budget` files.
+    /// The scan itself counts the files it visits, so the tree is read once.
     fn detect_directory_bounded_within(
         path_ref: &Path,
         mode: crate::config::types::DetectionMode,
         budget: usize,
     ) -> Vec<DetectedLanguage> {
-        let needs_fallback = matches!(
-            mode,
-            crate::config::types::DetectionMode::Content
-                | crate::config::types::DetectionMode::Hybrid
-        ) && (crate::git::find_worktree_root(path_ref).is_none()
-            || exceeds_file_budget(path_ref, budget));
-        let bounded_mode = if needs_fallback {
-            crate::config::types::DetectionMode::Markers
-        } else {
-            mode
-        };
-        Self::detect_directory_for_mode(path_ref, bounded_mode)
+        use crate::config::types::DetectionMode;
+
+        let hybrid = matches!(mode, DetectionMode::Hybrid);
+        let content_scan = (hybrid || matches!(mode, DetectionMode::Content))
+            && crate::git::find_worktree_root(path_ref).is_some();
+        if content_scan && let Some(detections) = walk_directory(path_ref, true, budget) {
+            let content = languages_from_aggregates(aggregate_detections(detections));
+            return if hybrid {
+                Self::retain_marker_file_languages(path_ref, content)
+            } else {
+                content
+            };
+        }
+        Self::detect_directory_markers(path_ref)
     }
 
     /// Detect languages by marker files/extensions among immediate entries,
@@ -253,42 +263,73 @@ impl LanguageMetrics {
     }
 }
 
+/// Most threads the detection walk uses on macOS. Measured on 16 cores, a
+/// walk there is fastest at four threads and costs six times the CPU at
+/// sixteen, nearly all of it kernel time; on Linux it keeps getting faster
+/// with more threads for little extra CPU, so only macOS is capped.
+const MACOS_WALK_THREADS: usize = 4;
+
 /// Number of worker threads the detection walk runs on.
 fn walk_threads() -> usize {
-    std::thread::available_parallelism().map_or(1_usize, std::num::NonZeroUsize::get)
+    let cores = std::thread::available_parallelism().map_or(1_usize, std::num::NonZeroUsize::get);
+    if cfg!(target_os = "macos") {
+        cores.min(MACOS_WALK_THREADS)
+    } else {
+        cores
+    }
 }
 
-/// Walks `path` in parallel, yielding `(language, bytes)` per detected file.
+/// Walks `path` in parallel, yielding `(language, bytes)` per detected file,
+/// or `None` once it has visited more than `budget` regular files.
 /// Mirrors `hyperpolyglot`'s walk: `ignore` defaults plus linguist exclusions.
-fn walk_directory(path: &Path, include_file_sizes: bool) -> Vec<(Language, u64)> {
+fn walk_directory(
+    path: &Path,
+    include_file_sizes: bool,
+    budget: usize,
+) -> Option<Vec<(Language, u64)>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     let (sender, receiver) = std::sync::mpsc::channel::<(Language, u64)>();
+    let visited = AtomicUsize::new(0);
+    let over_budget = AtomicBool::new(false);
+    let root = path.to_path_buf();
     ignore::WalkBuilder::new(path)
         .threads(walk_threads())
-        .overrides(filters::exclusion_overrides(path))
+        .filter_entry(move |entry| !filters::is_excluded(&root, entry))
         .build_parallel()
         .run(|| {
             let thread_sender = sender.clone();
+            let visited_files = &visited;
+            let budget_spent = &over_budget;
             Box::new(move |result| {
-                if let Ok(entry) = result {
-                    let entry_path = entry.path();
-                    if is_regular_file(&entry)
-                        && let Ok(Some(language)) = detect_language(entry_path)
-                    {
-                        let bytes = if include_file_sizes {
-                            entry.metadata().map_or(0_u64, |metadata| metadata.len())
-                        } else {
-                            0_u64
-                        };
-                        if thread_sender.send((language, bytes)).is_err() {
-                            return ignore::WalkState::Quit;
-                        }
+                let Ok(entry) = result else {
+                    return ignore::WalkState::Continue;
+                };
+                if !is_regular_file(&entry) {
+                    return ignore::WalkState::Continue;
+                }
+                if visited_files.fetch_add(1, Ordering::Relaxed) >= budget {
+                    budget_spent.store(true, Ordering::Relaxed);
+                    return ignore::WalkState::Quit;
+                }
+                if let Ok(Some(language)) = detect_language(entry.path()) {
+                    let bytes = if include_file_sizes {
+                        entry.metadata().map_or(0_u64, |metadata| metadata.len())
+                    } else {
+                        0_u64
+                    };
+                    if thread_sender.send((language, bytes)).is_err() {
+                        return ignore::WalkState::Quit;
                     }
                 }
                 ignore::WalkState::Continue
             })
         });
     drop(sender);
-    receiver.into_iter().collect()
+    if over_budget.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(receiver.into_iter().collect())
 }
 
 /// Resolves a file's language: strip [`STRIPPED_SUFFIX_EXTENSIONS`], then
@@ -454,32 +495,13 @@ fn sort_by_confidence(languages: &mut [DetectedLanguage]) {
     });
 }
 
-/// Max non-ignored files before [`Detector::detect_directory_bounded`] falls
-/// back from `Content` to `Markers`. Past this many visited files the walk is
-/// over a tree that is not one project (`$HOME`, a monorepo root) and costs
-/// more than the language answer is worth, so detection falls back to marker
-/// files. 20 000 covers large single projects.
+/// Most regular files a content scan visits before
+/// [`Detector::detect_directory_bounded`] gives it up and falls back from
+/// `Content` to `Markers`. Past this many the walk is over a tree that is not
+/// one project (`$HOME`, a monorepo root) and costs more than the language
+/// answer is worth. Files that git ignores or the linguist exclusions drop
+/// are never visited, so they do not count. 20 000 covers large single projects.
 const CONTENT_SCAN_FILE_BUDGET: usize = 20_000;
-
-/// Whether `path` has more than `budget` files, stopping early. Omits the
-/// exclusion overrides, so it is an upper bound.
-#[allow(
-    clippy::filetype_is_file,
-    reason = "the budget counts regular files only, matching the files a content scan reads"
-)]
-fn exceeds_file_budget(path: &Path, budget: usize) -> bool {
-    ignore::WalkBuilder::new(path)
-        .build()
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_some_and(|file_type| file_type.is_file())
-        })
-        .take(budget.saturating_add(1_usize))
-        .count()
-        > budget
-}
 
 /// Convert a detector's language name to our standardized name; unknown names
 /// pass through.
@@ -607,6 +629,70 @@ mod tests {
 
         let mode = crate::config::Config::default().language.detection_mode;
         let names: Vec<String> = Detector::detect_directory_bounded(tmp.path(), mode)
+            .into_iter()
+            .map(|language| language.name)
+            .collect();
+
+        assert_eq!(names, vec!["rust"]);
+    }
+
+    /// A directory git would call a repository, holding `sources`.
+    fn git_project(root: &Path, sources: &[&str]) {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for source in sources {
+            let path = root.join(source);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "fn main() {}\n").unwrap();
+        }
+    }
+
+    /// Whether bounded content detection of `root` ran the content scan
+    /// rather than falling back to markers, which report no byte totals.
+    fn content_scanned(root: &Path, budget: usize) -> bool {
+        let detected = Detector::detect_directory_bounded_within(
+            root,
+            crate::config::types::DetectionMode::Content,
+            budget,
+        );
+        assert!(!detected.is_empty(), "fixture must detect a language");
+        detected.iter().all(|language| language.total_bytes > 0)
+    }
+
+    #[test]
+    fn content_scan_runs_at_the_budget_and_falls_back_one_file_past_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        git_project(tmp.path(), &["a.rs", "b.rs", "src/c.rs", "d.py"]);
+
+        assert!(content_scanned(tmp.path(), 5), "under the budget");
+        assert!(content_scanned(tmp.path(), 4), "exactly at the budget");
+        assert!(!content_scanned(tmp.path(), 3), "one file past the budget");
+    }
+
+    #[test]
+    fn excluded_files_do_not_spend_the_content_scan_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        git_project(
+            tmp.path(),
+            &[
+                "main.rs",
+                "lib.rs",
+                "node_modules/a/index.js",
+                "node_modules/b/index.js",
+                "vendor/dep.py",
+                "docs/guide.md",
+            ],
+        );
+
+        assert!(content_scanned(tmp.path(), 2));
+    }
+
+    #[test]
+    fn project_below_a_directory_named_vendor_is_scanned_minus_its_own_vendor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vendor").join("docs").join("project");
+        git_project(&root, &["main.rs", "vendor/dep.py"]);
+
+        let names: Vec<String> = Detector::detect_directory(&root)
             .into_iter()
             .map(|language| language.name)
             .collect();
