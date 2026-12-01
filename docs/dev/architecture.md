@@ -686,7 +686,8 @@ The gates enforce `max` plus the 15% `measurement_variance_percent`, so a 1.5 ms
 - Eviction: least recently updated entries beyond `GIT_STATUS_CACHE_CAPACITY` (512 repositories); per-file detail beyond `GIT_STATUS_CACHE_MAX_FILE_DETAIL_BYTES` (10 MiB, about 80 B per dirty file) is dropped oldest first, and such an entry needs a full scan before it takes another pathspec merge
 
 **Language detection cache** (`language/detection_cache.rs`):
-- Refresh interval: 30 s (`LANGUAGE_REFRESH_INTERVAL`); an entry whose git-status signature is unchanged is still re-detected after 5 minutes (`LANGUAGE_SIGNATURE_MAX_AGE`)
+- Refresh interval: 30 s (`LANGUAGE_REFRESH_INTERVAL`). An entry is due once it is that old and its git-status signature or the `HEAD` commit of the last full scan differs from the one it was detected under
+- An unchanged entry is still re-detected after 5 minutes (`LANGUAGE_SIGNATURE_MAX_AGE`) when the watcher reported a working-tree change since its walk started, or when the working tree has no live watch (`git.watch_worktree = false`, the home directory, a watch the OS refused); a watched repository that reported nothing waits 1 hour (`LANGUAGE_QUIET_MAX_AGE`). The watcher's whole-repository events (overflow, a watch going live, a client returning to a repository nobody subscribed to) count as changes
 - Eviction: least recently refreshed entries beyond `DETECTION_CACHE_CAPACITY` (512 directories), through `evict_to_capacity`
 - `language.cache_ttl_hours` (default 24, 1–720) governs only the version, mise and virtualenv caches, not detection. The version cache holds at most `VERSION_CACHE_CAPACITY` (1024) successes and as many failures; a failed probe is remembered for 1 minute
 
