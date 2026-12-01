@@ -25,6 +25,7 @@ fn config_reload_disables_and_reenables_watcher() {
         dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
         watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
         announce_gate: Arc::new(Mutex::new(())),
+        reconcile_pace: Arc::default(),
     };
 
     let apply = |old_cfg: &Config, new_cfg: &Config| {

@@ -23,6 +23,7 @@ mod git_hints;
 mod git_routing;
 mod incremental_oracle;
 mod language_due;
+mod reconcile_pace;
 
 fn make_theme_manager() -> Arc<ThemeManager> {
     Arc::new(ThemeManager::builtin("default").expect("theme manager"))
@@ -58,6 +59,7 @@ fn make_agent_context() -> AgentContext {
         dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
         watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
         announce_gate: Arc::new(Mutex::new(())),
+        reconcile_pace: Arc::default(),
     }
 }
 
@@ -225,5 +227,6 @@ fn make_hermetic_ctx(cache_dir: &Path) -> AgentContext {
         dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
         watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
         announce_gate: Arc::new(Mutex::new(())),
+        reconcile_pace: Arc::default(),
     }
 }

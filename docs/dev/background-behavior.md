@@ -51,6 +51,7 @@ A separate 60-second timer triggers the client pruning process.
 ### 4. Reconcile Timer (Idle Behavior)
 A 45-second timer (`GPY_RECONCILE_INTERVAL_SECS` overrides it) always ticks; a tick scans only while `agent.live_updates` is on and returns immediately otherwise.
 *   **Behavior**: Rescans watched repos to catch changes the OS watcher dropped, and signals shells only on a real diff.
+*   **Backoff**: A repository whose working tree has a live watch, and whose reconcile scan found nothing new, is skipped for 1, then 3, then 5 ticks (scans 90 s, 3 min and 4.5 min apart). A watcher event for it, or a scan that finds a change, puts it back on every tick. Setting `GPY_RECONCILE_INTERVAL_SECS` turns the backoff off.
 
 ### File Watcher (Idle Behavior)
 The file watcher (powered by the `notify` crate) uses OS-native APIs (FSEvents on macOS, inotify on Linux) to monitor directories.

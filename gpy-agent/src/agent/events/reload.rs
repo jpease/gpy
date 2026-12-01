@@ -2,8 +2,8 @@
 
 use super::{
     AgentContext, LanguagePaths, LanguageRefreshMode, SharedWatcherSlot, config_refresh_required,
-    git_event_lacks_subscriber, git_segment_bg, handle_file_event, note_worktree_change, refresh,
-    refresh_language_for,
+    git_event_lacks_subscriber, git_segment_bg, handle_file_event, note_reported_change,
+    note_worktree_change, refresh, refresh_language_for,
 };
 use crate::config::Config;
 use crate::config::validation::ValidationError;
@@ -37,6 +37,7 @@ pub(in crate::agent) fn create_watcher(
         .teardown_grace(crate::watcher::multi_repo::DEFAULT_TEARDOWN_GRACE)
         .callback(Box::new(move |event: DebouncedEvent| {
             note_worktree_change(&ctx_for_callback, &event);
+            note_reported_change(&ctx_for_callback, &event);
             if git_event_lacks_subscriber(&ctx_for_callback, &event) {
                 debug_log!(
                     "agent",
