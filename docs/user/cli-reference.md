@@ -1212,8 +1212,11 @@ performance findings) are advice and never change the exit code. The summary
 counts them: with warnings and no failure it reads `! No check failed; 3
 warnings.`, lists each warning once and, where a command clears it, shows
 `→ gpy theme rebase starship` under it. A clean `✓ All checks passed.` means
-there were none. Several unknown keys in one file are one warning that lists
-them, with paths under your home directory written as `~`.
+there were none. Several unknown keys in one file are one warning with the keys
+listed under it, and paths under your home directory are written as `~`. Each
+theme file that shadows a builtin gets one line (`overlay` or `full copy`);
+a broken one shows its cause and the command that fixes it, and `--verbose`
+adds the full diagnostic and the recovery options.
 
 On a terminal, section headings are bold, the fix command is bold cyan, and
 variables at their default (`--verbose`) are dim. `NO_COLOR` or `TERM=dumb`

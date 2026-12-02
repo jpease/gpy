@@ -189,6 +189,18 @@ pub fn user_message(err: &(dyn std::error::Error + 'static)) -> String {
     rendered
 }
 
+/// `headline` followed by one `- item` line per item: the form a warning
+/// takes to carry a list, which `commands::output` shows as nested bullets.
+#[must_use]
+pub fn with_items(headline: impl std::fmt::Display, items: &[impl std::fmt::Display]) -> String {
+    use std::fmt::Write as _;
+    let mut text = headline.to_string();
+    for item in items {
+        let _ = write!(text, "\n- {item}");
+    }
+    text
+}
+
 /// `text` with every control character except newline and tab written as
 /// `\u{…}`, so text quoted from a file (a plugin manifest, a `starship.toml`)
 /// can never replay terminal escapes when it is printed.

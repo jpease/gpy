@@ -15,7 +15,8 @@ use super::overlay::merged_table;
 use crate::config::Config;
 use crate::plugin::{BUNDLED_PLUGIN_NAMES, PluginDiscovery};
 
-/// What a check may look at, with the line prefix naming the theme.
+/// What a check may look at, with the line prefix naming the theme: its file
+/// when it came from disk (the file name is the theme's), else the theme.
 struct Inputs<'a> {
     loaded: &'a LoadedTheme,
     config: &'a Config,
@@ -52,11 +53,7 @@ pub fn theme_warnings(
 ) -> Vec<String> {
     let top = loaded.chain.top();
     let origin = if top.on_disk {
-        format!(
-            "theme '{}' ({})",
-            top.name,
-            crate::paths::display_home(&top.path)
-        )
+        crate::paths::display_home(&top.path)
     } else {
         format!("theme '{}'", top.name)
     };
@@ -92,11 +89,13 @@ fn unknown_keys(inputs: &Inputs<'_>, out: &mut Vec<String>) {
     match unknown.as_slice() {
         [] => {}
         [only] => out.push(inputs.line(format_args!("unknown key {only} (ignored)"))),
-        many => out.push(inputs.line(format_args!(
-            "{} unknown keys ignored: {}",
-            many.len(),
-            many.join(", ")
-        ))),
+        many => {
+            let keys: Vec<&str> = many.iter().map(|key| key.trim_matches('`')).collect();
+            out.push(inputs.line(crate::error::with_items(
+                format_args!("{} unknown keys ignored", many.len()),
+                &keys,
+            )));
+        }
     }
 }
 

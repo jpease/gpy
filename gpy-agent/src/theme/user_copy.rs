@@ -71,10 +71,11 @@ pub fn shadowing_full_copy(name: &str) -> Option<PathBuf> {
 pub fn recovery_hint(name: &str) -> String {
     format!(
         "{path} overrides the builtin theme '{name}' and may have been written by an older GPY.\n  \
-         Recovery: `gpy theme diff {name}` shows how it differs from the builtin, \
-         `gpy theme migrate {name}` rewrites keys removed by breaking changes, \
-         `gpy theme rebase {name}` keeps only your changes as an overlay of the builtin, \
-         `gpy theme reset {name}` moves it to {name}.toml.bak so the builtin takes over. \
+         Recovery:\n    \
+         - `gpy theme diff {name}`: how it differs from the builtin\n    \
+         - `gpy theme migrate {name}`: rewrites keys removed by breaking changes\n    \
+         - `gpy theme rebase {name}`: keeps only your changes as an overlay of the builtin\n    \
+         - `gpy theme reset {name}`: moves it to {name}.toml.bak so the builtin takes over\n  \
          See the upgrade notes in CHANGELOG.md.",
         path = user_copy_path(name).map_or_else(
             |_| format!("{name}.toml"),

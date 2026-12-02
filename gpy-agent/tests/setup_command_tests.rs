@@ -429,13 +429,11 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
 
     let report = doctor(home.path());
 
-    let overlays = report.find("Overlays (").expect("overlay heading");
-    let copies = report.find("Full copies (").expect("full copy heading");
-    let starship = report.find("override 'starship'").expect("starship");
-    let default = report.find("override 'default'").expect("default");
+    let starship = report.find("starship (overlay").expect("starship");
+    let default = report.find("default (full copy").expect("default");
     assert!(
-        overlays < starship && starship < copies && copies < default,
-        "{report}"
+        starship < default,
+        "overlays are listed before full copies: {report}"
     );
     assert!(report.contains("gpy theme rebase default"), "{report}");
     assert!(!report.contains("gpy theme rebase starship"), "{report}");
@@ -443,7 +441,7 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
         report.contains("segments.username.format") && report.contains("chain:"),
         "the overlay's chain error is reported: {report}"
     );
-    let overlay_section = &report[starship..copies];
+    let overlay_section = &report[starship..default];
     assert!(!overlay_section.contains("older GPY"), "{overlay_section}");
 }
 

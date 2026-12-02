@@ -128,11 +128,11 @@ fn doctor_warns_on_broken_inactive_builtin_override_without_failing() {
         .expect("Failed to run gpy doctor");
     let stdout = &output.stdout;
     assert!(
-        stdout.contains("override 'starship'") && stdout.contains("starship.toml"),
-        "doctor must list the override by name and path: {output:?}"
+        stdout.contains("starship (full copy)") && stdout.contains("themes"),
+        "doctor must list the override by name and directory: {output:?}"
     );
     assert!(
-        stdout.contains("Fails to load (inactive, not blocking)"),
+        stdout.contains("fails to load; inactive"),
         "a broken inactive override is a warning: {output:?}"
     );
     assert_eq!(
@@ -164,16 +164,14 @@ fn doctor_lists_valid_builtin_override_as_ok() {
     let line = output
         .stdout
         .lines()
-        .find(|l| l.contains("override 'starship'"))
+        .find(|l| l.contains("starship (full copy"))
         .expect("doctor must list the override");
     assert!(
-        line.contains("starship.toml")
-            && line.starts_with("   ok: override")
-            && line.contains("Loaded successfully"),
+        line.starts_with("   ok: starship") && line.contains("loaded"),
         "a valid override loads OK: {output:?}"
     );
     assert!(
-        !output.stdout.contains("Fails to load"),
+        !output.stdout.contains("fails to load"),
         "a valid override raises no warning: {output:?}"
     );
 }
@@ -608,16 +606,14 @@ fn doctor_groups_unknown_keys_of_one_file() {
 
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
     let report = output.stdout.split("Summary:").next().unwrap_or_default();
-    let lines: Vec<&str> = report
+    let headlines = report
         .lines()
         .filter(|l| l.contains("unknown keys"))
-        .collect();
-    assert_eq!(lines.len(), 1, "one line for the file: {output:?}");
+        .count();
+    assert_eq!(headlines, 1, "one warning for the file: {output:?}");
     assert!(
-        lines
-            .iter()
-            .all(|l| l.contains("git.enabeld") && l.contains("git.shwo")),
-        "{output:?}"
+        report.contains("\n      - git.enabeld\n      - git.shwo\n"),
+        "the keys are listed under it, one per line: {output:?}"
     );
 }
 

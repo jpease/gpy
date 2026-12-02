@@ -221,11 +221,13 @@ fn print_unknown_config_keys(path: &std::path::Path) {
             "Unknown key in {}: {only} (ignored)",
             crate::paths::display_home(path)
         ),
-        many => format!(
-            "{} unknown keys in {} ignored: {}",
-            many.len(),
-            crate::paths::display_home(path),
-            many.join(", ")
+        many => crate::error::with_items(
+            format_args!(
+                "{}: {} unknown keys ignored",
+                crate::paths::display_home(path),
+                many.len()
+            ),
+            many,
         ),
     };
     output::detail_status_fix(1, Status::Warn, message, Some("gpy config open"));
@@ -324,7 +326,7 @@ fn check_segments(enabled_segments: &[String], discovery: &crate::plugin::Plugin
             .into_iter()
             .partition(|seg| is_uninstalled_bundled(seg, bundled_dir.as_deref()));
         for seg in uninstalled.iter().chain(&unknown) {
-            output::detail_at(2, format_args!("- '{seg}'"));
+            output::detail_at(2, format_args!("{} '{seg}'", output::bullet()));
         }
         if !uninstalled.is_empty() {
             if bundled_dir.is_none() {
@@ -524,9 +526,11 @@ fn print_plugin_performance_hint(
         Ok(content) => {
             let suspects = slow_pattern_reasons(&content);
             if !suspects.is_empty() {
-                output::finding(format_args!(
-                    "possible slowdown source ({}); if your prompt feels slow, disable `{segment}` first to confirm this segment is responsible",
-                    suspects.join(", ")
+                output::finding(crate::error::with_items(
+                    format_args!(
+                        "possible slowdown source; if your prompt feels slow, disable `{segment}` first to confirm this segment is responsible"
+                    ),
+                    &suspects,
                 ));
             }
         }

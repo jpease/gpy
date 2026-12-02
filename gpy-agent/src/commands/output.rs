@@ -13,6 +13,7 @@
 
 use crate::sync_ext::MutexExt as _;
 use std::fmt::Display;
+use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
 use std::sync::{LazyLock, Mutex};
 
@@ -95,6 +96,40 @@ const fn pick(status: Status, glyphs: bool) -> &'static str {
     }
 }
 
+/// The bullet for a list item: `·` on a terminal that takes glyphs, else `-`.
+#[must_use]
+pub fn bullet() -> &'static str {
+    if std::io::stdout().is_terminal() && *GLYPHS_ALLOWED {
+        "·"
+    } else {
+        "-"
+    }
+}
+
+/// `text` with every line after the first that starts with `- ` shown as a
+/// list item one level under `level`; the first line, and any other line, is
+/// kept as written. This is how a warning carries its items.
+#[must_use]
+pub fn itemized(text: &str, level: usize) -> String {
+    let mut lines = text.lines();
+    let mut shown = lines.next().unwrap_or_default().to_owned();
+    for line in lines {
+        shown.push('\n');
+        match line.strip_prefix("- ") {
+            Some(item) => {
+                let _ = write!(
+                    shown,
+                    "{}{} {item}",
+                    indent(level.saturating_add(1)),
+                    bullet()
+                );
+            }
+            None => shown.push_str(line),
+        }
+    }
+    shown
+}
+
 /// The marker for `status` on stdout.
 #[must_use]
 pub fn marker(status: Status) -> &'static str {
@@ -145,9 +180,15 @@ fn record_warning(message: &str, fix: Option<&str>) {
         .as_ref()
         .map(|pending| pending.label.clone());
     if let Some(log) = WARNING_LOG.lock_or_recover().as_mut() {
-        let first = message.lines().next().unwrap_or_default().trim();
+        // The headline and its list items; any other detail stays in the report.
+        let mut lines = message.lines();
+        let mut kept = lines.next().unwrap_or_default().trim().to_owned();
+        for item in lines.filter(|line| line.starts_with("- ")) {
+            kept.push('\n');
+            kept.push_str(item);
+        }
         log.push(Warning {
-            text: open_check.map_or_else(|| first.to_owned(), |check| format!("{check}: {first}")),
+            text: open_check.map_or_else(|| kept.clone(), |check| format!("{check}: {kept}")),
             fix: fix.map(str::to_owned),
         });
     }
@@ -191,19 +232,21 @@ fn flush_pending() {
 /// shows the warning marker. Without an open check, print `<marker> <text>`.
 fn complete(status: Option<Status>, text: &str) {
     let Some(pending) = PENDING.lock_or_recover().take() else {
+        let shown = itemized(text, 0);
         match status {
-            Some(result) => println!("{} {text}", marker(result)),
-            None => println!("{text}"),
+            Some(result) => println!("{} {shown}", marker(result)),
+            None => println!("{shown}"),
         }
         return;
     };
+    let body = itemized(text, 1);
     let shown = match status {
         Some(Status::Ok) if pending.warned > 0 => Some(Status::Warn),
         other => other,
     };
     match shown {
-        Some(result) => println!("{INDENT}{} {}: {text}", marker(result), pending.label),
-        None => println!("{INDENT}{}: {text}", pending.label),
+        Some(result) => println!("{INDENT}{} {}: {body}", marker(result), pending.label),
+        None => println!("{INDENT}{}: {body}", pending.label),
     }
     for line in &pending.lines {
         println!("{line}");
@@ -256,7 +299,12 @@ pub fn finding(message: impl Display) {
     record_warning(&text, None);
     let open = PENDING.lock_or_recover().is_some();
     emit(usize::from(open), true, |level| {
-        format!("{}{} {text}", indent(level), marker(Status::Warn))
+        format!(
+            "{}{} {}",
+            indent(level),
+            marker(Status::Warn),
+            itemized(&text, level)
+        )
     });
 }
 
@@ -380,7 +428,12 @@ pub fn detail_status_fix(depth: usize, status: Status, message: impl Display, fi
         record_warning(&text, fix);
     }
     emit(depth, status == Status::Warn, |level| {
-        format!("{}{} {text}", indent(level), marker(status))
+        format!(
+            "{}{} {}",
+            indent(level),
+            marker(status),
+            itemized(&text, level)
+        )
     });
 }
 
