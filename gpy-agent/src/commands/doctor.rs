@@ -34,8 +34,9 @@ const SLOW_PATTERN_HINTS: &[(&str, &str)] = &[
 ///
 /// # Errors
 /// Returns an error if any critical health check fails.
-pub fn run() -> Result<()> {
+pub fn run(verbose: bool) -> Result<()> {
     output::heading("GPY Doctor - System Health Report");
+    output::collect_warnings();
 
     let mut all_ok = true;
 
@@ -48,10 +49,10 @@ pub fn run() -> Result<()> {
     check_theme_overrides(loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()));
     output::blank();
 
-    print_agent_tuning();
+    print_agent_tuning(verbose);
     output::blank();
 
-    print_prompt_environment();
+    print_prompt_environment(verbose);
     output::blank();
 
     all_ok &= check_plugins(&discovery);
@@ -66,12 +67,37 @@ pub fn run() -> Result<()> {
 
     output::blank();
     output::plain("Summary:");
+    let warnings = output::take_warnings();
     if all_ok {
-        output::ok("All checks passed.");
-        Ok(())
+        if warnings.is_empty() {
+            output::ok("All checks passed.");
+        } else {
+            output::warn(format_args!(
+                "No check failed; {}.",
+                count_warnings(warnings.len())
+            ));
+        }
     } else {
         output::fail("Issues were found. Please review the remediation hints above.");
+        if !warnings.is_empty() {
+            output::plain(format_args!("Also {}.", count_warnings(warnings.len())));
+        }
+    }
+    for warning in &warnings {
+        output::detail(format_args!("- {warning}"));
+    }
+    if all_ok {
+        Ok(())
+    } else {
         Err(Error::HealthCheckFailed)
+    }
+}
+
+fn count_warnings(count: usize) -> String {
+    if count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{count} warnings")
     }
 }
 

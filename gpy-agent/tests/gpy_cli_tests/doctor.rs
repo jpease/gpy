@@ -505,8 +505,8 @@ fn doctor_warns_on_an_unknown_config_key() {
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
 
     output.assert_success("gpy doctor");
-    let warnings: Vec<&str> = output
-        .stdout
+    let report = output.stdout.split("Summary:").next().unwrap_or_default();
+    let warnings: Vec<&str> = report
         .lines()
         .filter(|line| line.contains("Unknown key") && line.contains("git.enabledd"))
         .collect();
@@ -514,5 +514,71 @@ fn doctor_warns_on_an_unknown_config_key() {
     assert!(
         warnings.iter().all(|line| line.contains("(ignored)")),
         "{output:?}"
+    );
+}
+
+/// Variables at their default are counted, not listed, unless `--verbose`.
+#[test]
+fn doctor_lists_only_non_default_tuning_unless_verbose() {
+    let env = CliTestEnv::with_config("[agent]\nenabled = false\n")
+        .expect("Failed to create isolated CLI test environment");
+
+    let brief = env
+        .run_gpy_with_env(&["doctor"], &[("GPY_DEBOUNCE_MS", "250")])
+        .expect("Failed to run gpy doctor");
+    assert!(
+        brief.stdout.contains("GPY_DEBOUNCE_MS = 250 ms (env)"),
+        "a set variable is listed: {brief:?}"
+    );
+    assert!(
+        !brief.stdout.contains("GPY_PROFILE"),
+        "a variable at its default is not listed: {brief:?}"
+    );
+    assert!(
+        brief
+            .stdout
+            .contains("at default (`gpy doctor --verbose` lists them)"),
+        "the count of hidden variables points at --verbose: {brief:?}"
+    );
+
+    let verbose = env
+        .run_gpy_with_env(&["doctor", "--verbose"], &[("GPY_DEBOUNCE_MS", "250")])
+        .expect("Failed to run gpy doctor --verbose");
+    assert!(
+        verbose.stdout.contains("GPY_PROFILE = off (default)"),
+        "--verbose lists every variable: {verbose:?}"
+    );
+}
+
+/// The closing summary counts the warnings and lists each under its section,
+/// without turning them into a failure.
+#[test]
+fn doctor_summary_counts_and_lists_warnings() {
+    let env = CliTestEnv::with_config("[agent]\nenabled = false\n")
+        .expect("Failed to create isolated CLI test environment");
+
+    let output = env
+        .run_gpy_with_env(&["doctor"], &[("GPY_DEBOUNCE_MS", "abc")])
+        .expect("Failed to run gpy doctor");
+    let summary = output
+        .stdout
+        .split("Summary:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Summary: {output:?}"));
+    assert!(
+        summary.contains("No check failed; 1 warning."),
+        "the summary must count the warning: {summary:?}"
+    );
+    assert!(
+        summary.contains("- Agent tuning: GPY_DEBOUNCE_MS"),
+        "the summary must list the warning under its section: {summary:?}"
+    );
+    assert!(
+        !summary.contains("All checks passed"),
+        "warnings must not read as a clean pass: {summary:?}"
+    );
+    assert_eq!(
+        output.exit_code, 0_i32,
+        "warnings do not fail doctor: {output:?}"
     );
 }

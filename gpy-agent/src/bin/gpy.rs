@@ -124,7 +124,11 @@ enum Commands {
 
     /// Run health checks and diagnostics
     #[command(after_help = commands::exit_codes::DOCTOR_HELP)]
-    Doctor,
+    Doctor {
+        /// List every `GPY_*` variable, including those at their default
+        #[arg(long)]
+        verbose: bool,
+    },
 
     /// Debugging tools
     Debug {
@@ -706,7 +710,7 @@ fn run(command: Commands) -> Result<ExitCode> {
         Commands::Disable { segment } => commands::segments::disable(&segment)?,
         Commands::Segments => commands::segments::list()?,
         Commands::Config { action } => run_config(action)?,
-        Commands::Doctor => commands::doctor::run()?,
+        Commands::Doctor { verbose } => commands::doctor::run(verbose)?,
         #[cfg(unix)]
         Commands::Prompt {
             shell,

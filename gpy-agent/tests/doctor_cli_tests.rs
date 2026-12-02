@@ -18,6 +18,9 @@ use std::time::Duration;
 
 const ALL_PASSED: &str = "ok: All checks passed.";
 
+/// The summary headline when warnings were printed but no check failed.
+const NO_FAILURE: &str = "No check failed;";
+
 /// `gpy doctor` from a `gpy` with no sibling `gpy-agent`, PATH holding just
 /// `bin_dir`, and `config` as the user config.
 fn doctor_with_agent_path(
@@ -65,7 +68,7 @@ fn doctor_reports_not_running_when_no_agent() {
         !doctor.stdout.contains("Checking process... ok: Running"),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -217,7 +220,7 @@ fn doctor_warns_on_a_refusing_socket() {
             .contains("Checking process... warn: Not running"),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -235,7 +238,7 @@ fn doctor_warns_on_a_busy_agent() {
             .any(|line| line.contains("warn:") && line.contains("too busy")),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -306,5 +309,5 @@ fn doctor_does_not_fail_on_an_inactive_broken_theme_override() {
         "{doctor:?}"
     );
     assert_eq!(doctor.exit_code, 0_i32, "{doctor:?}");
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }

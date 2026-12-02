@@ -1169,8 +1169,9 @@ Verifies:
   when `pwd` is declared, killed after `timeout_ms`) and reports the run time,
   what it would show and why it would be hidden
 - The `GPY_*` variables the agent ("Agent tuning") and the prompt renderer
-  ("Prompt environment") read: each effective value and where it came from;
-  an ignored value is a warning
+  ("Prompt environment") read: each one that is set, with its effective value;
+  an ignored value is a warning. Variables at their default are counted, not
+  listed; `gpy doctor --verbose` lists them all
 - `gpy-agent` runs
 
 **Example:**
@@ -1210,7 +1211,13 @@ it does for `gpy-agent start`.
 
 Only a failed check fails the run. Warnings (outdated shell scripts, unknown
 config keys, an inactive broken theme override, script trial and plugin
-performance findings) are advice and never change the exit code.
+performance findings) are advice and never change the exit code. The summary
+counts them: with warnings and no failure it reads `! No check failed; 3
+warnings.` and lists each one under the section it came from, so a clean
+`✓ All checks passed.` means there were none.
+
+**Options:**
+- `--verbose` - list every `GPY_*` variable, including those at their default
 
 **Exit Codes:**
 - `0` - No check failed (warnings may be listed above the summary)
