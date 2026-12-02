@@ -122,13 +122,10 @@ fn validate_covers_active_named_file_and_unknown_targets() {
 
     let active = env.run_gpy(&["palette", "validate"]).expect("spawn gpy");
     active.assert_success("gpy palette validate");
+    assert!(active.stdout.contains("ok: Palette: "), "{active:?}");
+    assert!(active.stdout.contains("is valid"), "{active:?}");
     assert!(
-        active.stdout.contains("ok: Palette validation passed"),
-        "{active:?}"
-    );
-    assert!(active.stdout.contains("target: default"), "{active:?}");
-    assert!(
-        active.stdout.contains("source: active config palette"),
+        active.stdout.contains("Source: active config palette"),
         "{active:?}"
     );
 
@@ -136,7 +133,7 @@ fn validate_covers_active_named_file_and_unknown_targets() {
         .run_gpy(&["palette", "validate", "nord"])
         .expect("spawn gpy");
     named.assert_success("gpy palette validate nord");
-    assert!(named.stdout.contains("target: nord"), "{named:?}");
+    assert!(named.stdout.contains("'nord' is valid"), "{named:?}");
 
     let imported = env
         .run_gpy(&["palette", "import", tokyo_night_fixture().to_str().unwrap()])
@@ -148,22 +145,19 @@ fn validate_covers_active_named_file_and_unknown_targets() {
         .run_gpy(&["palette", "validate", file.to_str().unwrap()])
         .expect("spawn gpy");
     by_file.assert_success("gpy palette validate <file>");
-    assert!(
-        by_file.stdout.contains("ok: Palette validation passed"),
-        "{by_file:?}"
-    );
+    assert!(by_file.stdout.contains("ok: Palette: "), "{by_file:?}");
 
     let unknown = env
         .run_gpy(&["palette", "validate", "nope"])
         .expect("spawn gpy");
     assert_eq!(unknown.exit_code, 1_i32, "{unknown:?}");
     assert!(
-        unknown.stdout.contains("FAIL: palette validate failed"),
+        unknown.stdout.contains("FAIL: Palette: Invalid"),
         "{unknown:?}"
     );
     assert!(unknown.stdout.contains("'nope'"), "{unknown:?}");
     assert!(
-        unknown.stdout.contains("remediation:"),
+        unknown.stdout.contains("Remediation:"),
         "a failed validation carries a remediation hint: {unknown:?}"
     );
 }

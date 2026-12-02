@@ -331,8 +331,8 @@ enabled_segments = ["clock"]
 
     assert!(
         combined.contains("theme")
-            && combined.contains("reason:")
-            && combined.contains("remediation:"),
+            && combined.contains("Reason:")
+            && combined.contains("Remediation:"),
         "Should detect missing theme with actionable guidance. Output: {combined}"
     );
 }

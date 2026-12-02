@@ -574,17 +574,16 @@ gpy theme validate ~/.config/gpy/themes/mytheme.toml
 
 **Success output:**
 ```
-✓ Theme validation passed
-   target: default
-   source: active config theme
+✓ Theme: 'default' is valid
+   Source: active config theme
 ```
 
 **Failure output (example):**
 ```
-✗ theme validate failed
-   reason: Configuration error: Invalid color 'not-a-color' for field ui.root_prompt_color in theme /home/user/.config/gpy/themes/mytheme.toml
-   remediation:
-   - Use named colors, ANSI 0-255, or #RRGGBB values.
+✗ Theme: Invalid
+   Reason: Configuration error: Invalid color 'not-a-color' for field ui.root_prompt_color in theme /home/user/.config/gpy/themes/mytheme.toml
+   Remediation:
+      · Use named colors, ANSI 0-255, or #RRGGBB values.
 ```
 
 ---
@@ -787,17 +786,16 @@ gpy palette validate ~/.config/gpy/palettes/mine.toml
 
 **Success output:**
 ```
-✓ Palette validation passed
-   target: nord
-   source: named palette
+✓ Palette: 'nord' is valid
+   Source: named palette
 ```
 
 **Failure output (example):**
 ```
 ✗ palette validate failed
-   reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
-   remediation:
-   - Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
+   Reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
+   Remediation:
+      · Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
 ```
 
 ---
@@ -895,17 +893,18 @@ gpy segments
 
 **Output:**
 ```
-Prompt Segments:
+Prompt segments:
 ================
 
-[x] clock     gpy-core            default
-[x] duration  gpy-core            default
-[x] language  gpy-core            default
-[x] directory gpy-core            default
-[x] git       gpy-core            default
-[ ] status    gpy-core
-[ ] username  username (bundled)
-[ ] hostname  hostname (bundled)
+   SEGMENT    ENABLED  ORIGIN              DEFAULT
+   clock      yes      builtin             on
+   duration   yes      builtin             on
+   language   yes      builtin             on
+   directory  yes      builtin             on
+   git        yes      builtin             on
+   status     no       builtin
+   hostname   no       hostname (builtin)
+   username   no       username (builtin)
 ```
 
 ---

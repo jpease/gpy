@@ -117,11 +117,11 @@ fn check_agent_status() -> bool {
     match config::loader::agent_enabled() {
         (true, _) => {}
         (false, SwitchSource::Config) => {
-            output::plain("Disabled via config (agent.enabled = false)");
+            output::info("Disabled via config (agent.enabled = false)");
             return true;
         }
         (false, SwitchSource::Env) => {
-            output::plain("Disabled via GPY_AGENT_ENABLED");
+            output::info("Disabled via GPY_AGENT_ENABLED");
             return true;
         }
     }
@@ -163,8 +163,8 @@ fn check_active_palette(palette_name: &str) -> bool {
             true
         }
         Err(failure) => {
-            output::fail("Validation failed");
-            crate::commands::palette::print_palette_validation_error("palette check", &failure);
+            output::fail("Invalid");
+            crate::commands::palette::print_palette_validation_details(&failure);
             false
         }
     }
@@ -220,11 +220,10 @@ fn check_config_and_theme(
     let cfg = match loaded_config {
         Ok(cfg) => {
             if let Some((_, Some(existing))) = &active {
-                output::detail_status(
-                    1,
-                    Status::Ok,
-                    format_args!("Path: {}", crate::paths::display_home(existing)),
-                );
+                output::detail(format_args!(
+                    "Path: {}",
+                    crate::paths::display_home(existing)
+                ));
                 report_unknown_config_keys(existing);
             }
             output::ok("Valid");
@@ -247,11 +246,7 @@ fn check_config_and_theme(
     output::step("Theme");
     let theme_name = cfg.ui.theme.as_str();
     if let Some(file) = crate::theme::user_copy::shadowing_copy(theme_name) {
-        output::detail_status(
-            1,
-            Status::Ok,
-            format_args!("Path: {}", crate::paths::display_home(&file)),
-        );
+        output::detail(format_args!("Path: {}", crate::paths::display_home(&file)));
     }
     // Loading the theme also validates its segment templates.
     let theme_result = crate::commands::theme::validate_by_name(theme_name);
@@ -265,8 +260,8 @@ fn check_config_and_theme(
             true
         }
         Err(failure) => {
-            output::fail("Validation failed");
-            crate::commands::theme::print_theme_validation_error("theme check", failure);
+            output::fail("Invalid");
+            crate::commands::theme::print_theme_validation_details(failure);
             false
         }
     };
@@ -286,7 +281,7 @@ fn check_config_and_theme(
             false
         }
         Err(_) => {
-            output::plain("Skipped (theme failed to load)");
+            output::info("Skipped (theme failed to load)");
             true
         }
     };
@@ -371,11 +366,7 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
                     "{} {} [{}]",
                     plugin.manifest.id,
                     plugin.manifest.version,
-                    if matches!(plugin.source, crate::plugin::PluginSource::User) {
-                        "custom"
-                    } else {
-                        "gpy"
-                    }
+                    plugin.source.scope()
                 ),
             );
         }
@@ -428,7 +419,7 @@ fn check_plugin_performance(
     loaded_config: &Result<config::Config>,
     discovery: &crate::plugin::PluginDiscovery,
 ) {
-    output::section("Plugin Performance");
+    output::section("Plugin performance");
 
     let cfg = match loaded_config {
         Ok(cfg) => cfg,
@@ -441,7 +432,7 @@ fn check_plugin_performance(
     let enabled_plugin_segments = enabled_plugin_segments(cfg, discovery);
 
     if enabled_plugin_segments.is_empty() {
-        output::detail("No enabled community plugin segments detected.");
+        output::detail("No enabled plugin segments to time.");
         return;
     }
 

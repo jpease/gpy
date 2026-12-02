@@ -102,10 +102,10 @@ else
     fail "gpy doctor exited $doctor_rc"
     show_log "$WORK/doctor.log"
 fi
-if grep -qF "Agent is current ($BARE)" "$WORK/doctor.log"; then
+if grep -qF "Agent version: Current ($BARE)" "$WORK/doctor.log"; then
     pass "gpy doctor reports the agent current ($BARE)"
 else
-    fail "gpy doctor does not report 'Agent is current ($BARE)'"
+    fail "gpy doctor does not report 'Agent version: Current ($BARE)'"
 fi
 if grep -q 'Running agent is\|outdated\|[Mm]ismatch' "$WORK/doctor.log"; then
     fail "gpy doctor reports a version mismatch: $(grep 'Running agent is\|outdated\|[Mm]ismatch' "$WORK/doctor.log")"

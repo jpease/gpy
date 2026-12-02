@@ -156,6 +156,11 @@ pub fn validate_by_name(name: &str) -> std::result::Result<ValidationReport, Fai
     validation::validate_by_name::<ThemeResource>(name)
 }
 
+/// Print why a theme failed validation, under a failure line.
+pub fn print_theme_validation_details(failure: &Failure) {
+    validation::print_validation_details::<ThemeResource>(failure);
+}
+
 /// Print remediation-focused diagnostics for a theme validation failure.
 pub fn print_theme_validation_error(context: &str, failure: &Failure) {
     validation::print_validation_error::<ThemeResource>(context, failure);

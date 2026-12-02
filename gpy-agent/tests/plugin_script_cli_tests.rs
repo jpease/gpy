@@ -403,7 +403,7 @@ fn doctor_times_an_enabled_script_segment() {
         "printf 'hello\\nwarn\\n'\n",
     );
     let report = doctor(&env);
-    assert!(report.contains("Plugin Performance"), "{report}");
+    assert!(report.contains("Plugin performance"), "{report}");
     assert!(
         report.contains("ran in") && report.contains("(timeout_ms 400)"),
         "{report}"

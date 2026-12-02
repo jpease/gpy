@@ -15,6 +15,7 @@ use crate::sync_ext::MutexExt as _;
 use std::fmt::Display;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// Outcome a status line reports.
@@ -158,6 +159,8 @@ static WARNING_LOG: Mutex<Option<Vec<Warning>>> = Mutex::new(None);
 /// first, so findings printed meanwhile wait in `lines` and follow it.
 struct Pending {
     label: String,
+    /// Indentation of the result line: one level inside a section, none outside.
+    base: usize,
     lines: Vec<String>,
     /// How many warnings were printed under this check.
     warned: usize,
@@ -166,6 +169,9 @@ struct Pending {
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Whether a [`section`] is open, so its checks are indented under it.
+static SECTION_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Start collecting the warnings printed on stdout, for [`take_warnings`].
 pub fn collect_warnings() {
@@ -231,7 +237,7 @@ fn flush_pending() {
     let Some(pending) = PENDING.lock_or_recover().take() else {
         return;
     };
-    println!("{INDENT}{}", pending.label);
+    println!("{}{}", indent(pending.base), pending.label);
     for line in &pending.lines {
         println!("{line}");
     }
@@ -249,14 +255,15 @@ fn complete(status: Option<Status>, text: &str) {
         }
         return;
     };
-    let body = itemized(text, 1);
+    let body = itemized(text, pending.base);
     let shown = match status {
         Some(Status::Ok) if pending.warned > 0 => Some(Status::Warn),
         other => other,
     };
+    let lead = indent(pending.base);
     match shown {
-        Some(result) => println!("{INDENT}{} {}: {body}", marker(result), pending.label),
-        None => println!("{INDENT}{}: {body}", pending.label),
+        Some(result) => println!("{lead}{} {}: {body}", marker(result), pending.label),
+        None => println!("{lead}{}: {body}", pending.label),
     }
     for line in &pending.lines {
         println!("{line}");
@@ -269,7 +276,8 @@ fn complete(status: Option<Status>, text: &str) {
 fn emit(depth: usize, warned: bool, render: impl FnOnce(usize) -> String) {
     let mut guard = PENDING.lock_or_recover();
     if let Some(pending) = guard.as_mut() {
-        pending.lines.push(render(depth.saturating_add(1)));
+        let level = depth.saturating_add(pending.base);
+        pending.lines.push(render(level));
         pending.warned = pending.warned.saturating_add(usize::from(warned));
     } else {
         drop(guard);
@@ -285,6 +293,12 @@ pub fn ok(message: impl Display) {
 /// Print a failed check.
 pub fn fail(message: impl Display) {
     complete(Some(Status::Fail), &message.to_string());
+}
+
+/// Print a neutral result: a fact that is neither a pass nor a problem, such
+/// as a check that was skipped or a shell that is not set up.
+pub fn info(message: impl Display) {
+    complete(Some(Status::Info), &message.to_string());
 }
 
 /// Print a warning on stdout. It completes the open check, if any.
@@ -344,6 +358,7 @@ pub fn underline(title: &str) -> String {
 
 /// Print `title`, an `=` rule as wide as it, and a blank line.
 pub fn heading(title: impl Display) {
+    SECTION_OPEN.store(false, Ordering::Relaxed);
     let text = title.to_string();
     println!("{text}\n{}\n", underline(&text));
 }
@@ -351,6 +366,7 @@ pub fn heading(title: impl Display) {
 /// Print a bracketed group label such as `[Agent]`.
 pub fn section(title: impl Display) {
     flush_pending();
+    SECTION_OPEN.store(true, Ordering::Relaxed);
     println!("{}", style(Style::Bold, &format!("[{title}]")));
 }
 
@@ -383,6 +399,7 @@ pub fn step(label: impl Display) {
     let first_warning = WARNING_LOG.lock_or_recover().as_ref().map_or(0, Vec::len);
     *PENDING.lock_or_recover() = Some(Pending {
         label: label.to_string(),
+        base: usize::from(SECTION_OPEN.load(Ordering::Relaxed)),
         lines: Vec::new(),
         warned: 0,
         first_warning,

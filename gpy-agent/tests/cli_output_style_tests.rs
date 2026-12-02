@@ -84,7 +84,7 @@ fn config_list_rows_are_indented_one_level() {
 fn hints_of(stdout: &str) -> Vec<&str> {
     stdout
         .lines()
-        .filter_map(|line| line.strip_prefix(&format!("{DETAIL_INDENT}- ")))
+        .filter_map(|line| line.strip_prefix(&format!("{DETAIL_INDENT}{DETAIL_INDENT}- ")))
         .collect()
 }
 

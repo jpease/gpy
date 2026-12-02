@@ -40,7 +40,7 @@ fn test_gpy_version() {
     );
 }
 
-/// The segments `gpy segments` marks enabled (`[x] <name> …`), in listed order.
+/// The segments `gpy segments` lists as enabled (`<name>  yes …`), in listed order.
 fn enabled_segments(env: &CliTestEnv) -> Vec<String> {
     let listing = env
         .run_gpy(&["segments"])
@@ -49,9 +49,11 @@ fn enabled_segments(env: &CliTestEnv) -> Vec<String> {
     listing
         .stdout
         .lines()
-        .filter_map(|line| line.strip_prefix("[x] "))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .map(str::to_owned)
+        .filter_map(|line| {
+            let mut cells = line.split_whitespace();
+            let name = cells.next()?;
+            (cells.next() == Some("yes")).then(|| name.to_owned())
+        })
         .collect()
 }
 

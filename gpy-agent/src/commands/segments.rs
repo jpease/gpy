@@ -53,49 +53,49 @@ pub fn list() -> Result<()> {
     let plugin_owners = plugin_segment_owners();
     let defaults = Config::default().ui.enabled_segments;
 
-    output::heading("Prompt Segments:");
+    output::heading("Prompt segments:");
 
     let rows: Vec<(&String, String)> = available
         .iter()
         .map(|segment| {
             let owner = if BuiltinSegment::try_from(segment.as_str()).is_ok() {
-                crate::plugin::registry::FIRST_PARTY_ID.to_owned()
+                "builtin".to_owned()
             } else {
                 plugin_owners.get(segment).cloned().unwrap_or_default()
             };
             (segment, owner)
         })
         .collect();
-    let name_width = rows
-        .iter()
-        .map(|(segment, _)| segment.chars().count())
-        .max()
-        .unwrap_or_default();
-    let owner_width = rows
-        .iter()
-        .map(|(_, owner)| owner.chars().count())
-        .max()
-        .unwrap_or_default();
+    let width_of =
+        |header: &str, cells: &mut dyn Iterator<Item = usize>| cells.fold(header.len(), usize::max);
+    let name_width = width_of(
+        "SEGMENT",
+        &mut rows.iter().map(|(segment, _)| segment.chars().count()),
+    );
+    let owner_width = width_of(
+        "ORIGIN",
+        &mut rows.iter().map(|(_, owner)| owner.chars().count()),
+    );
 
+    output::detail(format_args!(
+        "{:<name_width$}  {:<7}  {:<owner_width$}  DEFAULT",
+        "SEGMENT", "ENABLED", "ORIGIN"
+    ));
     for (segment, owner) in &rows {
-        let status = if config.segment_enabled(segment) {
-            "x"
+        let enabled = if config.segment_enabled(segment) {
+            "yes"
         } else {
-            " "
+            "no"
         };
-        if defaults.contains(segment) {
-            output::plain(format_args!(
-                "[{status}] {segment:<name_width$}  {owner:<owner_width$}  default"
-            ));
-        } else {
-            output::plain(format_args!("[{status}] {segment:<name_width$}  {owner}"));
-        }
+        let default = if defaults.contains(segment) { "on" } else { "" };
+        let row = format!("{segment:<name_width$}  {enabled:<7}  {owner:<owner_width$}  {default}");
+        output::detail(row.trim_end());
     }
 
     Ok(())
 }
 
-/// Plugin-provided segment name → `<plugin id> (<source>)`. Discovery
+/// Plugin-provided segment name → `<plugin id> (<builtin|user>)`. Discovery
 /// guarantees one provider per name.
 fn plugin_segment_owners() -> BTreeMap<String, String> {
     let mut owners = BTreeMap::new();
@@ -106,7 +106,7 @@ fn plugin_segment_owners() -> BTreeMap<String, String> {
         for segment in &plugin.manifest.provided_segments {
             let _ = owners.insert(
                 segment.to_string(),
-                format!("{} ({})", plugin.manifest.id, plugin.source),
+                format!("{} ({})", plugin.manifest.id, plugin.source.scope()),
             );
         }
     }

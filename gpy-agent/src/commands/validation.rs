@@ -231,14 +231,21 @@ pub fn validate_by_name<R: ValidatableResource>(
     })
 }
 
-/// Print remediation-focused diagnostics for a resource validation failure.
+/// Print why a resource failed validation and what to do about it, under a
+/// failure line the caller has printed.
+pub fn print_validation_details<R: ValidatableResource>(failure: &Failure) {
+    output::detail(format_args!("Reason: {failure}"));
+    output::detail("Remediation:");
+    for hint in R::hints(failure.kind()) {
+        output::detail_at(2, format_args!("{} {hint}", output::bullet()));
+    }
+}
+
+/// Print a failure line for `context` and the diagnostics of a resource
+/// validation failure.
 pub fn print_validation_error<R: ValidatableResource>(context: &str, failure: &Failure) {
     output::fail(format_args!("{context} failed"));
-    output::detail(format_args!("reason: {failure}"));
-    output::detail("remediation:");
-    for hint in R::hints(failure.kind()) {
-        output::detail(format_args!("- {hint}"));
-    }
+    print_validation_details::<R>(failure);
 }
 
 /// Validate a target for resource `R`, printing a success summary or diagnostic.
@@ -246,15 +253,16 @@ pub fn print_validation_error<R: ValidatableResource>(context: &str, failure: &F
 /// # Errors
 /// Returns a short generic error so the caller doesn't reprint the diagnostic.
 pub fn validate<R: ValidatableResource>(target: Option<&str>) -> Result<()> {
+    output::step(R::KIND);
     match validate_target::<R>(target) {
         Ok(report) => {
-            output::ok(format_args!("{} validation passed", R::KIND));
-            output::detail(format_args!("target: {}", report.target));
-            output::detail(format_args!("source: {}", report.source));
+            output::ok(format_args!("'{}' is valid", report.target));
+            output::detail(format_args!("Source: {}", report.source));
             Ok(())
         }
         Err(failure) => {
-            print_validation_error::<R>(R::VALIDATE_CONTEXT, &failure);
+            output::fail("Invalid");
+            print_validation_details::<R>(&failure);
             Err(Error::config(R::SHORT_ERROR.to_owned()))
         }
     }

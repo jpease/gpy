@@ -79,7 +79,7 @@ else
     fail "the Bash prompt does not show the branch: $prompt"
 fi
 "$LOCAL_BIN/gpy" doctor >"$WORK/doctor.log" 2>&1 || true
-if grep -qF 'Agent answers git queries' "$WORK/doctor.log"; then
+if grep -qF 'Agent git query: Answered' "$WORK/doctor.log"; then
     pass "gpy doctor's git query is answered"
 else
     fail "gpy doctor's git query is not answered: $(grep -A2 'agent git query' "$WORK/doctor.log")"

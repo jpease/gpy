@@ -23,11 +23,11 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
         output::step(format_args!("{title} integration"));
         let Some(integration) = installed.iter().find(|found| found.shell == shell) else {
             if find_in_path(&name).is_some() {
-                output::plain(format_args!(
+                output::info(format_args!(
                     "Not set up; run `gpy setup --shell {shell}` to use GPY in {shell}"
                 ));
             } else {
-                output::plain(format_args!("Not set up ({shell} is not installed)"));
+                output::info(format_args!("Not set up ({shell} is not installed)"));
             }
             continue;
         };

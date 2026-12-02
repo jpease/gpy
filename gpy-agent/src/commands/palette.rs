@@ -103,6 +103,11 @@ pub fn validate_by_name(name: &str) -> std::result::Result<ValidationReport, Fai
 }
 
 /// Print remediation-focused diagnostics for a palette validation error.
+pub fn print_palette_validation_details(failure: &Failure) {
+    validation::print_validation_details::<PaletteResource>(failure);
+}
+
+/// Print remediation-focused diagnostics for a palette validation failure.
 pub fn print_palette_validation_error(context: &str, failure: &Failure) {
     validation::print_validation_error::<PaletteResource>(context, failure);
 }

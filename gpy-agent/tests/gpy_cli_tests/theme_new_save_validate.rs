@@ -344,7 +344,7 @@ enabled_segments = ["clock"]
     output.assert_success("gpy theme validate");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("Theme validation passed"),
+        stdout.contains("'default' is valid"),
         "Expected success output. Got: {stdout}"
     );
 }
@@ -401,7 +401,7 @@ fn test_theme_validate_rejects_nonexistent_name() {
         "Output should name the missing theme as the reason. Output: {combined}"
     );
     assert!(
-        !combined.contains("Theme validation passed"),
+        !combined.contains("is valid"),
         "A nonexistent theme must not report validation success. Output: {combined}"
     );
 }
