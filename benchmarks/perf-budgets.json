@@ -27,6 +27,10 @@
       "max_ms": 200.0,
       "description": "Language detection budget"
     },
+    "language_detection_bounded": {
+      "max_percent_of_unbounded": 150,
+      "description": "Bounded detection (what the agent calls) as a share of lang_detect_5k in the same run; a second tree walk doubles it"
+    },
     "prompt_render": {
       "target_ms": 20.0,
       "max_ms": 50.0,

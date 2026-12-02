@@ -9,6 +9,7 @@
 )]
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use gpy_agent::config::types::DetectionMode;
 use gpy_agent::language::detector::Detector;
 use std::fs;
 use std::hint::black_box;
@@ -269,6 +270,21 @@ fn bench_language_detect_realistic(c: &mut Criterion) {
     c.bench_function("lang_detect_5k", |b| {
         b.iter(|| {
             let langs = Detector::detect_directory(black_box(large_dir.path()));
+            black_box(langs)
+        });
+    });
+
+    // The path the agent, the one-shot fallback and the wizard call: content
+    // mode inside a git-marked directory, so the walk really runs. The marker
+    // is a bare `.git` directory because `find_worktree_root` only checks that
+    // it exists. Budget: benchmarks/perf-budgets.json (`language_detection_bounded`, a ratio to `lang_detect_5k`).
+    fs::create_dir_all(large_dir.path().join(".git")).unwrap();
+    c.bench_function("lang_bounded_5k", |b| {
+        b.iter(|| {
+            let langs = Detector::detect_directory_bounded(
+                black_box(large_dir.path()),
+                black_box(DetectionMode::Content),
+            );
             black_box(langs)
         });
     });

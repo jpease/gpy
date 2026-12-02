@@ -59,6 +59,37 @@ check_budget() {
   fi
 }
 
+# check_ratio OUTPUT BENCH_NAME BASE_NAME MAX_PERCENT METRIC_NAME
+#
+# BENCH_NAME's mean time must stay within MAX_PERCENT of BASE_NAME's, in the
+# same run. A machine-independent guard for a path that must cost one walk
+# where an absolute budget would have to be loose enough for a slow runner.
+check_ratio() {
+  local output="$1" bench_name="$2" base_name="$3" max_percent="$4" metric_name="$5"
+  local name line tv tu ns bench_ns="" base_ns=""
+
+  echo "--- Checking ratio for: $metric_name ---"
+  for name in "$bench_name" "$base_name"; do
+    line=$(echo "$output" | grep "^$name " | grep "time:" | head -n 1 || true)
+    if [ -z "$line" ]; then
+      echo "Warning: Could not find result for benchmark '$name'."; return 1
+    fi
+    # "[low unit mid unit high unit]" -> mid and unit
+    tv=$(echo "$line" | awk -F'time: *' '{print $2}' | awk -F'[][]' '{print $2}' | awk '{print $3}')
+    tu=$(echo "$line" | awk -F'time: *' '{print $2}' | awk -F'[][]' '{print $2}' | awk '{print $4}')
+    ns=$(bench_to_ns "$tv" "$tu") || { echo "Error: Unknown time unit '$tu' for '$name'."; return 1; }
+    if [ "$name" = "$bench_name" ]; then bench_ns=$ns; else base_ns=$ns; fi
+  done
+
+  local limit_ns=$((base_ns * max_percent / 100))
+  echo "  - $bench_name: ${bench_ns} ns; $base_name: ${base_ns} ns; limit ${max_percent}%: ${limit_ns} ns"
+  if [ "$bench_ns" -gt "$limit_ns" ]; then
+    echo "Error: '$metric_name' exceeds ${max_percent}% of '$base_name'!"
+    return 1
+  fi
+  echo "OK: '$metric_name' is within ${max_percent}% of '$base_name'."
+}
+
 if [[ " $* " == *" --ci "* ]]; then
   echo "--- Running benchmarks in CI mode ---"
 
@@ -71,6 +102,7 @@ if [[ " $* " == *" --ci "* ]]; then
     BUDGET_THEME_LOAD=.budgets.theme_manager_load.max_ms*1000000 \
     BUDGET_VERSION_SPAWN=.budgets.version_command_spawn.max_ms*1000000 \
     BUDGET_LANG_DETECT=.budgets.language_detection.max_ms*1000000 \
+    BOUNDED_PERCENT=.budgets.language_detection_bounded.max_percent_of_unbounded \
     TOLERANCE_PCT=.regression_thresholds.measurement_variance_percent*1
   echo "Loaded performance budgets from $PERF_BUDGETS_FILE"
 
@@ -124,6 +156,8 @@ if [[ " $* " == *" --ci "* ]]; then
 
   # 5k-file corpus (gpy-agent/benches/language_bench.rs).
   check_budget "$BENCH_OUTPUT" "lang_detect_5k" "$BUDGET_LANG_DETECT" "Language Detection (5k-file corpus)" || FAILURES=$((FAILURES + 1))
+  # The bounded path the agent calls must cost one walk, not two (#1325).
+  check_ratio "$BENCH_OUTPUT" "lang_bounded_5k" "lang_detect_5k" "$BOUNDED_PERCENT" "Bounded Language Detection (5k-file corpus)" || FAILURES=$((FAILURES + 1))
 
   if echo "$BENCH_OUTPUT" | grep -q "budget exceeded"; then
     echo "Error: Performance budget exceeded in benchmark output"
