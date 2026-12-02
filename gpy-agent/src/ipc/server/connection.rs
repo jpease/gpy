@@ -456,8 +456,11 @@ mod tests {
         let watcher: crate::ipc::server::handle::WatcherRef = Arc::new(Mutex::new(None));
 
         let git_handler = Arc::new(GitHandler::new(render.clone(), Arc::clone(&git_cache)));
-        let language_handler =
-            Arc::new(LanguageHandler::new(render.clone(), language_cache.clone()));
+        let language_handler = Arc::new(LanguageHandler::new(
+            render.clone(),
+            language_cache.clone(),
+            Arc::clone(&git_cache),
+        ));
         let client_handler = Arc::new(ClientHandler::new(
             render.clone(),
             Arc::clone(&git_handler),

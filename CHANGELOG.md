@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- With `language.detection_mode = "content"` or `"hybrid"`, the first prompt in a repository no longer walks it a second time about 30 seconds later when nothing changed. The first detection now records the git status it saw, so the first status refresh finds it current. One extra walk per repository per agent start is gone (0.06 s of CPU at 19,000 files).
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed

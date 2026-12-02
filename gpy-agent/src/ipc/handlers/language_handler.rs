@@ -1,6 +1,7 @@
 //! IPC handler for language detection requests; detection lives in [`crate::language`].
 
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
+use crate::git::cache::GitStatusCache;
 use crate::ipc::single_flight::{JobGuard, SharedJob, SingleFlight};
 use crate::ipc::{LanguageInfo, Response};
 use crate::language::DetectionCache;
@@ -16,6 +17,9 @@ pub struct LanguageHandler {
     /// Publishing handles; see [`LanguageHandler::publish_language_status`].
     render: RenderDeps,
     language_cache: DetectionCache,
+    /// Status the detection job records its signature from, so the first
+    /// status refresh does not find the fresh result due and walk again.
+    git_cache: Arc<GitStatusCache>,
     in_flight: SingleFlight<PathBuf, Vec<crate::language::DetectedLanguage>>,
     /// Version probes running off the request path, one per project root and
     /// venv: a probe renders its starter's venv, so a request forwarding a
@@ -29,10 +33,15 @@ type LanguageJobGuard = JobGuard<PathBuf, Vec<crate::language::DetectedLanguage>
 impl LanguageHandler {
     /// Create a new `LanguageHandler`.
     #[must_use]
-    pub fn new(render: RenderDeps, language_cache: DetectionCache) -> Self {
+    pub fn new(
+        render: RenderDeps,
+        language_cache: DetectionCache,
+        git_cache: Arc<GitStatusCache>,
+    ) -> Self {
         Self {
             render,
             language_cache,
+            git_cache,
             in_flight: SingleFlight::new(),
             probes_in_flight: SingleFlight::new(),
         }
@@ -212,6 +221,7 @@ impl LanguageHandler {
 
     fn language_detection_job(&self, repo_root: &Path, cache_path: &Path) -> Arc<LanguageJob> {
         let language_cache = self.language_cache.clone();
+        let git_cache = Arc::clone(&self.git_cache);
         let render = self.render.clone();
         let repo_root_owned = repo_root.to_path_buf();
         let cache_path_owned = cache_path.to_path_buf();
@@ -222,6 +232,7 @@ impl LanguageHandler {
                     repo_root_owned,
                     cache_path_owned,
                     language_cache,
+                    git_cache,
                     render,
                     guard,
                 );
@@ -232,16 +243,22 @@ impl LanguageHandler {
         repo_root: PathBuf,
         cache_path: PathBuf,
         language_cache: DetectionCache,
+        git_cache: Arc<GitStatusCache>,
         render: RenderDeps,
         guard: LanguageJobGuard,
     ) {
         let job = move || {
             let detection_mode = render.config_manager.get().language.detection_mode;
+            // Stamp and signature are taken before the walk, as a refresh does.
+            let seen = language_cache.stamp(&repo_root);
+            let signature = git_cache
+                .get(&repo_root)
+                .map(|status| crate::agent::events::git_status_signature(&status));
             let detected = crate::language::detector::Detector::detect_directory_bounded(
                 &repo_root,
                 detection_mode,
             );
-            language_cache.set(&repo_root, detected.clone());
+            language_cache.set_detected(&repo_root, detected.clone(), signature, seen);
             guard.finish(detected.clone());
             Self::publish_language_status(&render, &repo_root, &cache_path, &detected);
         };
@@ -315,7 +332,11 @@ mod tests {
         };
         let registry = Arc::clone(&render.client_registry);
         (
-            LanguageHandler::new(render, DetectionCache::new()),
+            LanguageHandler::new(
+                render,
+                DetectionCache::new(),
+                Arc::new(GitStatusCache::new()),
+            ),
             registry,
         )
     }
@@ -593,7 +614,11 @@ mod tests {
             ..handler.render.clone()
         };
         (
-            LanguageHandler::new(render, handler.language_cache.clone()),
+            LanguageHandler::new(
+                render,
+                handler.language_cache.clone(),
+                Arc::clone(&handler.git_cache),
+            ),
             rings,
         )
     }
@@ -646,6 +671,55 @@ mod tests {
         assert!(
             detected_rust,
             "stale non-git hit must re-detect in the background"
+        );
+    }
+
+    /// A cold request records the signature of the status it saw, so the first
+    /// status refresh after the interval finds the fresh result not due
+    /// instead of walking the unchanged tree a second time.
+    #[test]
+    fn cold_detection_records_the_cached_status_signature() {
+        use crate::git::{RepositoryState, RepositoryStatus};
+        let (handler, _registry) = make_handler();
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let root = std::fs::canonicalize(temp_dir.path()).expect("canonicalize");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        write_rust_project(&root);
+        let status = RepositoryStatus {
+            branch: "main".to_owned(),
+            ahead: 0,
+            behind: 0,
+            ahead_capped: false,
+            behind_capped: false,
+            staged: 0,
+            unstaged: 1,
+            untracked: 2,
+            conflicts: 0,
+            state: RepositoryState::Clean,
+            stash_count: 0,
+            detached: false,
+            stale_error: false,
+            rebase_progress: None,
+        };
+        let signature = crate::agent::events::git_status_signature(&status);
+        handler
+            .git_cache
+            .set_canonical(&root, status, std::collections::HashMap::new());
+
+        detect(&handler, &root, None).expect("cold request");
+
+        let due = |candidate| {
+            handler
+                .language_cache
+                .should_refresh(&root, candidate, Duration::ZERO, true)
+        };
+        assert!(
+            !due(signature),
+            "the walk's own status must not be due again"
+        );
+        assert!(
+            due(signature.wrapping_add(1)),
+            "a changed status must still be due"
         );
     }
 

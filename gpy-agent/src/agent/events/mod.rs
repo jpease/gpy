@@ -662,7 +662,7 @@ fn language_refresh_due(ctx: &AgentContext, root: &Path, signature: u64) -> bool
 /// re-detects once the refresh interval has passed. A commit that moves none
 /// of these (a pull with no prior fetch) is caught by the `HEAD` commit the
 /// detection cache tracks beside the signature.
-fn git_status_signature(status: &crate::git::RepositoryStatus) -> u64 {
+pub(crate) fn git_status_signature(status: &crate::git::RepositoryStatus) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (
         status.staged,
