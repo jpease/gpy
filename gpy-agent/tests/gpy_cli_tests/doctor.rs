@@ -641,7 +641,7 @@ fn doctor_shows_one_line_for_a_broken_override_unless_verbose() {
         "the full diagnostic is one flag away: {brief:?}"
     );
     assert!(
-        !brief.stdout.contains("Recovery:") && !brief.stdout.contains("Remediation:"),
+        !brief.stdout.contains("Recovery:") && !brief.stdout.contains("Check the key/value"),
         "the long recovery text is verbose-only: {brief:?}"
     );
 }
