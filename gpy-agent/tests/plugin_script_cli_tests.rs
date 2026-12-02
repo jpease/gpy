@@ -107,7 +107,7 @@ fn new_scaffolds_a_script_plugin_that_validates_and_runs() {
     assert!(
         validated
             .stdout
-            .contains("description: Describe what this segment shows"),
+            .contains("Description: Describe what this segment shows"),
         "{}",
         validated.stdout
     );
@@ -234,8 +234,8 @@ fn validate_prints_each_segment_description() {
     let result = validate(&env, &root);
     result.assert_success("validate");
     assert!(
-        result.stdout.contains("segment demo:")
-            && result.stdout.contains("description: Shows the demo"),
+        result.stdout.contains("Segment: demo")
+            && result.stdout.contains("Description: Shows the demo"),
         "{}",
         result.stdout
     );
@@ -504,10 +504,10 @@ fn example_plugins_validate_and_stay_short_lived() {
         let result = validate(&env, &root);
         result.assert_success(&format!("validate example {dir}"));
         assert!(
-            result.stdout.contains(&format!("segment {segment}:"))
+            result.stdout.contains(&format!("Segment: {segment}"))
                 && result
                     .stdout
-                    .contains(&format!("description: {description}")),
+                    .contains(&format!("Description: {description}")),
             "{dir}:\n{}",
             result.stdout
         );

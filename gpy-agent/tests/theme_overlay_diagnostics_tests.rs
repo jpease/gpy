@@ -186,7 +186,7 @@ fn plugin_validate_accepts_an_overlay_of_a_builtin() {
 
     result.assert_success("gpy plugin validate");
     assert!(
-        combined(&result).contains("themes: demo-look"),
+        combined(&result).contains("Themes: demo-look"),
         "{}",
         combined(&result)
     );

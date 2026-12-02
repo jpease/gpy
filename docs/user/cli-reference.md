@@ -1326,12 +1326,11 @@ gpy plugin new demo-tools --segment demo_status
 
 **Output:**
 ```
-Created plugin scaffold
-   plugin: demo-tools
-   root: /home/user/.config/gpy/plugins/demo-tools
-   manifest: /home/user/.config/gpy/plugins/demo-tools/plugin.toml
-   segment manifest: /home/user/.config/gpy/plugins/demo-tools/segments/demo_status.toml
-   script: /home/user/.config/gpy/plugins/demo-tools/bin/demo_status.sh
+✓ Plugin: demo-tools created
+   Path: ~/.config/gpy/plugins/demo-tools
+   Manifest: ~/.config/gpy/plugins/demo-tools/plugin.toml
+   Segment manifest: ~/.config/gpy/plugins/demo-tools/segments/demo_status.toml
+   Script: ~/.config/gpy/plugins/demo-tools/bin/demo_status.sh
 
 Next steps:
    1. Edit the generated files
@@ -1416,6 +1415,23 @@ You can pass either:
 - a plugin directory
 - a `plugin.toml` path
 - a discovered plugin id
+
+**Output:**
+```
+✓ Plugin: demo-tools 0.1.0 (api v1)
+   Path: ~/.config/gpy/plugins/demo-tools
+   Entry: script
+   Segments: demo_status
+   Requires: gpy 0.13.0 or later
+   Segment: demo_status
+      Description: Describe what this segment shows
+      Command: bin/demo_status.sh
+      Inputs: -
+      Environment: -
+      Cache: session scope, ttl_secs 5, timeout_ms 300
+   ✓ Script check: bin/demo_status.sh (segment demo_status): shellcheck found no problems
+```
+A discovered plugin (by id) prints its origin (`[builtin]` or `[user]`) instead of the API version and `Entry`.
 
 ---
 
