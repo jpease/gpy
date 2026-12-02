@@ -15,7 +15,12 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
     let mut healthy = true;
     for integration in installed {
         let shell = integration.shell;
-        output::step(format_args!("{shell} integration"));
+        let name = shell.to_string();
+        let mut letters = name.chars();
+        let title: String = letters.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(letters).collect()
+        });
+        output::step(format_args!("{title} integration"));
         if integration.incomplete {
             output::fail(format_args!(
                 "The GPY block in {} is incomplete, so {shell} does not load GPY",

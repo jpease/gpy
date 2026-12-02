@@ -1182,10 +1182,15 @@ GPY Doctor - System Health Report
 =================================
 
 [Agent]
-   ✓ process: Running
+   ✓ Process: Running
 
 [Configuration]
-   ✓ config file: Valid
+   ! Config file: Valid
+      ✓ Path: ~/.config/gpy/config.toml
+      ! 2 unknown keys ignored
+         · git.enabled
+         · language.enabled
+   ✓ Theme: 'default' is active
    ...
 
 Summary:
@@ -1222,9 +1227,10 @@ On a terminal, section headings are bold, the fix command is bold cyan, and
 variables at their default (`--verbose`) are dim. `NO_COLOR` or `TERM=dumb`
 turns the styling off.
 
-Each check is one line, `<marker> <check>: <result>`. Findings made while a
-check ran (an unknown key in the active theme, say) follow its line, indented,
-and a passed check that had one shows the warning marker. A broken inactive
+Each check is one line, `<marker> <Check>: <result>`. What the check found
+follows it, indented: the file it read (`Path:`) and any warnings, with their
+items listed under them. A passed check that had a warning shows the warning
+marker. A broken inactive
 theme override shows its cause on one line with a pointer to `--verbose`. A
 script segment that prints nothing in its trial run is reported without a
 warning, since an empty segment is hidden by design.

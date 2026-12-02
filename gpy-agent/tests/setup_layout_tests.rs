@@ -229,7 +229,7 @@ fn doctor_lists_shells_by_rc_block() {
         .expect("failed to spawn gpy doctor");
 
     let report = stdout(&output);
-    assert!(report.contains("zsh integration:"), "{report}");
-    assert!(!report.contains("bash integration:"), "{report}");
-    assert!(!report.contains("fish integration:"), "{report}");
+    assert!(report.contains("Zsh integration:"), "{report}");
+    assert!(!report.contains("Bash integration:"), "{report}");
+    assert!(!report.contains("Fish integration:"), "{report}");
 }

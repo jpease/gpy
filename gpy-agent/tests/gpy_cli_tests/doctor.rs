@@ -30,7 +30,7 @@ fn test_doctor_accepts_starship_recommended_segments() {
     assert!(
         output
             .stdout
-            .contains("ok: enabled segments: All segments recognized"),
+            .contains("ok: Enabled segments: All segments recognized"),
         "doctor should accept the starship layout: {:?}",
         output.stdout
     );
@@ -102,8 +102,9 @@ fn doctor_reports_unknown_config_key() {
 
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
     assert!(
-        output.stdout.contains("Unknown key in ")
-            && output.stdout.contains(": git.enabeld (ignored)"),
+        output.stdout.contains("1 unknown key ignored")
+            && output.stdout.contains("- git.enabeld")
+            && output.stdout.contains("Path: ~/.config/gpy/config.toml"),
         "doctor must name the unknown key and its file: {output:?}"
     );
 }
@@ -203,23 +204,20 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("warn: process: Not running"),
+        stdout.contains("warn: Process: Not running"),
         "doctor must not report a stopped agent as running: {stdout}"
     );
     assert!(
         stdout.contains("GPY Doctor - System Health Report"),
         "Should show diagnostics header"
     );
-    assert!(stdout.contains("config file:"), "Should check config");
-    assert!(stdout.contains("active theme:"), "Should check theme");
+    assert!(stdout.contains("Config file:"), "Should check config");
+    assert!(stdout.contains("Theme:"), "Should check theme");
     assert!(
-        stdout.contains("enabled segments:"),
+        stdout.contains("Enabled segments:"),
         "Should check segments"
     );
-    assert!(
-        stdout.contains("gpy-agent binary:"),
-        "Should check binaries"
-    );
+    assert!(stdout.contains("Agent binary:"), "Should check binaries");
 }
 
 #[test]
@@ -290,12 +288,12 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("ok: config file: Valid"),
+        stdout.contains("ok: Config file: Valid"),
         "a valid config passes its check: {stdout}"
     );
 
     assert!(
-        stdout.contains("diagnostics") || stdout.contains("config file:"),
+        stdout.contains("diagnostics") || stdout.contains("Config file:"),
         "Should show diagnostics output"
     );
 }
@@ -504,14 +502,15 @@ fn doctor_warns_on_an_unknown_config_key() {
 
     output.assert_success("gpy doctor");
     let report = output.stdout.split("Summary:").next().unwrap_or_default();
-    let warnings: Vec<&str> = report
+    let listed = report
         .lines()
-        .filter(|line| line.contains("Unknown key") && line.contains("git.enabledd"))
-        .collect();
-    assert_eq!(warnings.len(), 1, "one unknown-key warning: {output:?}");
-    assert!(
-        warnings.iter().all(|line| line.contains("(ignored)")),
-        "{output:?}"
+        .filter(|line| line.contains("git.enabledd"))
+        .count();
+    assert_eq!(listed, 1, "the key is listed once: {output:?}");
+    assert_eq!(
+        report.matches("unknown key ignored").count(),
+        1,
+        "one unknown-key warning: {output:?}"
     );
 }
 
@@ -612,7 +611,7 @@ fn doctor_groups_unknown_keys_of_one_file() {
         .count();
     assert_eq!(headlines, 1, "one warning for the file: {output:?}");
     assert!(
-        report.contains("\n      - git.enabeld\n      - git.shwo\n"),
+        report.contains("\n         - git.enabeld\n         - git.shwo\n"),
         "the keys are listed under it, one per line: {output:?}"
     );
 }

@@ -194,6 +194,12 @@ fn record_warning(message: &str, fix: Option<&str>) {
     }
 }
 
+/// Whether a check opened by [`step`] is waiting for its result.
+#[must_use]
+pub fn check_open() -> bool {
+    PENDING.lock_or_recover().is_some()
+}
+
 /// How many warnings the open check has printed so far.
 #[must_use]
 pub fn pending_warnings() -> usize {

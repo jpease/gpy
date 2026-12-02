@@ -474,7 +474,7 @@ fn setup_refreshes_shells_set_up_earlier_and_doctor_flags_stale_ones() {
     let bashrc = fs::read_to_string(home.path().join(".bashrc")).unwrap();
     let report = doctor(home.path());
     assert!(
-        report.contains("bash integration:") && report.contains("installed by gpy 0.0.1"),
+        report.contains("Bash integration:") && report.contains("installed by gpy 0.0.1"),
         "{report}"
     );
     assert!(report.contains("gpy setup --shell bash"), "{report}");

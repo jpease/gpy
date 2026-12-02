@@ -113,7 +113,7 @@ fn count_warnings(count: usize) -> String {
 
 fn check_agent_status() -> bool {
     output::section("Agent");
-    output::step("process");
+    output::step("Process");
     match config::loader::agent_enabled() {
         (true, _) => {}
         (false, SwitchSource::Config) => {
@@ -144,20 +144,6 @@ fn check_agent_status() -> bool {
     }
 }
 
-/// The result of loading a theme or palette: clean, or with the number of
-/// warnings that follow it.
-fn loaded_message(
-    warnings: usize,
-    target: &impl std::fmt::Display,
-    source: &impl std::fmt::Display,
-) -> String {
-    match warnings {
-        0 => format!("Loaded successfully ('{target}' from {source})"),
-        1 => format!("Loaded with 1 warning ('{target}' from {source})"),
-        many => format!("Loaded with {many} warnings ('{target}' from {source})"),
-    }
-}
-
 /// The command that clears warnings about the user's own copy of `theme`: a
 /// fork becomes an overlay of the builtin; anything else is inspected.
 fn theme_fix(theme: &str) -> String {
@@ -170,14 +156,10 @@ fn theme_fix(theme: &str) -> String {
 }
 
 fn check_active_palette(palette_name: &str) -> bool {
-    output::step("active palette");
+    output::step("Palette");
     match crate::commands::palette::validate_by_name(palette_name) {
         Ok(report) => {
-            output::ok(loaded_message(
-                output::pending_warnings(),
-                &report.target,
-                &report.source,
-            ));
+            output::ok(format_args!("'{}' is active", report.target));
             true
         }
         Err(failure) => {
@@ -188,9 +170,9 @@ fn check_active_palette(palette_name: &str) -> bool {
     }
 }
 
-/// Warn about keys in `path` that `Config` ignores. A file that cannot be
-/// read or parsed is reported as such.
-fn print_unknown_config_keys(path: &std::path::Path) {
+/// Warn, under the open check, about keys in `path` that `Config` ignores. A
+/// file that cannot be read or parsed is reported as such.
+fn report_unknown_config_keys(path: &std::path::Path) {
     let raw = match std::fs::read_to_string(path) {
         Ok(text) => match text.parse::<toml::Table>() {
             Ok(table) => table,
@@ -198,7 +180,7 @@ fn print_unknown_config_keys(path: &std::path::Path) {
                 output::detail_status(
                     1,
                     Status::Warn,
-                    format_args!("Cannot check {} for unknown keys: {err}", path.display()),
+                    format_args!("Cannot check for unknown keys: {err}"),
                 );
                 return;
             }
@@ -207,30 +189,25 @@ fn print_unknown_config_keys(path: &std::path::Path) {
             output::detail_status(
                 1,
                 Status::Warn,
-                format_args!("Cannot check {} for unknown keys: {err}", path.display()),
+                format_args!("Cannot check for unknown keys: {err}"),
             );
             return;
         }
     };
-    let unknown: Vec<String> = config::loader::unknown_config_keys(&raw)
-        .into_iter()
-        .collect();
-    let message = match unknown.as_slice() {
-        [] => return,
-        [only] => format!(
-            "Unknown key in {}: {only} (ignored)",
-            crate::paths::display_home(path)
+    let unknown = config::loader::unknown_config_keys(&raw);
+    if unknown.is_empty() {
+        return;
+    }
+    let noun = if unknown.len() == 1 { "key" } else { "keys" };
+    output::detail_status_fix(
+        1,
+        Status::Warn,
+        crate::error::with_items(
+            format_args!("{} unknown {noun} ignored", unknown.len()),
+            &unknown,
         ),
-        many => crate::error::with_items(
-            format_args!(
-                "{}: {} unknown keys ignored",
-                crate::paths::display_home(path),
-                many.len()
-            ),
-            many,
-        ),
-    };
-    output::detail_status_fix(1, Status::Warn, message, Some("gpy config open"));
+        Some("gpy config open"),
+    );
 }
 
 fn check_config_and_theme(
@@ -238,14 +215,19 @@ fn check_config_and_theme(
     discovery: &crate::plugin::PluginDiscovery,
 ) -> bool {
     output::section("Configuration");
-    output::step("config file");
+    output::step("Config file");
     let active = config::location::resolve_active_config(&config::location::get_config_paths());
     let cfg = match loaded_config {
         Ok(cfg) => {
-            output::ok("Valid");
             if let Some((_, Some(existing))) = &active {
-                print_unknown_config_keys(existing);
+                output::detail_status(
+                    1,
+                    Status::Ok,
+                    format_args!("Path: {}", crate::paths::display_home(existing)),
+                );
+                report_unknown_config_keys(existing);
             }
+            output::ok("Valid");
             cfg
         }
         Err(e) => {
@@ -262,8 +244,15 @@ fn check_config_and_theme(
         }
     };
 
-    output::step("active theme");
+    output::step("Theme");
     let theme_name = cfg.ui.theme.as_str();
+    if let Some(file) = crate::theme::user_copy::shadowing_copy(theme_name) {
+        output::detail_status(
+            1,
+            Status::Ok,
+            format_args!("Path: {}", crate::paths::display_home(&file)),
+        );
+    }
     // Loading the theme also validates its segment templates.
     let theme_result = crate::commands::theme::validate_by_name(theme_name);
     let theme_ok = match &theme_result {
@@ -272,7 +261,7 @@ fn check_config_and_theme(
             if warnings > 0 {
                 output::fix_pending(theme_fix(theme_name));
             }
-            output::ok(loaded_message(warnings, &report.target, &report.source));
+            output::ok(format_args!("'{}' is active", report.target));
             true
         }
         Err(failure) => {
@@ -284,7 +273,7 @@ fn check_config_and_theme(
 
     let palette_ok = check_active_palette(cfg.ui.palette.as_str());
 
-    output::step("segment templates");
+    output::step("Segment templates");
     let templates_ok = match &theme_result {
         Ok(_) => {
             output::ok("Valid");
@@ -302,7 +291,7 @@ fn check_config_and_theme(
         }
     };
 
-    output::step("enabled segments");
+    output::step("Enabled segments");
     let segments_ok = check_segments(&cfg.ui.enabled_segments, discovery);
 
     theme_ok && palette_ok && segments_ok && templates_ok
@@ -650,7 +639,7 @@ fn slow_pattern_reasons(content: &str) -> Vec<&'static str> {
 
 fn check_binaries() -> bool {
     output::section("System");
-    output::step("gpy-agent binary");
+    output::step("Agent binary");
     let agent = agent_binary();
     match Command::new(&agent).arg("--version").output() {
         Ok(probe) if probe.status.success() => {

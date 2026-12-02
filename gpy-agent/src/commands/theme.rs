@@ -312,7 +312,9 @@ fn validate_templates(
             output::finding(warning);
         }
     }
-    for warning in crate::theme::warnings::theme_warnings(loaded, config, plugins) {
+    // Inside a `gpy doctor` check the check's own line says which theme.
+    let named = !output::check_open();
+    for warning in crate::theme::warnings::theme_warnings(loaded, config, plugins, named) {
         output::finding(warning);
     }
     Ok(())
