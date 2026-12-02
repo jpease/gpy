@@ -965,7 +965,7 @@ untracked = "?"
 
 #### `gpy config list [filter]`
 
-List every configuration key with its access mode and description.
+List every configuration key as one table row: the key, its access mode and its description.
 
 After the core keys it lists the `language.icons.<lang>` family (one row for the settable `[language.icons]` entries, e.g. `language.icons.rust`) and the `plugin.<segment>.<key>` overrides that installed script plugin segments accept (`ttl_secs`, `timeout_ms` and each declared setting, with its type, constraints and default).
 
@@ -985,12 +985,9 @@ gpy config list git.icons
 Available configuration keys:
 =============================
 
-   git.icons.ahead [read-write]
-      Ahead indicator
-
-   git.icons.behind [read-write]
-      Behind indicator
-
+   KEY               ACCESS      DESCRIPTION
+   git.icons.ahead   read-write  Ahead indicator
+   git.icons.behind  read-write  Behind indicator
    ...
 
 Total: 9 keys
@@ -1274,9 +1271,11 @@ shell or through separate requests and are not included. Exits `1` with an
 
 Plugins provide script segments (`entry_type = "script"`), which run in Bash, Zsh and Fish; see [Plugin Framework](../dev/plugins.md#script-segments). Manifests with the removed `entry_type = "file"` (Fish `.fish` segment files) are rejected.
 
-#### `gpy plugin list`
+#### `gpy plugin list [--verbose]`
 
-List discovered plugins, their source, root path, API version, and provided segments.
+List discovered plugins as a table: name, version, origin (first-party, bundled or user), state and provided segments. Discovery diagnostics follow the table.
+
+`--verbose` prints a block per plugin instead, with its API version, entry type, root path and each script segment's scope, TTL and timeout.
 
 Useful when:
 - checking whether a community plugin was discovered

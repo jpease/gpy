@@ -14,10 +14,10 @@ use std::collections::BTreeSet;
 /// Dynamic key families `config list` documents with one `<name>` row each.
 const FAMILY_ROWS: &[&str] = &["language.icons.<lang>"];
 
-/// The keys listed in `config list` output (the `   <key> [<access>]` lines).
+/// The keys listed in `config list` output (the `   <key>  <access>  <description>` rows).
 fn listed_keys(stdout: &str) -> Vec<&str> {
     let key_line =
-        regex::Regex::new(r"^   (\S+) \[(?:read-write|read-only )\]$").expect("valid regex");
+        regex::Regex::new(r"^   (\S+)\s+(?:read-write|read-only)\s+\S").expect("valid regex");
     stdout
         .lines()
         .filter_map(|line| key_line.captures(line)?.get(1).map(|m| m.as_str()))
@@ -88,4 +88,31 @@ fn config_list_shows_the_language_icons_family() {
             result.stdout
         );
     }
+}
+
+/// Every row starts its access column and its description at the same offset,
+/// so the list reads as a table.
+#[test]
+fn config_list_rows_are_aligned() {
+    let env = CliTestEnv::new().expect("failed to create CLI test env");
+
+    let all = env.run_gpy(&["config", "list"]).expect("spawn gpy");
+    all.assert_success("gpy config list");
+    let offsets: BTreeSet<(usize, usize)> = all
+        .stdout
+        .lines()
+        .filter(|line| line.contains("read-write") || line.contains("read-only"))
+        .filter_map(|line| {
+            let access = line.find("read-")?;
+            let rest = &line[access..];
+            let gap = rest.find("  ")?;
+            let description = access + rest.len() - rest[gap..].trim_start().len();
+            Some((access, description))
+        })
+        .collect();
+    assert_eq!(
+        offsets.len(),
+        1,
+        "rows must share column offsets: {offsets:?}"
+    );
 }

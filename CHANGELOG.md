@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `gpy doctor` no longer ends with `All checks passed.` when it printed warnings. The summary now counts them (`No check failed; 3 warnings.`) and lists each under its section; it still exits `0` unless a check failed.
 - `gpy doctor` lists only the `GPY_*` variables that are set or ignored in "Agent tuning" and "Prompt environment", and counts the rest. `gpy doctor --verbose` lists every variable as before.
+- `gpy config list` prints one row per key (key, access, description) in aligned columns instead of three lines per key.
+- `gpy plugin list` prints a table (name, version, origin, state, segments). The per-plugin API version, entry type, root and script-segment lines moved to `gpy plugin list --verbose`.
 
 ### Fixed
 - With `language.detection_mode = "content"` or `"hybrid"`, the first prompt in a repository no longer walks it a second time about 30 seconds later when nothing changed. The first detection now records the git status it saw, so the first status refresh finds it current. One extra walk per repository per agent start is gone (0.06 s of CPU at 19,000 files).

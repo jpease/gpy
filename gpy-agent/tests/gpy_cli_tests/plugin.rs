@@ -48,10 +48,35 @@ fn plugin_list_marks_discovered_plugins_ready() {
         .expect("Failed to run gpy plugin list");
     list.assert_success("gpy plugin list");
     assert!(
-        list.stdout.contains("\n- scripty 0.1.0 [user] (ready)\n"),
+        list.stdout.lines().any(|line| {
+            line.split_whitespace()
+                .eq(["scripty", "0.1.0", "user", "ready", "ctx"])
+        }),
         "Discovered plugin must be listed as ready.\nstdout:\n{}",
         list.stdout
     );
+}
+
+/// The table omits per-plugin detail lines; `--verbose` prints them.
+#[test]
+fn plugin_list_details_need_verbose() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    write_script_plugin(&env);
+
+    let table = env
+        .run_gpy(&["plugin", "list"])
+        .expect("Failed to run gpy plugin list");
+    assert!(!table.stdout.contains("api: v1"), "{table:?}");
+    assert!(
+        table.stdout.contains("gpy plugin list --verbose"),
+        "{table:?}"
+    );
+
+    let verbose = env
+        .run_gpy(&["plugin", "list", "--verbose"])
+        .expect("Failed to run gpy plugin list --verbose");
+    assert!(verbose.stdout.contains("api: v1"), "{verbose:?}");
+    assert!(verbose.stdout.contains("entry: script"), "{verbose:?}");
 }
 
 /// Script plugin `scripty` providing `ctx`.
@@ -229,7 +254,10 @@ provided_segment = ["weather"]
         .run_gpy(&["plugin", "list"])
         .expect("Failed to run gpy plugin list");
     assert!(
-        !list.stdout.contains("weather 1.0.0 [user] (ready)"),
+        !list
+            .stdout
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("weather")),
         "Plugin without provided_segments must not be listed as ready.\nstdout:\n{}",
         list.stdout
     );

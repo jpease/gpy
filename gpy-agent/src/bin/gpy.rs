@@ -363,7 +363,11 @@ enum PaletteAction {
 #[derive(Subcommand, Debug)]
 enum PluginAction {
     /// List discovered plugins
-    List,
+    List {
+        /// Show each plugin's API version, entry type, root and script segments
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Create a new plugin scaffold
     New {
         /// Plugin ID
@@ -530,7 +534,7 @@ fn run_palette(action: PaletteAction) -> Result<()> {
 /// Returns the subcommand's error.
 fn run_plugin(action: PluginAction) -> Result<()> {
     match action {
-        PluginAction::List => commands::plugin::list(),
+        PluginAction::List { verbose } => commands::plugin::list(verbose),
         PluginAction::New { id, segment } => commands::plugin::new(&id, segment.as_deref())?,
         PluginAction::Validate { target } => commands::plugin::validate(&target)?,
         PluginAction::Install { source, force } => {

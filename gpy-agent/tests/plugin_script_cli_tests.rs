@@ -183,7 +183,9 @@ fn new_scaffold_works_under_common_umasks() {
             .run_gpy(&["plugin", "validate", "demo-tools"])
             .expect("spawn gpy");
         by_id.assert_success("validate by id");
-        let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
+        let list = env
+            .run_gpy(&["plugin", "list", "--verbose"])
+            .expect("spawn gpy");
         list.assert_success("plugin list");
         assert!(
             list.stdout.contains("segment demo:"),
@@ -374,7 +376,9 @@ fn list_shows_script_segments_without_a_fish_note() {
         "description = \"Shows the demo\"\ncommand = \"bin/demo.sh\"\ninputs = [\"pwd\"]\nttl_secs = 9\n",
         "printf 'demo\\n'\n",
     );
-    let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
+    let list = env
+        .run_gpy(&["plugin", "list", "--verbose"])
+        .expect("spawn gpy");
     list.assert_success("plugin list");
     assert!(
         list.stdout.contains("- demo-tools 0.1.0"),

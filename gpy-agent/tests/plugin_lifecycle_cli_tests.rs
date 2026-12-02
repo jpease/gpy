@@ -12,6 +12,15 @@ mod common;
 use common::cli_harness::CliTestEnv;
 use std::path::PathBuf;
 
+/// The cells of the `plugin list` table row for plugin `id`.
+fn listed_row<'a>(stdout: &'a str, id: &str) -> Option<Vec<&'a str>> {
+    stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|cells| cells.first() == Some(&id))
+        .map(|cells| cells.into_iter().take(4).collect())
+}
+
 /// Scaffold plugin `id` with `gpy plugin new` in a throwaway env; returns the
 /// env (kept alive) and the plugin directory.
 fn scaffold(id: &str) -> (CliTestEnv, PathBuf) {
@@ -46,8 +55,11 @@ fn install_copies_a_scaffold_and_lists_it_ready() {
     assert!(result.stdout.contains("gpy enable foo"), "{result:?}");
 
     let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
-    assert!(list.stdout.contains("foo 0.1.0"), "{list:?}");
-    assert!(list.stdout.contains("(ready)"), "{list:?}");
+    assert_eq!(
+        listed_row(&list.stdout, "foo"),
+        Some(vec!["foo", "0.1.0", "user", "ready"]),
+        "{list:?}"
+    );
 }
 
 #[test]
@@ -222,8 +234,11 @@ fn install_creates_missing_parents_without_group_write_under_umask_0002() {
     }
     assert_no_shared_write(&env.plugins_dir().join("foo"));
     let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
-    assert!(list.stdout.contains("foo 0.1.0"), "{list:?}");
-    assert!(list.stdout.contains("(ready)"), "{list:?}");
+    assert_eq!(
+        listed_row(&list.stdout, "foo"),
+        Some(vec!["foo", "0.1.0", "user", "ready"]),
+        "{list:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -242,7 +257,7 @@ fn install_fixes_permissive_source_modes() {
     assert_eq!(mode_of(&installed.join("bin/foo.sh")), 0o644_u32);
     assert_eq!(mode_of(&installed.join("bin")), 0o755_u32);
     let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
-    assert!(list.stdout.contains("(ready)"), "{list:?}");
+    assert!(listed_row(&list.stdout, "foo").is_some(), "{list:?}");
 }
 
 #[cfg(unix)]
@@ -318,7 +333,10 @@ fn install_force_backs_up_the_old_copy_outside_the_plugins_root() {
     assert!(name.starts_with("foo."), "{name}");
     let list = env.run_gpy(&["plugin", "list"]).expect("spawn gpy");
     assert_eq!(
-        list.stdout.matches("foo 0.1.0").count(),
+        list.stdout
+            .lines()
+            .filter(|line| line.split_whitespace().next() == Some("foo"))
+            .count(),
         1_usize,
         "{list:?}"
     );

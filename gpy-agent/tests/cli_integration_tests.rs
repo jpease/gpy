@@ -1203,10 +1203,7 @@ fn script_plugin_validate_and_config_keys() {
         "plugin.demo.timeout_ms",
         "plugin.demo.ttl_secs",
     ] {
-        assert!(
-            list.stdout.contains(&format!("  {key} [read-write]")),
-            "{key}:\n{}",
-            list.stdout
-        );
+        let row = |line: &str| line.split_whitespace().take(2).eq([key, "read-write"]);
+        assert!(list.stdout.lines().any(row), "{key}:\n{}", list.stdout);
     }
 }

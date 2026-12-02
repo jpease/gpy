@@ -63,7 +63,7 @@ fn theme_and_palette_lists_share_one_entry_format() {
 }
 
 #[test]
-fn config_list_indents_details_one_level_deeper_than_keys() {
+fn config_list_rows_are_indented_one_level() {
     let env = CliTestEnv::new().expect("create isolated CLI test env");
 
     let result = env
@@ -71,9 +71,11 @@ fn config_list_indents_details_one_level_deeper_than_keys() {
         .expect("spawn gpy");
     result.assert_success("gpy config list");
     assert!(
-        result.stdout.contains(&format!(
-            "\n{DETAIL_INDENT}git.icons.ahead [read-write]\n{DETAIL_INDENT}{DETAIL_INDENT}"
-        )),
+        result.stdout.lines().any(|line| {
+            line.strip_prefix(DETAIL_INDENT).is_some_and(|row| {
+                row.starts_with("git.icons.ahead") && row.contains("  read-write  ")
+            })
+        }),
         "{result:?}"
     );
     assert!(result.stdout.ends_with("Total: 1 key\n"), "{result:?}");
