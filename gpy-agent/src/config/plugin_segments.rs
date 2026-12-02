@@ -19,6 +19,54 @@ use std::collections::BTreeMap;
 /// Prefix of the dotted `gpy config` keys for plugin segment overrides.
 pub const PLUGIN_KEY_PREFIX: &str = "plugin.";
 
+/// Read the `[plugin]` tables, refusing two that name the same segment.
+///
+/// Segment names are case-insensitive, so `[plugin.Foo]` and `[plugin.foo]`
+/// are one table written twice; keeping either would silently drop the other's
+/// settings.
+///
+/// # Errors
+/// Returns the deserializer's error when a segment appears twice.
+pub(super) fn deserialize_unique<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<SegmentName, PluginSegmentConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error as _, MapAccess, Visitor};
+
+    struct Tables;
+
+    impl<'de> Visitor<'de> for Tables {
+        type Value = BTreeMap<SegmentName, PluginSegmentConfig>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a table of `[plugin.<segment>]` tables")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut tables = BTreeMap::new();
+            while let Some((segment, table)) =
+                access.next_entry::<SegmentName, PluginSegmentConfig>()?
+            {
+                if tables.contains_key(&segment) {
+                    return Err(A::Error::custom(format_args!(
+                        "[plugin.{segment}] is set more than once; segment names are \
+                         case-insensitive, so keep one table for `{segment}`"
+                    )));
+                }
+                tables.insert(segment, table);
+            }
+            Ok(tables)
+        }
+    }
+
+    deserializer.deserialize_map(Tables)
+}
+
 /// One `[plugin.<segment>]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PluginSegmentConfig {

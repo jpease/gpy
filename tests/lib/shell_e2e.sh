@@ -285,15 +285,22 @@ shell_e2e_init() {
     SHELL_E2E_PTY="$_repo_root/tests/lib/pty_session.py"
     SHELL_E2E_SESSION="$SHELL_E2E_ROOT/session"
 
-    SHELL_E2E_AGENT_BIN="$_repo_root/gpy-agent/target/debug/gpy-agent"
-    if [ ! -x "$SHELL_E2E_AGENT_BIN" ]; then
-        echo "Building debug gpy-agent for the shell E2E tests..."
-        (cd "$_repo_root/gpy-agent" && cargo build --quiet) || {
-            echo "FAIL: could not build gpy-agent"
-            exit 1
-        }
-    fi
-    export PATH="$_repo_root/gpy-agent/target/debug:$PATH"
+    # Always let cargo decide whether the debug binaries are current (a no-op
+    # when they are): reusing whatever is on disk tested a stale binary. The
+    # binaries live in $CARGO_TARGET_DIR when it is set (a relative one is
+    # relative to gpy-agent, where cargo runs).
+    _target_dir="${CARGO_TARGET_DIR:-$_repo_root/gpy-agent/target}"
+    case "$_target_dir" in
+        /*) ;;
+        *) _target_dir="$_repo_root/gpy-agent/$_target_dir" ;;
+    esac
+    (cd "$_repo_root/gpy-agent" && cargo build --quiet --bins) || {
+        echo "FAIL: could not build gpy and gpy-agent"
+        exit 1
+    }
+    SHELL_E2E_AGENT_BIN="$_target_dir/debug/gpy-agent"
+    export PATH="$_target_dir/debug:$PATH"
+    unset _target_dir
 
     # A scratch repository with one commit, hermetic against the developer's
     # global git config (signing prompts and hooks would block a commit typed

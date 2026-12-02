@@ -1,9 +1,6 @@
 //! `tests/fixtures/git_root_vectors.tsv` against `find_project_root`: Rust is
 //! the oracle for every `root` row, so a hand-edited expected value fails
-//! here. The `key` rows describe the key path `gpy prompt` composes from
-//! the git root, else the canonical `$PWD` (`find_git_root` and
-//! `Render::lang_key` in `prompt/mod.rs`), which has no single function to
-//! check them against, so they are skipped.
+//! here.
 
 use super::key::find_project_root;
 use crate::vector_cells::{cell, is_empty_token};
@@ -59,7 +56,6 @@ fn git_root_shared_vectors() {
                 assert_eq!(actual, expected_root, "root row {row:?}");
                 checked = checked.saturating_add(1);
             }
-            ["key", ..] => {}
             _ => panic!("unknown or short row {row:?}"),
         }
     }

@@ -81,3 +81,27 @@ fn root_draws_the_root_symbol_instead_of_the_character() {
         assert!(!user.contains('#'), "no root symbol for a user: {user:?}");
     }
 }
+
+#[test]
+fn no_colour_drops_the_zero_width_markers_around_a_colour_only_sequence() {
+    use super::Rendered;
+    use crate::formatter::ColorDepth;
+
+    let prompt = |text: &str| Rendered {
+        prompt: text.to_owned(),
+        tail: String::new(),
+    };
+    let bash = prompt("\\[\x1b[38;2;1;2;3m\\]dir\\[\x1b[0m\\]").fit(ColorDepth::Mono);
+    assert_eq!(
+        bash.prompt, "dir\\[\x1b[0m\\]",
+        "the reset still pairs its markers"
+    );
+    let zsh = prompt("%{\x1b[48;2;1;2;3m%}dir").fit(ColorDepth::Mono);
+    assert_eq!(zsh.prompt, "dir");
+    let kept = prompt("\\[\x1b[38;2;1;2;3m\\]dir").fit(ColorDepth::Ansi16);
+    assert_eq!(
+        kept.prompt,
+        "\\[\x1b[38;5;16m\\]dir".replace("38;5;16", "30"),
+        "{kept:?}"
+    );
+}

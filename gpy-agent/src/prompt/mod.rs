@@ -87,10 +87,15 @@ impl Rendered {
     /// Moved through, unscanned, at 24-bit.
     fn fit(self, depth: ColorDepth) -> Self {
         let fit = |text: String| {
-            if let Cow::Owned(fitted) = downgrade_sgr(&text, depth) {
-                fitted
+            let Cow::Owned(fitted) = downgrade_sgr(&text, depth) else {
+                return text;
+            };
+            if depth == ColorDepth::Mono {
+                // Colour-only sequences went; so did what the shell was told
+                // to measure as zero-width around them.
+                fitted.replace("\\[\\]", "").replace("%{%}", "")
             } else {
-                text
+                fitted
             }
         };
         Self {
@@ -514,7 +519,7 @@ impl Render<'_> {
         pill::section_standalone(&self.vars, self.dialect, bg, fg, &icon, place)
     }
 
-    /// `__gpy_segment_git`: serve the instant cache, ask the agent on a cold
+    /// The git segment: serve the instant cache, ask the agent on a cold
     /// or wrong-variant miss, refresh a stale entry, and fall back to an
     /// in-process oneshot when the agent is off, down or refuses.
     fn git(&mut self, place: Place, prev_bg: &str) -> Drawn {

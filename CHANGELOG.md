@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gpy plugin list` prints a table (name, version, origin, state, segments). The per-plugin API version, entry type, root and script-segment lines moved to `gpy plugin list --verbose`.
 
 ### Fixed
+- `gpy setup` appends its rc block with `\r\n` line endings to an rc file that uses them, instead of leaving a file with mixed endings.
+- A config with both `[plugin.Foo]` and `[plugin.foo]` is refused with an error naming the segment, instead of silently keeping one table and dropping the other's settings. Segment names are case-insensitive, so they are one table written twice.
+- Warnings logged before the agent's first run (for example by `gpy prompt`) reach `agent.log`: the log's directory is now created, private to you, when it is missing.
+- A Starship import with a configured `git_branch` or `git_status` and no `format`, or `format = "$all"`, keeps the git state (rebase, merge) in the git segment, as Starship draws it.
+- With `GPY_COLOR_DEPTH=none` the Bash and Zsh prompt no longer keeps empty `\[\]` and `%{%}` markers where a colour-only sequence was dropped.
+### Fixed
 - With `language.detection_mode = "content"` or `"hybrid"`, the first prompt in a repository no longer walks it a second time about 30 seconds later when nothing changed. The first detection now records the git status it saw, so the first status refresh finds it current. One extra walk per repository per agent start is gone (0.06 s of CPU at 19,000 files).
 
 ## [0.13.0] - 2026-12-01

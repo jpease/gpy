@@ -125,6 +125,13 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/install-shells
 
+      # The test skips, and a skip fails under CI, unless the binaries exist.
+      - name: Build gpy for the strict deadline test
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --bins
+        working-directory: gpy-agent
+
       # Advisory: shared-runner timing is too noisy to gate on p99.
       - name: Script segment deadline, strict p99
         continue-on-error: true

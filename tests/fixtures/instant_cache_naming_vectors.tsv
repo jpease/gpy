@@ -25,10 +25,9 @@
 # Rust is the oracle: `instant_cache_naming_shared_vectors`
 # (gpy-agent/src/cache/instant_prompt/naming_vectors_tests.rs) asserts these
 # rows against `prev_bg_token` and `position_suffix`, so an edited expected
-# value fails there too. Rust checks every `token` row, and a `suffix` row
-# whose two flag cells are `true`, `false` or `\e` (`\e` is false); it skips
-# `suffix` rows with other spellings (`TRUE`, `1`). `bgfile` rows are checked
-# by `git_bg_names_match_the_shared_vectors`.
+# value fails there too. Rust checks every `token` and `suffix` row (a
+# `suffix` flag cell is `true`, `false` or `\e`, which is false). `bgfile` rows
+# are checked by `git_bg_names_match_the_shared_vectors`.
 
 token	\e	none
 token	blue	blue
@@ -46,7 +45,6 @@ suffix	git	\e	true	git_first
 suffix	git	true	true	git_first_last
 suffix	lang	true	true	lang_first_last
 suffix	lang	false	false	lang
-suffix	lang	TRUE	1	lang
 
 bgfile	ansi	git_bg.none.ansi
 bgfile	bash	git_bg.none.bash

@@ -108,7 +108,7 @@ fn is_absolute_windows(value: &str) -> bool {
 }
 
 /// The user's home directory. Uses [`std::env::home_dir`] (passwd fallback,
-/// like Fish/Zsh) so agent and shells agree when `HOME` is unset; a relative
+/// like Fish/Zsh) so the agent and the `gpy` CLI agree when `HOME` is unset; a relative
 /// `HOME` counts as none.
 #[must_use]
 pub fn home_path() -> Option<PathBuf> {
