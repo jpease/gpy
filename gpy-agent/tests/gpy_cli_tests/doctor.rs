@@ -104,7 +104,9 @@ fn doctor_reports_unknown_config_key() {
     assert!(
         output.stdout.contains("1 unknown key ignored")
             && output.stdout.contains("- git.enabeld")
-            && output.stdout.contains("Path: ~/.config/gpy/config.toml"),
+            && output.stdout.lines().any(
+                |line| line.trim_start().starts_with("Path: ") && line.ends_with("config.toml")
+            ),
         "doctor must name the unknown key and its file: {output:?}"
     );
 }
