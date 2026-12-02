@@ -15,7 +15,7 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
     let mut healthy = true;
     for integration in installed {
         let shell = integration.shell;
-        output::step(format_args!("Checking {shell} integration"));
+        output::step(format_args!("{shell} integration"));
         if integration.incomplete {
             output::fail(format_args!(
                 "The GPY block in {} is incomplete, so {shell} does not load GPY",

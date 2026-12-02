@@ -37,7 +37,7 @@ fn warn_segments_left_empty(theme_name: &str, name: &str) {
         if let ValidationErrorKind::TemplateRenderFailed { segment, .. } = &error.kind
             && error.field_path.ends_with(".format")
         {
-            super::output::warn(format_args!(
+            super::output::finding(format_args!(
                 "segment {segment} would render empty with palette {name}: {error}"
             ));
         }

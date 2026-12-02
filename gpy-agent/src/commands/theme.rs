@@ -309,11 +309,11 @@ fn validate_templates(
     let top = loaded.chain.top();
     if top.on_disk {
         for warning in crate::theme::overlay::unset_warnings(&top.path) {
-            output::warn(warning);
+            output::finding(warning);
         }
     }
     for warning in crate::theme::warnings::theme_warnings(loaded, config, plugins) {
-        output::warn(warning);
+        output::finding(warning);
     }
     Ok(())
 }

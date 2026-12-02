@@ -125,7 +125,7 @@ enum Commands {
     /// Run health checks and diagnostics
     #[command(after_help = commands::exit_codes::DOCTOR_HELP)]
     Doctor {
-        /// List every `GPY_*` variable, including those at their default
+        /// List every `GPY_*` variable, including those at their default, and each full theme diagnostic
         #[arg(long)]
         verbose: bool,
     },

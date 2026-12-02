@@ -86,7 +86,7 @@ fn agent_log_hint(cache_dir: Option<PathBuf>) -> String {
 
 /// Print the version check for an agent that answered with `status`.
 fn report_version(status: &AgentStatus, this_version: &str) {
-    output::step("Checking agent version");
+    output::step("agent version");
     let running = status.version.as_str();
     match compare_versions(running, this_version) {
         VersionVerdict::Current => output::ok(format_args!("Agent is current ({running})")),
@@ -115,7 +115,7 @@ fn report_version(status: &AgentStatus, this_version: &str) {
 
 /// Print the outcome of asking the agent for the git segment of `cwd`.
 fn report_git(client: &AgentClient, maybe_cwd: Option<&Path>) {
-    output::step("Checking agent git query");
+    output::step("agent git query");
     let Some(cwd) = maybe_cwd else {
         output::ok("Skipped (cannot read the current directory)");
         return;

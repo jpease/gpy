@@ -13,7 +13,7 @@ use std::path::Path;
 /// The active theme is validated (and failed) by the configuration check, so it
 /// is listed here without being reloaded. A broken inactive override only warns:
 /// it affects nothing until the user switches to it, so it never fails doctor.
-pub(super) fn check_theme_overrides(active_theme: Option<&str>) {
+pub(super) fn check_theme_overrides(active_theme: Option<&str>, verbose: bool) {
     let (overlays, copies): (Vec<_>, Vec<_>) = user_copy::builtin_names()
         .filter_map(|name| user_copy::shadowing_copy(name).map(|path| (name, path)))
         .partition(|(_, path)| user_copy::is_overlay_file(path));
@@ -26,13 +26,13 @@ pub(super) fn check_theme_overrides(active_theme: Option<&str>) {
     if !overlays.is_empty() {
         output::plain("Overlays (extend the builtin and keep receiving its changes):");
         for (name, path) in overlays {
-            check_override(name, &path, active_theme);
+            check_override(name, &path, active_theme, verbose);
         }
     }
     if !copies.is_empty() {
         output::plain("Full copies (forks that no longer receive builtin changes):");
         for (name, path) in copies {
-            check_override(name, &path, active_theme);
+            check_override(name, &path, active_theme, verbose);
             output::detail(format_args!(
                 "Run `gpy theme rebase {name}` to turn it into an overlay of the builtin"
             ));
@@ -41,11 +41,8 @@ pub(super) fn check_theme_overrides(active_theme: Option<&str>) {
 }
 
 /// Check one override file, reporting a chain error for an overlay.
-fn check_override(name: &str, path: &Path, active_theme: Option<&str>) {
-    output::step(format_args!(
-        "Checking override '{name}' ({})",
-        path.display()
-    ));
+fn check_override(name: &str, path: &Path, active_theme: Option<&str>, verbose: bool) {
+    output::step(format_args!("override '{name}' ({})", path.display()));
     if active_theme == Some(name) {
         output::plain("Active theme, validated above");
         return;
@@ -59,8 +56,22 @@ fn check_override(name: &str, path: &Path, active_theme: Option<&str>) {
         Ok(_) => output::ok("Loaded successfully"),
         Err(err) => {
             output::warn("Fails to load (inactive, not blocking)");
-            for line in err.to_string().lines() {
-                output::detail(line);
+            let text = err.to_string();
+            if verbose {
+                for line in text.lines() {
+                    output::detail_at(2, line);
+                }
+            } else {
+                let cause = text
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("Diagnostic:"))
+                    .or_else(|| text.lines().next())
+                    .unwrap_or_default();
+                output::detail_at(2, cause.trim());
+                output::detail_at(
+                    2,
+                    "`gpy doctor --verbose` shows the full diagnostic and recovery steps",
+                );
             }
         }
     }

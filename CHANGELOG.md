@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `gpy doctor` no longer ends with `All checks passed.` when it printed warnings. The summary now counts them (`No check failed; 3 warnings.`) and lists each under its section; it still exits `0` unless a check failed.
 - `gpy doctor` lists only the `GPY_*` variables that are set or ignored in "Agent tuning" and "Prompt environment", and counts the rest. `gpy doctor --verbose` lists every variable as before.
+- `gpy doctor` prints each check as one line, `<marker> <check>: <result>` (was `Checking <check>... <marker> <result>`), with findings made during the check indented under it. A broken inactive theme override shows its cause on one line instead of the full diagnostic and four recovery commands; `gpy doctor --verbose` prints it all. A script segment whose trial prints nothing is no longer a warning.
 - `gpy config list` prints one row per key (key, access, description) in aligned columns instead of three lines per key.
 - `gpy plugin list` prints a table (name, version, origin, state, segments). The per-plugin API version, entry type, root and script-segment lines moved to `gpy plugin list --verbose`.
 

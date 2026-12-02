@@ -28,7 +28,9 @@ fn test_doctor_accepts_starship_recommended_segments() {
         .run_gpy_with_env(&["doctor"], &bundled)
         .expect("Failed to run gpy doctor");
     assert!(
-        output.stdout.contains("ok: All segments recognized"),
+        output
+            .stdout
+            .contains("ok: enabled segments: All segments recognized"),
         "doctor should accept the starship layout: {:?}",
         output.stdout
     );
@@ -121,7 +123,9 @@ fn doctor_warns_on_broken_inactive_builtin_override_without_failing() {
     fs::write(env.themes_dir().join("starship.toml"), STALE_STARSHIP_THEME)
         .expect("Failed to write stale override");
 
-    let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    let output = env
+        .run_gpy(&["doctor", "--verbose"])
+        .expect("Failed to run gpy doctor");
     let stdout = &output.stdout;
     assert!(
         stdout.contains("override 'starship'") && stdout.contains("starship.toml"),
@@ -163,7 +167,9 @@ fn doctor_lists_valid_builtin_override_as_ok() {
         .find(|l| l.contains("override 'starship'"))
         .expect("doctor must list the override");
     assert!(
-        line.contains("starship.toml") && line.contains("ok: Loaded successfully"),
+        line.contains("starship.toml")
+            && line.starts_with("   ok: override")
+            && line.contains("Loaded successfully"),
         "a valid override loads OK: {output:?}"
     );
     assert!(
@@ -199,27 +205,21 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("Checking process... warn: Not running"),
+        stdout.contains("warn: process: Not running"),
         "doctor must not report a stopped agent as running: {stdout}"
     );
     assert!(
         stdout.contains("GPY Doctor - System Health Report"),
         "Should show diagnostics header"
     );
+    assert!(stdout.contains("config file:"), "Should check config");
+    assert!(stdout.contains("active theme:"), "Should check theme");
     assert!(
-        stdout.contains("Checking config file"),
-        "Should check config"
-    );
-    assert!(
-        stdout.contains("Checking active theme"),
-        "Should check theme"
-    );
-    assert!(
-        stdout.contains("Checking enabled segments"),
+        stdout.contains("enabled segments:"),
         "Should check segments"
     );
     assert!(
-        stdout.contains("Checking gpy-agent binary"),
+        stdout.contains("gpy-agent binary:"),
         "Should check binaries"
     );
 }
@@ -292,12 +292,12 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("Checking config file... ok: Valid"),
+        stdout.contains("ok: config file: Valid"),
         "a valid config passes its check: {stdout}"
     );
 
     assert!(
-        stdout.contains("diagnostics") || stdout.contains("Checking"),
+        stdout.contains("diagnostics") || stdout.contains("config file:"),
         "Should show diagnostics output"
     );
 }
@@ -580,5 +580,30 @@ fn doctor_summary_counts_and_lists_warnings() {
     assert_eq!(
         output.exit_code, 0_i32,
         "warnings do not fail doctor: {output:?}"
+    );
+}
+
+/// Without `--verbose` a broken inactive override shows its cause on one line
+/// and points at the full diagnostic.
+#[test]
+fn doctor_shows_one_line_for_a_broken_override_unless_verbose() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    fs::write(env.themes_dir().join("starship.toml"), STALE_STARSHIP_THEME)
+        .expect("Failed to write stale override");
+
+    let brief = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    assert!(
+        brief.stdout.contains("segments.username.format"),
+        "the cause stays: {brief:?}"
+    );
+    assert!(
+        brief
+            .stdout
+            .contains("`gpy doctor --verbose` shows the full diagnostic"),
+        "the full diagnostic is one flag away: {brief:?}"
+    );
+    assert!(
+        !brief.stdout.contains("Recovery:") && !brief.stdout.contains("Remediation:"),
+        "the long recovery text is verbose-only: {brief:?}"
     );
 }

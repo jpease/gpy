@@ -46,7 +46,10 @@ pub fn run(verbose: bool) -> Result<()> {
 
     let discovery = discover_plugins();
     all_ok &= check_config_and_theme(&loaded_config, &discovery);
-    check_theme_overrides(loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()));
+    check_theme_overrides(
+        loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()),
+        verbose,
+    );
     output::blank();
 
     print_agent_tuning(verbose);
@@ -103,7 +106,7 @@ fn count_warnings(count: usize) -> String {
 
 fn check_agent_status() -> bool {
     output::section("Agent");
-    output::step("Checking process");
+    output::step("process");
     match config::loader::agent_enabled() {
         (true, _) => {}
         (false, SwitchSource::Config) => {
@@ -135,7 +138,7 @@ fn check_agent_status() -> bool {
 }
 
 fn check_active_palette(palette_name: &str) -> bool {
-    output::step("Checking active palette");
+    output::step("active palette");
     match crate::commands::palette::validate_by_name(palette_name) {
         Ok(report) => {
             output::ok(format_args!(
@@ -190,7 +193,7 @@ fn check_config_and_theme(
     discovery: &crate::plugin::PluginDiscovery,
 ) -> bool {
     output::section("Configuration");
-    output::step("Checking config file");
+    output::step("config file");
     let active = config::location::resolve_active_config(&config::location::get_config_paths());
     let cfg = match loaded_config {
         Ok(cfg) => {
@@ -214,7 +217,7 @@ fn check_config_and_theme(
         }
     };
 
-    output::step("Checking active theme");
+    output::step("active theme");
     let theme_name = cfg.ui.theme.as_str();
     // Loading the theme also validates its segment templates.
     let theme_result = crate::commands::theme::validate_by_name(theme_name);
@@ -235,7 +238,7 @@ fn check_config_and_theme(
 
     let palette_ok = check_active_palette(cfg.ui.palette.as_str());
 
-    output::step("Checking segment templates");
+    output::step("segment templates");
     let templates_ok = match &theme_result {
         Ok(_) => {
             output::ok("Valid");
@@ -253,7 +256,7 @@ fn check_config_and_theme(
         }
     };
 
-    output::step("Checking enabled segments");
+    output::step("enabled segments");
     let segments_ok = check_segments(&cfg.ui.enabled_segments, discovery);
 
     theme_ok && palette_ok && segments_ok && templates_ok
@@ -509,7 +512,7 @@ fn print_script_trial(
     script: &std::path::Path,
     cfg: &config::Config,
 ) {
-    use super::script_run::{Outcome, run_trial};
+    use super::script_run::{EMPTY_OUTPUT, Outcome, run_trial};
     use crate::plugin::SegmentName;
 
     let Some(root) = plugin.root.as_deref() else {
@@ -547,6 +550,12 @@ fn print_script_trial(
                 variant
                     .as_ref()
                     .map_or_else(String::new, |v| format!(" with variant {v}"))
+            ),
+        ),
+        Outcome::Hidden(reason) if reason == EMPTY_OUTPUT => (
+            Status::Ok,
+            format!(
+                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"
             ),
         ),
         Outcome::Hidden(reason) => (
@@ -629,7 +638,7 @@ fn print_suspect_patterns(segment: &str, content: &str) {
 
 fn check_binaries() -> bool {
     output::section("System");
-    output::step("Checking gpy-agent binary");
+    output::step("gpy-agent binary");
     let agent = agent_binary();
     match Command::new(&agent).arg("--version").output() {
         Ok(probe) if probe.status.success() => {

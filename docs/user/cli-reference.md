@@ -1182,10 +1182,10 @@ GPY Doctor - System Health Report
 =================================
 
 [Agent]
-   Checking process... ✓ Running
+   ✓ process: Running
 
 [Configuration]
-   Checking config file... ✓ Valid
+   ✓ config file: Valid
    ...
 
 Summary:
@@ -1213,8 +1213,16 @@ counts them: with warnings and no failure it reads `! No check failed; 3
 warnings.` and lists each one under the section it came from, so a clean
 `✓ All checks passed.` means there were none.
 
+Each check is one line, `<marker> <check>: <result>`. Findings made while a
+check ran (an unknown key in the active theme, say) follow its line, indented,
+and a passed check that had one shows the warning marker. A broken inactive
+theme override shows its cause on one line with a pointer to `--verbose`. A
+script segment that prints nothing in its trial run is reported without a
+warning, since an empty segment is hidden by design.
+
 **Options:**
-- `--verbose` - list every `GPY_*` variable, including those at their default
+- `--verbose` - list every `GPY_*` variable, including those at their default,
+  and print each broken theme override's full diagnostic and recovery steps
 
 **Exit Codes:**
 - `0` - No check failed (warnings may be listed above the summary)

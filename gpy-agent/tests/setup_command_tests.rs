@@ -431,10 +431,8 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
 
     let overlays = report.find("Overlays (").expect("overlay heading");
     let copies = report.find("Full copies (").expect("full copy heading");
-    let starship = report
-        .find("Checking override 'starship'")
-        .expect("starship");
-    let default = report.find("Checking override 'default'").expect("default");
+    let starship = report.find("override 'starship'").expect("starship");
+    let default = report.find("override 'default'").expect("default");
     assert!(
         overlays < starship && starship < copies && copies < default,
         "{report}"
@@ -451,7 +449,7 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
 
 fn doctor(home: &Path) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_gpy"))
-        .arg("doctor")
+        .args(["doctor", "--verbose"])
         .current_dir(home)
         .env_clear()
         .env("HOME", home)
@@ -478,8 +476,7 @@ fn setup_refreshes_shells_set_up_earlier_and_doctor_flags_stale_ones() {
     let bashrc = fs::read_to_string(home.path().join(".bashrc")).unwrap();
     let report = doctor(home.path());
     assert!(
-        report.contains("Checking bash integration... ")
-            && report.contains("installed by gpy 0.0.1"),
+        report.contains("bash integration:") && report.contains("installed by gpy 0.0.1"),
         "{report}"
     );
     assert!(report.contains("gpy setup --shell bash"), "{report}");
