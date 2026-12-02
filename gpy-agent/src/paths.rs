@@ -115,6 +115,16 @@ pub fn home_path() -> Option<PathBuf> {
     ambient_home().filter(|path| path.is_absolute())
 }
 
+/// `path` for display, with the home directory written as `~`.
+#[must_use]
+pub fn display_home(path: &Path) -> String {
+    match home_path().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 #[cfg(not(test))]
 fn ambient_home() -> Option<PathBuf> {
     std::env::home_dir()

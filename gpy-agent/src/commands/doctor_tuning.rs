@@ -31,9 +31,10 @@ fn print_vars(vars: &[&EnvVar], verbose: bool) {
         let (value, source) = var.effective();
         match source {
             Source::Env => output::detail(format_args!("{} = {value} (env)", var.name)),
-            Source::Default if verbose => {
-                output::detail(format_args!("{} = {value} (default)", var.name));
-            }
+            Source::Default if verbose => output::detail(output::style(
+                output::Style::Dim,
+                &format!("{} = {value} (default)", var.name),
+            )),
             Source::Default => at_default = at_default.saturating_add(1),
             Source::Ignored { raw, expected } => output::detail_status(
                 1,

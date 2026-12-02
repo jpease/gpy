@@ -54,6 +54,39 @@ static GLYPHS_ALLOWED: LazyLock<bool> = LazyLock::new(|| {
             .is_none_or(|config| config.ui.show_icons)
 });
 
+/// Whether stdout takes colour: a terminal, with `NO_COLOR` unset and
+/// `TERM` not `dumb`.
+static COLOR_ALLOWED: LazyLock<bool> = LazyLock::new(|| {
+    std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+});
+
+/// A text style for [`style`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// Section headings and the summary's lead.
+    Bold,
+    /// Values at their default: present, but not what to look at.
+    Dim,
+    /// The command to run, as with `Remediation:` lines.
+    Fix,
+}
+
+/// `text` in `kind` when stdout takes colour, else unchanged.
+#[must_use]
+pub fn style(kind: Style, text: &str) -> String {
+    if !*COLOR_ALLOWED {
+        return text.to_owned();
+    }
+    let open = match kind {
+        Style::Bold => "\x1b[1m",
+        Style::Dim => "\x1b[2m",
+        Style::Fix => REMEDIATION_STYLE,
+    };
+    format!("{open}{text}{STYLE_RESET}")
+}
+
 const fn pick(status: Status, glyphs: bool) -> &'static str {
     if glyphs {
         status.glyph()
@@ -68,56 +101,77 @@ pub fn marker(status: Status) -> &'static str {
     pick(status, std::io::stdout().is_terminal() && *GLYPHS_ALLOWED)
 }
 
-/// Warnings printed on stdout while a report is being collected, for its
-/// closing summary. `None` outside a report.
-static WARNING_LOG: Mutex<Option<WarningLog>> = Mutex::new(None);
-
-/// What [`WARNING_LOG`] keeps: the warnings so far and the section they were
-/// printed under.
-#[derive(Default)]
-struct WarningLog {
-    section: String,
-    entries: Vec<String>,
+/// A warning printed on stdout while a report was being collected, for its
+/// closing summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    /// What was found, led by the check it came from when one was open.
+    pub text: String,
+    /// The command that clears it, when there is one.
+    pub fix: Option<String>,
 }
+
+/// Warnings printed on stdout while a report is being collected. `None`
+/// outside a report.
+static WARNING_LOG: Mutex<Option<Vec<Warning>>> = Mutex::new(None);
 
 /// The check opened by [`step`] and not yet completed. Its result line comes
 /// first, so findings printed meanwhile wait in `lines` and follow it.
 struct Pending {
     label: String,
     lines: Vec<String>,
-    warned: bool,
+    /// How many warnings were printed under this check.
+    warned: usize,
+    /// How many warnings the report held when the check opened.
+    first_warning: usize,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
 /// Start collecting the warnings printed on stdout, for [`take_warnings`].
 pub fn collect_warnings() {
-    *WARNING_LOG.lock_or_recover() = Some(WarningLog::default());
+    *WARNING_LOG.lock_or_recover() = Some(Vec::new());
 }
 
-/// Stop collecting and return the warnings printed since [`collect_warnings`],
-/// each as `section: check: first line` (the check is omitted when none was
-/// open).
+/// Stop collecting and return the warnings printed since [`collect_warnings`].
 #[must_use]
-pub fn take_warnings() -> Vec<String> {
-    WARNING_LOG
-        .lock_or_recover()
-        .take()
-        .map_or_else(Vec::new, |log| log.entries)
+pub fn take_warnings() -> Vec<Warning> {
+    WARNING_LOG.lock_or_recover().take().unwrap_or_default()
 }
 
-fn record_warning(message: &str) {
+fn record_warning(message: &str, fix: Option<&str>) {
     let open_check = PENDING
         .lock_or_recover()
         .as_ref()
         .map(|pending| pending.label.clone());
     if let Some(log) = WARNING_LOG.lock_or_recover().as_mut() {
         let first = message.lines().next().unwrap_or_default().trim();
-        let entry = match open_check {
-            Some(check) => format!("{}: {check}: {first}", log.section),
-            None => format!("{}: {first}", log.section),
-        };
-        log.entries.push(entry);
+        log.push(Warning {
+            text: open_check.map_or_else(|| first.to_owned(), |check| format!("{check}: {first}")),
+            fix: fix.map(str::to_owned),
+        });
+    }
+}
+
+/// How many warnings the open check has printed so far.
+#[must_use]
+pub fn pending_warnings() -> usize {
+    PENDING
+        .lock_or_recover()
+        .as_ref()
+        .map_or(0, |pending| pending.warned)
+}
+
+/// Give `fix` to every warning the open check printed that has none.
+pub fn fix_pending(fix: impl Display) {
+    let first = PENDING
+        .lock_or_recover()
+        .as_ref()
+        .map_or(0, |pending| pending.first_warning);
+    if let Some(log) = WARNING_LOG.lock_or_recover().as_mut() {
+        for warning in log.iter_mut().skip(first).filter(|w| w.fix.is_none()) {
+            warning.fix = Some(fix.to_string());
+        }
     }
 }
 
@@ -144,7 +198,7 @@ fn complete(status: Option<Status>, text: &str) {
         return;
     };
     let shown = match status {
-        Some(Status::Ok) if pending.warned => Some(Status::Warn),
+        Some(Status::Ok) if pending.warned > 0 => Some(Status::Warn),
         other => other,
     };
     match shown {
@@ -157,12 +211,13 @@ fn complete(status: Option<Status>, text: &str) {
 }
 
 /// Print a line nested `depth` levels, or one level deeper under the open
-/// check's result line when a check is open.
+/// check's result line when a check is open. `warned` counts it as a warning
+/// of that check.
 fn emit(depth: usize, warned: bool, render: impl FnOnce(usize) -> String) {
     let mut guard = PENDING.lock_or_recover();
     if let Some(pending) = guard.as_mut() {
         pending.lines.push(render(depth.saturating_add(1)));
-        pending.warned |= warned;
+        pending.warned = pending.warned.saturating_add(usize::from(warned));
     } else {
         drop(guard);
         println!("{}", render(depth));
@@ -182,7 +237,15 @@ pub fn fail(message: impl Display) {
 /// Print a warning on stdout. It completes the open check, if any.
 pub fn warn(message: impl Display) {
     let text = message.to_string();
-    record_warning(&text);
+    record_warning(&text, None);
+    complete(Some(Status::Warn), &text);
+}
+
+/// [`warn`], and name the command that clears the warning in a closing
+/// summary.
+pub fn warn_fix(message: impl Display, fix: impl Display) {
+    let text = message.to_string();
+    record_warning(&text, Some(&fix.to_string()));
     complete(Some(Status::Warn), &text);
 }
 
@@ -190,7 +253,7 @@ pub fn warn(message: impl Display) {
 /// that check's result line; [`warn`] when no check is open.
 pub fn finding(message: impl Display) {
     let text = message.to_string();
-    record_warning(&text);
+    record_warning(&text, None);
     let open = PENDING.lock_or_recover().is_some();
     emit(usize::from(open), true, |level| {
         format!("{}{} {text}", indent(level), marker(Status::Warn))
@@ -229,12 +292,8 @@ pub fn heading(title: impl Display) {
 
 /// Print a bracketed group label such as `[Agent]`.
 pub fn section(title: impl Display) {
-    let text = title.to_string();
     flush_pending();
-    if let Some(log) = WARNING_LOG.lock_or_recover().as_mut() {
-        log.section.clone_from(&text);
-    }
-    println!("[{text}]");
+    println!("{}", style(Style::Bold, &format!("[{title}]")));
 }
 
 /// Print an empty line.
@@ -263,10 +322,12 @@ pub fn prompt(text: impl Display) -> std::io::Result<()> {
 /// anything printed in between follows that line.
 pub fn step(label: impl Display) {
     flush_pending();
+    let first_warning = WARNING_LOG.lock_or_recover().as_ref().map_or(0, Vec::len);
     *PENDING.lock_or_recover() = Some(Pending {
         label: label.to_string(),
         lines: Vec::new(),
-        warned: false,
+        warned: 0,
+        first_warning,
     });
 }
 
@@ -308,9 +369,15 @@ fn render_detail(depth: usize, message: &str, styled: bool) -> String {
 
 /// Print `message` behind the marker for `status`, indented `depth` levels.
 pub fn detail_status(depth: usize, status: Status, message: impl Display) {
+    detail_status_fix(depth, status, message, None);
+}
+
+/// [`detail_status`] that, for a warning, names the command that clears it in
+/// a closing summary.
+pub fn detail_status_fix(depth: usize, status: Status, message: impl Display, fix: Option<&str>) {
     let text = message.to_string();
     if status == Status::Warn {
-        record_warning(&text);
+        record_warning(&text, fix);
     }
     emit(depth, status == Status::Warn, |level| {
         format!("{}{} {text}", indent(level), marker(status))

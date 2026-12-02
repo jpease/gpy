@@ -405,7 +405,7 @@ fn doctor_times_an_enabled_script_segment() {
     let report = doctor(&env);
     assert!(report.contains("Plugin Performance"), "{report}");
     assert!(
-        report.contains("trial: ran in") && report.contains("(timeout_ms 400)"),
+        report.contains("ran in") && report.contains("(timeout_ms 400)"),
         "{report}"
     );
     assert!(
@@ -424,10 +424,7 @@ fn doctor_kills_a_script_after_timeout_ms() {
     );
     let started = std::time::Instant::now();
     let report = doctor(&env);
-    assert!(
-        report.contains("trial: killed after timeout_ms 100"),
-        "{report}"
-    );
+    assert!(report.contains("killed after timeout_ms 100"), "{report}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "doctor must not wait for the script"

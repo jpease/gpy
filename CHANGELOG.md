@@ -8,9 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- `gpy doctor` no longer ends with `All checks passed.` when it printed warnings. The summary now counts them (`No check failed; 3 warnings.`) and lists each under its section; it still exits `0` unless a check failed.
+- `gpy doctor` no longer ends with `All checks passed.` when it printed warnings. The summary counts them (`No check failed; 3 warnings.`), lists each once, and shows the command that clears it (`→ gpy theme rebase starship`); it still exits `0` unless a check failed. Several unknown keys in one config or theme file are one warning that lists them, and paths under your home directory print as `~`.
 - `gpy doctor` lists only the `GPY_*` variables that are set or ignored in "Agent tuning" and "Prompt environment", and counts the rest. `gpy doctor --verbose` lists every variable as before.
-- `gpy doctor` prints each check as one line, `<marker> <check>: <result>` (was `Checking <check>... <marker> <result>`), with findings made during the check indented under it. A broken inactive theme override shows its cause on one line instead of the full diagnostic and four recovery commands; `gpy doctor --verbose` prints it all. A script segment whose trial prints nothing is no longer a warning.
+- `gpy doctor` prints each check as one line, `<marker> <check>: <result>` (was `Checking <check>... <marker> <result>`), with findings made during the check indented under it. A broken inactive theme override shows its cause on one line instead of the full diagnostic and four recovery commands; `gpy doctor --verbose` prints it all. A script segment whose trial prints nothing is no longer a warning, and each enabled plugin segment's trial is one line (`✓ username (plugin username): ran in 4 ms …`) instead of three. On a terminal, headings are bold, fix commands cyan and defaults dim (off with `NO_COLOR`).
 - `gpy config list` prints one row per key (key, access, description) in aligned columns instead of three lines per key.
 - `gpy plugin list` prints a table (name, version, origin, state, segments). The per-plugin API version, entry type, root and script-segment lines moved to `gpy plugin list --verbose`.
 

@@ -52,7 +52,11 @@ pub fn theme_warnings(
 ) -> Vec<String> {
     let top = loaded.chain.top();
     let origin = if top.on_disk {
-        format!("theme '{}' ({})", top.name, top.path.display())
+        format!(
+            "theme '{}' ({})",
+            top.name,
+            crate::paths::display_home(&top.path)
+        )
     } else {
         format!("theme '{}'", top.name)
     };
@@ -80,10 +84,19 @@ fn unknown_keys(inputs: &Inputs<'_>, out: &mut Vec<String>) {
     let mut leaves = Vec::new();
     leaf_paths(&merged, &mut Vec::new(), &mut leaves);
     leaves.sort();
-    for path in leaves {
-        if !is_known(&typed, &path) {
-            out.push(inputs.line(format_args!("unknown key `{}` (ignored)", path.join("."))));
-        }
+    let unknown: Vec<String> = leaves
+        .into_iter()
+        .filter(|path| !is_known(&typed, path))
+        .map(|path| format!("`{}`", path.join(".")))
+        .collect();
+    match unknown.as_slice() {
+        [] => {}
+        [only] => out.push(inputs.line(format_args!("unknown key {only} (ignored)"))),
+        many => out.push(inputs.line(format_args!(
+            "{} unknown keys ignored: {}",
+            many.len(),
+            many.join(", ")
+        ))),
     }
 }
 

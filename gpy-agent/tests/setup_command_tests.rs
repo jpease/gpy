@@ -621,12 +621,12 @@ fn doctor_inspects_a_plugin_segment_and_ignores_comments() {
     let report = doctor(home.path());
 
     assert!(
-        report.contains("- demo_status (plugin: demo-tools"),
+        report.contains("demo_status (plugin demo-tools):"),
         "{report}"
     );
     assert!(
-        report.contains("heuristic: no obvious slow patterns detected"),
-        "{report}"
+        !report.contains("possible slowdown source"),
+        "a comment naming curl is not a slow command: {report}"
     );
 }
 

@@ -1210,8 +1210,14 @@ Only a failed check fails the run. Warnings (outdated shell scripts, unknown
 config keys, an inactive broken theme override, script trial and plugin
 performance findings) are advice and never change the exit code. The summary
 counts them: with warnings and no failure it reads `! No check failed; 3
-warnings.` and lists each one under the section it came from, so a clean
-`✓ All checks passed.` means there were none.
+warnings.`, lists each warning once and, where a command clears it, shows
+`→ gpy theme rebase starship` under it. A clean `✓ All checks passed.` means
+there were none. Several unknown keys in one file are one warning that lists
+them, with paths under your home directory written as `~`.
+
+On a terminal, section headings are bold, the fix command is bold cyan, and
+variables at their default (`--verbose`) are dim. `NO_COLOR` or `TERM=dumb`
+turns the styling off.
 
 Each check is one line, `<marker> <check>: <result>`. Findings made while a
 check ran (an unknown key in the active theme, say) follow its line, indented,

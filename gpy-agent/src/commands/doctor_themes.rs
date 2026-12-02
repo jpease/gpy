@@ -42,7 +42,10 @@ pub(super) fn check_theme_overrides(active_theme: Option<&str>, verbose: bool) {
 
 /// Check one override file, reporting a chain error for an overlay.
 fn check_override(name: &str, path: &Path, active_theme: Option<&str>, verbose: bool) {
-    output::step(format_args!("override '{name}' ({})", path.display()));
+    output::step(format_args!(
+        "override '{name}' ({})",
+        crate::paths::display_home(path)
+    ));
     if active_theme == Some(name) {
         output::plain("Active theme, validated above");
         return;
@@ -55,7 +58,10 @@ fn check_override(name: &str, path: &Path, active_theme: Option<&str>, verbose: 
         }
         Ok(_) => output::ok("Loaded successfully"),
         Err(err) => {
-            output::warn("Fails to load (inactive, not blocking)");
+            output::warn_fix(
+                "Fails to load (inactive, not blocking)",
+                format_args!("gpy theme migrate {name}"),
+            );
             let text = err.to_string();
             if verbose {
                 for line in text.lines() {

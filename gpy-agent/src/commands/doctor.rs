@@ -69,8 +69,9 @@ pub fn run(verbose: bool) -> Result<()> {
     all_ok &= check_shell_integrations(&installed);
 
     output::blank();
-    output::plain("Summary:");
-    let warnings = output::take_warnings();
+    output::plain(output::style(output::Style::Bold, "Summary:"));
+    let mut warnings = output::take_warnings();
+    warnings.dedup();
     if all_ok {
         if warnings.is_empty() {
             output::ok("All checks passed.");
@@ -87,7 +88,13 @@ pub fn run(verbose: bool) -> Result<()> {
         }
     }
     for warning in &warnings {
-        output::detail(format_args!("- {warning}"));
+        output::detail_status(1, Status::Warn, &warning.text);
+        if let Some(fix) = &warning.fix {
+            output::detail_at(
+                2,
+                format_args!("→ {}", output::style(output::Style::Fix, fix)),
+            );
+        }
     }
     if all_ok {
         Ok(())
@@ -137,13 +144,39 @@ fn check_agent_status() -> bool {
     }
 }
 
+/// The result of loading a theme or palette: clean, or with the number of
+/// warnings that follow it.
+fn loaded_message(
+    warnings: usize,
+    target: &impl std::fmt::Display,
+    source: &impl std::fmt::Display,
+) -> String {
+    match warnings {
+        0 => format!("Loaded successfully ('{target}' from {source})"),
+        1 => format!("Loaded with 1 warning ('{target}' from {source})"),
+        many => format!("Loaded with {many} warnings ('{target}' from {source})"),
+    }
+}
+
+/// The command that clears warnings about the user's own copy of `theme`: a
+/// fork becomes an overlay of the builtin; anything else is inspected.
+fn theme_fix(theme: &str) -> String {
+    match crate::theme::user_copy::shadowing_copy(theme) {
+        Some(path) if !crate::theme::user_copy::is_overlay_file(&path) => {
+            format!("gpy theme rebase {theme}")
+        }
+        _ => format!("gpy theme validate {theme}"),
+    }
+}
+
 fn check_active_palette(palette_name: &str) -> bool {
     output::step("active palette");
     match crate::commands::palette::validate_by_name(palette_name) {
         Ok(report) => {
-            output::ok(format_args!(
-                "Loaded successfully ('{}' from {})",
-                report.target, report.source
+            output::ok(loaded_message(
+                output::pending_warnings(),
+                &report.target,
+                &report.source,
             ));
             true
         }
@@ -179,13 +212,23 @@ fn print_unknown_config_keys(path: &std::path::Path) {
             return;
         }
     };
-    for key in config::loader::unknown_config_keys(&raw) {
-        output::detail_status(
-            1,
-            Status::Warn,
-            format_args!("Unknown key in {}: {key} (ignored)", path.display()),
-        );
-    }
+    let unknown: Vec<String> = config::loader::unknown_config_keys(&raw)
+        .into_iter()
+        .collect();
+    let message = match unknown.as_slice() {
+        [] => return,
+        [only] => format!(
+            "Unknown key in {}: {only} (ignored)",
+            crate::paths::display_home(path)
+        ),
+        many => format!(
+            "{} unknown keys in {} ignored: {}",
+            many.len(),
+            crate::paths::display_home(path),
+            many.join(", ")
+        ),
+    };
+    output::detail_status_fix(1, Status::Warn, message, Some("gpy config open"));
 }
 
 fn check_config_and_theme(
@@ -223,10 +266,11 @@ fn check_config_and_theme(
     let theme_result = crate::commands::theme::validate_by_name(theme_name);
     let theme_ok = match &theme_result {
         Ok(report) => {
-            output::ok(format_args!(
-                "Loaded successfully ('{}' from {})",
-                report.target, report.source
-            ));
+            let warnings = output::pending_warnings();
+            if warnings > 0 {
+                output::fix_pending(theme_fix(theme_name));
+            }
+            output::ok(loaded_message(warnings, &report.target, &report.source));
             true
         }
         Err(failure) => {
@@ -328,10 +372,9 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
     let mut all_plugins_ok = true;
 
     if !discovery.plugins.is_empty() {
-        output::detail("Discovered Plugins:");
         for plugin in &discovery.plugins {
             output::detail_status(
-                2,
+                1,
                 Status::Ok,
                 format_args!(
                     "{} {} [{}]",
@@ -405,7 +448,6 @@ fn check_plugin_performance(
         return;
     }
 
-    output::detail("Enabled community plugin segments:");
     for (segment, plugin) in enabled_plugin_segments {
         print_plugin_performance_hint(segment, plugin, cfg);
     }
@@ -470,42 +512,31 @@ fn print_plugin_performance_hint(
     plugin: &crate::plugin::DiscoveredPlugin,
     cfg: &config::Config,
 ) {
+    output::step(format_args!("{segment} (plugin {})", plugin.manifest.id));
     let segment_path = match plugin_segment_script(segment, plugin) {
         Ok(path) => path,
         Err(reason) => {
-            output::detail_at(
-                2,
-                format_args!("- {segment} (plugin: {})", plugin.manifest.id),
-            );
-            output::detail_at(
-                3,
-                format_args!("heuristic: unable to inspect file ({reason})"),
-            );
+            output::warn(format_args!("cannot inspect the script ({reason})"));
             return;
         }
     };
-    output::detail_at(
-        2,
-        format_args!(
-            "- {segment} (plugin: {}, file: {})",
-            plugin.manifest.id,
-            segment_path.display()
-        ),
-    );
-
     match std::fs::read_to_string(&segment_path) {
-        Ok(content) => print_suspect_patterns(segment, &content),
-        Err(error) => {
-            output::detail_at(
-                3,
-                format_args!("heuristic: unable to inspect file ({error})"),
-            );
+        Ok(content) => {
+            let suspects = slow_pattern_reasons(&content);
+            if !suspects.is_empty() {
+                output::finding(format_args!(
+                    "possible slowdown source ({}); if your prompt feels slow, disable `{segment}` first to confirm this segment is responsible",
+                    suspects.join(", ")
+                ));
+            }
         }
+        Err(error) => output::finding(format_args!("cannot inspect the script ({error})")),
     }
     print_script_trial(segment, plugin, &segment_path, cfg);
 }
 
-/// Run a script segment once with the runner's rules and report the time.
+/// Run a script segment once with the runner's rules and complete the open
+/// check with the time it took.
 fn print_script_trial(
     segment: &str,
     plugin: &crate::plugin::DiscoveredPlugin,
@@ -515,6 +546,11 @@ fn print_script_trial(
     use super::script_run::{EMPTY_OUTPUT, Outcome, run_trial};
     use crate::plugin::SegmentName;
 
+    let complete = |status: Status, message: String| match status {
+        Status::Ok => output::ok(message),
+        Status::Warn => output::warn(message),
+        Status::Fail => output::fail(message),
+    };
     let Some(root) = plugin.root.as_deref() else {
         return;
     };
@@ -527,7 +563,7 @@ fn print_script_trial(
     let resolved = match config::plugin_segments::resolve(&name, manifest, cfg.plugin.get(&name)) {
         Ok(resolved) => resolved,
         Err(error) => {
-            output::detail_status(3, Status::Fail, format_args!("trial: {error}"));
+            complete(Status::Fail, error.to_string());
             return;
         }
     };
@@ -536,7 +572,7 @@ fn print_script_trial(
     let trial = match run_trial(script, root, manifest, &resolved, &cwd, cfg.ui.show_icons) {
         Ok(trial) => trial,
         Err(error) => {
-            output::detail_status(3, Status::Fail, format_args!("trial: cannot run ({error})"));
+            complete(Status::Fail, format!("cannot run ({error})"));
             return;
         }
     };
@@ -545,7 +581,7 @@ fn print_script_trial(
         Outcome::Shown { text, variant } => (
             Status::Ok,
             format!(
-                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); shows {:?}{}",
+                "ran in {millis} ms (timeout_ms {timeout_ms}); shows {:?}{}",
                 crate::template::sanitize_control_chars(text),
                 variant
                     .as_ref()
@@ -554,30 +590,23 @@ fn print_script_trial(
         ),
         Outcome::Hidden(reason) if reason == EMPTY_OUTPUT => (
             Status::Ok,
-            format!(
-                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"
-            ),
+            format!("ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"),
         ),
         Outcome::Hidden(reason) => (
             Status::Warn,
-            format!(
-                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"
-            ),
+            format!("ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"),
         ),
         Outcome::TimedOut => (
             Status::Fail,
-            format!("trial: killed after timeout_ms {timeout_ms}; the segment is hidden"),
+            format!("killed after timeout_ms {timeout_ms}; the segment is hidden"),
         ),
     };
-    output::detail_status(3, status, message);
     if matches!(trial.outcome, Outcome::Shown { .. })
         && trial.elapsed.as_millis().saturating_mul(2) > u128::from(timeout_ms)
     {
-        output::detail_at(
-            3,
-            "hint: more than half of timeout_ms; speed the script up or lower its cost",
-        );
+        output::detail("hint: more than half of timeout_ms; speed the script up or lower its cost");
     }
+    complete(status, message);
 }
 
 /// Reasons the command words of `content` suggest a slow prompt segment.
@@ -613,27 +642,6 @@ fn slow_pattern_reasons(content: &str) -> Vec<&'static str> {
         }
     }
     reasons
-}
-
-fn print_suspect_patterns(segment: &str, content: &str) {
-    let suspects = slow_pattern_reasons(content);
-    if suspects.is_empty() {
-        output::detail_at(3, "heuristic: no obvious slow patterns detected");
-    } else {
-        output::detail_at(
-            3,
-            format_args!(
-                "heuristic: possible slowdown source ({})",
-                suspects.join(", ")
-            ),
-        );
-        output::detail_at(
-            3,
-            format_args!(
-                "hint: if your prompt feels slow, disable `{segment}` first to confirm whether this plugin segment is responsible"
-            ),
-        );
-    }
 }
 
 fn check_binaries() -> bool {
@@ -688,7 +696,7 @@ fn report_agent_probe(probe: &StatusProbe, socket_path: &std::path::Path) -> boo
             true
         }
         StatusProbe::NotListening(_) => {
-            output::warn("Not running");
+            output::warn_fix("Not running", "gpy start");
             output::detail("Hint: Start the agent with `gpy start` or just use your prompt.");
             true
         }

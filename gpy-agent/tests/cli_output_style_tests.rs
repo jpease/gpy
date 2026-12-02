@@ -193,9 +193,9 @@ fn doctor_reports_use_the_shared_detail_indent() {
 
     let result = env.run_gpy(&["doctor"]).expect("spawn gpy");
     assert!(
-        result.stdout.contains(&format!(
-            "[Plugins]\n{DETAIL_INDENT}Discovered Plugins:\n{DETAIL_INDENT}{DETAIL_INDENT}"
-        )),
+        result
+            .stdout
+            .contains(&format!("[Plugins]\n{DETAIL_INDENT}")),
         "{result:?}"
     );
     assert!(
