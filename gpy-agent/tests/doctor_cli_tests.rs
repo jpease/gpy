@@ -274,10 +274,7 @@ fn doctor_prints_versions_without_a_v_prefix() {
         .find(|line| line.contains("gpy-core"))
         .unwrap_or_else(|| panic!("no gpy-core line: {doctor:?}"));
     assert!(
-        line.contains(&format!(
-            "gpy-core {} [first-party]",
-            env!("CARGO_PKG_VERSION")
-        )),
+        line.contains(&format!("gpy-core {} [gpy]", env!("CARGO_PKG_VERSION"))),
         "{line}"
     );
 }

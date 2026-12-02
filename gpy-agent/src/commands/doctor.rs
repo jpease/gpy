@@ -369,7 +369,13 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
                 Status::Ok,
                 format_args!(
                     "{} {} [{}]",
-                    plugin.manifest.id, plugin.manifest.version, plugin.source
+                    plugin.manifest.id,
+                    plugin.manifest.version,
+                    if matches!(plugin.source, crate::plugin::PluginSource::User) {
+                        "custom"
+                    } else {
+                        "gpy"
+                    }
                 ),
             );
         }
@@ -503,7 +509,11 @@ fn print_plugin_performance_hint(
     plugin: &crate::plugin::DiscoveredPlugin,
     cfg: &config::Config,
 ) {
-    output::step(format_args!("{segment} (plugin {})", plugin.manifest.id));
+    if plugin.manifest.id.as_str() == segment {
+        output::step(segment);
+    } else {
+        output::step(format_args!("{segment} (plugin {})", plugin.manifest.id));
+    }
     let segment_path = match plugin_segment_script(segment, plugin) {
         Ok(path) => path,
         Err(reason) => {

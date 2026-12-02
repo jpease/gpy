@@ -230,6 +230,14 @@ fn doctor_lists_shells_by_rc_block() {
 
     let report = stdout(&output);
     assert!(report.contains("Zsh integration:"), "{report}");
-    assert!(!report.contains("Bash integration:"), "{report}");
-    assert!(!report.contains("Fish integration:"), "{report}");
+    for shell in ["Bash", "Fish"] {
+        let line = report
+            .lines()
+            .find(|line| line.contains(&format!("{shell} integration:")))
+            .unwrap_or_else(|| panic!("{shell} must be listed: {report}"));
+        assert!(
+            line.contains("Not set up"),
+            "a shell without the rc block is reported as not set up: {line}"
+        );
+    }
 }
