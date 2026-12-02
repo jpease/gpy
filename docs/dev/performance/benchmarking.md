@@ -426,6 +426,7 @@ The agent and shell integration run on every prompt render. Budgets live in
 | Theme Manager Load | `theme_manager_load` | `theme_manager_load` |
 | Version Command Spawn | `version_command_spawn` | `version_command_spawn`, stub command |
 | Language Detection | `language_detection` | `lang_detect_5k` |
+| Bounded Language Detection | `language_detection_bounded` | `lang_bounded_5k`, at most `max_percent_of_unbounded` of `lang_detect_5k` in the same run |
 
 `scripts/ci-bench.sh` enforces the prompt-render budgets (`prompt_render*`),
 the script-segment budgets (`script_segments_bash`, `script_segments_zsh`,
