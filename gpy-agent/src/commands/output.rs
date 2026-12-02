@@ -26,6 +26,8 @@ pub enum Status {
     Fail,
     /// Something needs attention but did not fail.
     Warn,
+    /// A fact worth knowing that needs no action; never counted as a warning.
+    Info,
 }
 
 impl Status {
@@ -34,6 +36,7 @@ impl Status {
             Self::Ok => "\x1b[32m✓\x1b[0m",
             Self::Fail => "\x1b[31m✗\x1b[0m",
             Self::Warn => "\x1b[33m!\x1b[0m",
+            Self::Info => "\x1b[36mi\x1b[0m",
         }
     }
 
@@ -42,6 +45,7 @@ impl Status {
             Self::Ok => "ok:",
             Self::Fail => "FAIL:",
             Self::Warn => "warn:",
+            Self::Info => "info:",
         }
     }
 }

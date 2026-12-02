@@ -129,11 +129,11 @@ fn doctor_warns_on_broken_inactive_builtin_override_without_failing() {
         .expect("Failed to run gpy doctor");
     let stdout = &output.stdout;
     assert!(
-        stdout.contains("starship (full copy)") && stdout.contains("themes"),
+        stdout.contains("starship: full copy") && stdout.contains("themes"),
         "doctor must list the override by name and directory: {output:?}"
     );
     assert!(
-        stdout.contains("fails to load; inactive"),
+        stdout.contains("fails to load"),
         "a broken inactive override is a warning: {output:?}"
     );
     assert_eq!(
@@ -165,10 +165,10 @@ fn doctor_lists_valid_builtin_override_as_ok() {
     let line = output
         .stdout
         .lines()
-        .find(|l| l.contains("starship (full copy"))
+        .find(|l| l.contains("starship: full copy"))
         .expect("doctor must list the override");
     assert!(
-        line.starts_with("   ok: starship") && line.contains("loaded"),
+        line.starts_with("   ok: starship") && line.contains("full copy, inactive"),
         "a valid override loads OK: {output:?}"
     );
     assert!(

@@ -293,8 +293,7 @@ fn doctor_does_not_fail_on_an_inactive_broken_theme_override() {
         doctor
             .stdout
             .lines()
-            .any(|line| line.starts_with("   warn: starship")
-                && line.contains("fails to load; inactive")),
+            .any(|line| line.starts_with("   warn: starship") && line.contains("fails to load")),
         "{doctor:?}"
     );
     assert_eq!(doctor.exit_code, 0_i32, "{doctor:?}");

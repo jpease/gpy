@@ -553,6 +553,7 @@ fn print_script_trial(
         Status::Ok => output::ok(message),
         Status::Warn => output::warn(message),
         Status::Fail => output::fail(message),
+        Status::Info => output::plain(message),
     };
     let Some(root) = plugin.root.as_deref() else {
         return;

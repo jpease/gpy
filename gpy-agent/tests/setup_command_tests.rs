@@ -429,8 +429,8 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
 
     let report = doctor(home.path());
 
-    let starship = report.find("starship (overlay").expect("starship");
-    let default = report.find("default (full copy").expect("default");
+    let starship = report.find("starship: overlay").expect("starship");
+    let default = report.find("default: full copy").expect("default");
     assert!(
         starship < default,
         "overlays are listed before full copies: {report}"
