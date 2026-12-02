@@ -28,7 +28,9 @@ fn test_doctor_accepts_starship_recommended_segments() {
         .run_gpy_with_env(&["doctor"], &bundled)
         .expect("Failed to run gpy doctor");
     assert!(
-        output.stdout.contains("ok: All segments recognized"),
+        output
+            .stdout
+            .contains("ok: Enabled segments: All segments recognized"),
         "doctor should accept the starship layout: {:?}",
         output.stdout
     );
@@ -100,8 +102,11 @@ fn doctor_reports_unknown_config_key() {
 
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
     assert!(
-        output.stdout.contains("Unknown key in ")
-            && output.stdout.contains(": git.enabeld (ignored)"),
+        output.stdout.contains("1 unknown key ignored")
+            && output.stdout.contains("- git.enabeld")
+            && output.stdout.lines().any(
+                |line| line.trim_start().starts_with("Path: ") && line.ends_with("config.toml")
+            ),
         "doctor must name the unknown key and its file: {output:?}"
     );
 }
@@ -121,14 +126,16 @@ fn doctor_warns_on_broken_inactive_builtin_override_without_failing() {
     fs::write(env.themes_dir().join("starship.toml"), STALE_STARSHIP_THEME)
         .expect("Failed to write stale override");
 
-    let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    let output = env
+        .run_gpy(&["doctor", "--verbose"])
+        .expect("Failed to run gpy doctor");
     let stdout = &output.stdout;
     assert!(
-        stdout.contains("override 'starship'") && stdout.contains("starship.toml"),
-        "doctor must list the override by name and path: {output:?}"
+        stdout.contains("starship: full copy") && stdout.contains("themes"),
+        "doctor must list the override by name and directory: {output:?}"
     );
     assert!(
-        stdout.contains("Fails to load (inactive, not blocking)"),
+        stdout.contains("fails to load"),
         "a broken inactive override is a warning: {output:?}"
     );
     assert_eq!(
@@ -160,14 +167,14 @@ fn doctor_lists_valid_builtin_override_as_ok() {
     let line = output
         .stdout
         .lines()
-        .find(|l| l.contains("override 'starship'"))
+        .find(|l| l.contains("starship: full copy"))
         .expect("doctor must list the override");
     assert!(
-        line.contains("starship.toml") && line.contains("ok: Loaded successfully"),
+        line.starts_with("   ok: starship") && line.contains("full copy, inactive"),
         "a valid override loads OK: {output:?}"
     );
     assert!(
-        !output.stdout.contains("Fails to load"),
+        !output.stdout.contains("fails to load"),
         "a valid override raises no warning: {output:?}"
     );
 }
@@ -199,29 +206,20 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("Checking process... warn: Not running"),
+        stdout.contains("warn: Process: Not running"),
         "doctor must not report a stopped agent as running: {stdout}"
     );
     assert!(
         stdout.contains("GPY Doctor - System Health Report"),
         "Should show diagnostics header"
     );
+    assert!(stdout.contains("Config file:"), "Should check config");
+    assert!(stdout.contains("Theme:"), "Should check theme");
     assert!(
-        stdout.contains("Checking config file"),
-        "Should check config"
-    );
-    assert!(
-        stdout.contains("Checking active theme"),
-        "Should check theme"
-    );
-    assert!(
-        stdout.contains("Checking enabled segments"),
+        stdout.contains("Enabled segments:"),
         "Should check segments"
     );
-    assert!(
-        stdout.contains("Checking gpy-agent binary"),
-        "Should check binaries"
-    );
+    assert!(stdout.contains("Agent binary:"), "Should check binaries");
 }
 
 #[test]
@@ -292,12 +290,12 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(output.stdout.contains("warn:"), "{output:?}");
     let stdout = output.stdout;
     assert!(
-        stdout.contains("Checking config file... ok: Valid"),
+        stdout.contains("ok: Config file: Valid"),
         "a valid config passes its check: {stdout}"
     );
 
     assert!(
-        stdout.contains("diagnostics") || stdout.contains("Checking"),
+        stdout.contains("diagnostics") || stdout.contains("Config file:"),
         "Should show diagnostics output"
     );
 }
@@ -335,8 +333,8 @@ enabled_segments = ["clock"]
 
     assert!(
         combined.contains("theme")
-            && combined.contains("reason:")
-            && combined.contains("remediation:"),
+            && combined.contains("Reason:")
+            && combined.contains("Remediation:"),
         "Should detect missing theme with actionable guidance. Output: {combined}"
     );
 }
@@ -505,14 +503,142 @@ fn doctor_warns_on_an_unknown_config_key() {
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
 
     output.assert_success("gpy doctor");
-    let warnings: Vec<&str> = output
-        .stdout
+    let report = output.stdout.split("Summary:").next().unwrap_or_default();
+    let listed = report
         .lines()
-        .filter(|line| line.contains("Unknown key") && line.contains("git.enabledd"))
-        .collect();
-    assert_eq!(warnings.len(), 1, "one unknown-key warning: {output:?}");
+        .filter(|line| line.contains("git.enabledd"))
+        .count();
+    assert_eq!(listed, 1, "the key is listed once: {output:?}");
+    assert_eq!(
+        report.matches("unknown key ignored").count(),
+        1,
+        "one unknown-key warning: {output:?}"
+    );
+}
+
+/// Variables at their default are counted, not listed, unless `--verbose`.
+#[test]
+fn doctor_lists_only_non_default_tuning_unless_verbose() {
+    let env = CliTestEnv::with_config("[agent]\nenabled = false\n")
+        .expect("Failed to create isolated CLI test environment");
+
+    let brief = env
+        .run_gpy_with_env(&["doctor"], &[("GPY_DEBOUNCE_MS", "250")])
+        .expect("Failed to run gpy doctor");
     assert!(
-        warnings.iter().all(|line| line.contains("(ignored)")),
-        "{output:?}"
+        brief.stdout.contains("GPY_DEBOUNCE_MS = 250 ms (env)"),
+        "a set variable is listed: {brief:?}"
+    );
+    assert!(
+        !brief.stdout.contains("GPY_PROFILE"),
+        "a variable at its default is not listed: {brief:?}"
+    );
+    assert!(
+        brief
+            .stdout
+            .contains("at default (`gpy doctor --verbose` lists them)"),
+        "the count of hidden variables points at --verbose: {brief:?}"
+    );
+
+    let verbose = env
+        .run_gpy_with_env(&["doctor", "--verbose"], &[("GPY_DEBOUNCE_MS", "250")])
+        .expect("Failed to run gpy doctor --verbose");
+    assert!(
+        verbose.stdout.contains("GPY_PROFILE = off (default)"),
+        "--verbose lists every variable: {verbose:?}"
+    );
+}
+
+/// The closing summary counts the warnings and lists each, without turning
+/// them into a failure.
+#[test]
+fn doctor_summary_counts_and_lists_warnings() {
+    let env = CliTestEnv::with_config("[agent]\nenabled = false\n")
+        .expect("Failed to create isolated CLI test environment");
+
+    let output = env
+        .run_gpy_with_env(&["doctor"], &[("GPY_DEBOUNCE_MS", "abc")])
+        .expect("Failed to run gpy doctor");
+    let summary = output
+        .stdout
+        .split("Summary:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Summary: {output:?}"));
+    assert!(
+        summary.contains("No check failed;") && summary.contains("warning"),
+        "the summary must count the warnings: {summary:?}"
+    );
+    assert!(
+        summary.contains("GPY_DEBOUNCE_MS"),
+        "the summary must list the warning: {summary:?}"
+    );
+    assert!(
+        !summary.contains("All checks passed"),
+        "warnings must not read as a clean pass: {summary:?}"
+    );
+    assert_eq!(
+        output.exit_code, 0_i32,
+        "warnings do not fail doctor: {output:?}"
+    );
+}
+
+/// A warning with a known fix is followed by the command that clears it.
+#[test]
+fn doctor_summary_names_the_fix_for_a_warning() {
+    let env = CliTestEnv::with_config("[agent]\nenabled = false\n\n[git]\nenabeld = true\n")
+        .expect("Failed to create isolated CLI test environment");
+
+    let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    let summary = output
+        .stdout
+        .split("Summary:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Summary: {output:?}"));
+    assert!(summary.contains("git.enabeld"), "{summary:?}");
+    assert!(summary.contains("→ gpy config open"), "{summary:?}");
+}
+
+/// Several unknown keys in one file are one warning.
+#[test]
+fn doctor_groups_unknown_keys_of_one_file() {
+    let env =
+        CliTestEnv::with_config("[agent]\nenabled = false\n\n[git]\nenabeld = true\nshwo = true\n")
+            .expect("Failed to create isolated CLI test environment");
+
+    let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    let report = output.stdout.split("Summary:").next().unwrap_or_default();
+    let headlines = report
+        .lines()
+        .filter(|l| l.contains("unknown keys"))
+        .count();
+    assert_eq!(headlines, 1, "one warning for the file: {output:?}");
+    assert!(
+        report.contains("\n         - git.enabeld\n         - git.shwo\n"),
+        "the keys are listed under it, one per line: {output:?}"
+    );
+}
+
+/// Without `--verbose` a broken inactive override shows its cause on one line
+/// and points at the full diagnostic.
+#[test]
+fn doctor_shows_one_line_for_a_broken_override_unless_verbose() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    fs::write(env.themes_dir().join("starship.toml"), STALE_STARSHIP_THEME)
+        .expect("Failed to write stale override");
+
+    let brief = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
+    assert!(
+        brief.stdout.contains("segments.username.format"),
+        "the cause stays: {brief:?}"
+    );
+    assert!(
+        brief
+            .stdout
+            .contains("`gpy doctor --verbose` shows the full diagnostic"),
+        "the full diagnostic is one flag away: {brief:?}"
+    );
+    assert!(
+        !brief.stdout.contains("Recovery:") && !brief.stdout.contains("Check the key/value"),
+        "the long recovery text is verbose-only: {brief:?}"
     );
 }

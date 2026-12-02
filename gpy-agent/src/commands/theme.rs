@@ -156,6 +156,11 @@ pub fn validate_by_name(name: &str) -> std::result::Result<ValidationReport, Fai
     validation::validate_by_name::<ThemeResource>(name)
 }
 
+/// Print why a theme failed validation, under a failure line.
+pub fn print_theme_validation_details(failure: &Failure) {
+    validation::print_validation_details::<ThemeResource>(failure);
+}
+
 /// Print remediation-focused diagnostics for a theme validation failure.
 pub fn print_theme_validation_error(context: &str, failure: &Failure) {
     validation::print_validation_error::<ThemeResource>(context, failure);
@@ -309,11 +314,13 @@ fn validate_templates(
     let top = loaded.chain.top();
     if top.on_disk {
         for warning in crate::theme::overlay::unset_warnings(&top.path) {
-            output::warn(warning);
+            output::finding(warning);
         }
     }
-    for warning in crate::theme::warnings::theme_warnings(loaded, config, plugins) {
-        output::warn(warning);
+    // Inside a `gpy doctor` check the check's own line says which theme.
+    let named = !output::check_open();
+    for warning in crate::theme::warnings::theme_warnings(loaded, config, plugins, named) {
+        output::finding(warning);
     }
     Ok(())
 }

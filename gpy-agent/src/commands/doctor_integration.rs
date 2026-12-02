@@ -1,21 +1,36 @@
 //! Doctor checks that the shell integrations are wired to files that exist and
 //! to the `gpy-agent` the shells will actually run.
 
-use super::setup::InstalledIntegration;
+use super::setup::{InstalledIntegration, SHELLS};
 use super::utils::find_in_path;
 use crate::commands::output;
 use std::path::Path;
 use std::process::Command;
 
-/// Check each shell whose rc file holds the GPY block: the block is complete,
-/// the file it sources exists, and the scripts were written by this `gpy`.
-/// Returns `false` when a shell would fail to load GPY. An older version
+/// Check each shell. One whose rc file holds the GPY block must have it
+/// complete, the file it sources must exist, and the scripts must have been
+/// written by this `gpy`; any other shell is reported as not set up, with
+/// whether it is installed. Returns `false` when a shell would fail to load GPY. An older version
 /// stamp only warns, since those scripts still work against the same protocol.
 pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bool {
     let mut healthy = true;
-    for integration in installed {
-        let shell = integration.shell;
-        output::step(format_args!("Checking {shell} integration"));
+    for shell in SHELLS {
+        let name = shell.to_string();
+        let mut letters = name.chars();
+        let title: String = letters.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(letters).collect()
+        });
+        output::step(format_args!("{title} integration"));
+        let Some(integration) = installed.iter().find(|found| found.shell == shell) else {
+            if find_in_path(&name).is_some() {
+                output::info(format_args!(
+                    "Not set up; run `gpy setup --shell {shell}` to use GPY in {shell}"
+                ));
+            } else {
+                output::info(format_args!("Not set up ({shell} is not installed)"));
+            }
+            continue;
+        };
         if integration.incomplete {
             output::fail(format_args!(
                 "The GPY block in {} is incomplete, so {shell} does not load GPY",

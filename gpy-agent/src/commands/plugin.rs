@@ -422,8 +422,10 @@ printf '%s\n' "{segment}"
     )
 }
 
-/// List all discovered plugins and diagnostics.
-pub fn list() {
+/// List all discovered plugins and diagnostics: a table of name, version,
+/// origin, state and segments, or with `verbose` a block per plugin with its
+/// API version, entry type, root and script segments.
+pub fn list(verbose: bool) {
     let discovery = discover_plugins();
     let user_root = user_plugins_dir();
     let has_user_plugin = discovery
@@ -445,7 +447,7 @@ pub fn list() {
 
     if discovery.plugins.is_empty() {
         output::plain("(none discovered)");
-    } else {
+    } else if verbose {
         for plugin in discovery.plugins {
             output::plain(format_args!(
                 "\n- {} {} [{}] (ready)",
@@ -467,6 +469,23 @@ pub fn list() {
                 output::detail(format_args!("segment {name}: {}", script_summary(segment)));
             }
         }
+    } else {
+        output::blank();
+        let rows: Vec<[String; 5]> = discovery
+            .plugins
+            .iter()
+            .map(|plugin| {
+                [
+                    plugin.manifest.id.to_string(),
+                    plugin.manifest.version.to_string(),
+                    plugin.source.to_string(),
+                    "ready".to_owned(),
+                    segment_list(&plugin.manifest.provided_segments),
+                ]
+            })
+            .collect();
+        print_plugin_table(&rows);
+        output::plain("\nDetails per plugin: gpy plugin list --verbose");
     }
 
     if !discovery.diagnostics.is_empty() {
@@ -486,6 +505,29 @@ pub fn list() {
         output::plain("\nRemove one with: gpy plugin remove <id>");
     } else {
         output::plain("\nInstall one with: gpy plugin install <dir>");
+    }
+}
+
+/// Print `rows` under a `NAME VERSION ORIGIN STATE SEGMENTS` header, each
+/// column but the last padded to its widest cell.
+fn print_plugin_table(rows: &[[String; 5]]) {
+    const HEADER: [&str; 5] = ["NAME", "VERSION", "ORIGIN", "STATE", "SEGMENTS"];
+    let mut widths = HEADER.map(str::len);
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |cells: [&str; 5]| {
+        let [name, version, origin, state, segments] = cells;
+        let [w_name, w_version, w_origin, w_state, _] = widths;
+        output::detail(format_args!(
+            "{name:<w_name$}  {version:<w_version$}  {origin:<w_origin$}  {state:<w_state$}  {segments}"
+        ));
+    };
+    line(HEADER);
+    for row in rows {
+        line([&row[0], &row[1], &row[2], &row[3], &row[4]]);
     }
 }
 

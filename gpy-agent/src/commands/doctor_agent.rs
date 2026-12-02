@@ -86,10 +86,10 @@ fn agent_log_hint(cache_dir: Option<PathBuf>) -> String {
 
 /// Print the version check for an agent that answered with `status`.
 fn report_version(status: &AgentStatus, this_version: &str) {
-    output::step("Checking agent version");
+    output::step("Agent version");
     let running = status.version.as_str();
     match compare_versions(running, this_version) {
-        VersionVerdict::Current => output::ok(format_args!("Agent is current ({running})")),
+        VersionVerdict::Current => output::ok(format_args!("Current ({running})")),
         VersionVerdict::Older => {
             output::warn(format_args!(
                 "Running agent is {running} but this gpy is {this_version}: the agent is outdated"
@@ -115,17 +115,17 @@ fn report_version(status: &AgentStatus, this_version: &str) {
 
 /// Print the outcome of asking the agent for the git segment of `cwd`.
 fn report_git(client: &AgentClient, maybe_cwd: Option<&Path>) {
-    output::step("Checking agent git query");
+    output::step("Agent git query");
     let Some(cwd) = maybe_cwd else {
-        output::ok("Skipped (cannot read the current directory)");
+        output::info("Skipped (cannot read the current directory)");
         return;
     };
     if crate::git::find_repo_root(cwd).is_none() {
-        output::ok("Skipped (not in a git repository)");
+        output::info("Skipped (not in a git repository)");
         return;
     }
     match client.git_reply(cwd).map(|reply| judge_git_reply(&reply)) {
-        Ok(GitVerdict::Healthy) => output::ok("Agent answers git queries"),
+        Ok(GitVerdict::Healthy) => output::ok("Answered"),
         Ok(GitVerdict::Failed(error)) => {
             output::warn(format_args!(
                 "Agent failed a git query for {}: {error}",

@@ -574,17 +574,16 @@ gpy theme validate ~/.config/gpy/themes/mytheme.toml
 
 **Success output:**
 ```
-✓ Theme validation passed
-   target: default
-   source: active config theme
+✓ Theme: 'default' is valid
+   Source: active config theme
 ```
 
 **Failure output (example):**
 ```
-✗ theme validate failed
-   reason: Configuration error: Invalid color 'not-a-color' for field ui.root_prompt_color in theme /home/user/.config/gpy/themes/mytheme.toml
-   remediation:
-   - Use named colors, ANSI 0-255, or #RRGGBB values.
+✗ Theme: Invalid
+   Reason: Configuration error: Invalid color 'not-a-color' for field ui.root_prompt_color in theme /home/user/.config/gpy/themes/mytheme.toml
+   Remediation:
+      · Use named colors, ANSI 0-255, or #RRGGBB values.
 ```
 
 ---
@@ -787,17 +786,16 @@ gpy palette validate ~/.config/gpy/palettes/mine.toml
 
 **Success output:**
 ```
-✓ Palette validation passed
-   target: nord
-   source: named palette
+✓ Palette: 'nord' is valid
+   Source: named palette
 ```
 
 **Failure output (example):**
 ```
 ✗ palette validate failed
-   reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
-   remediation:
-   - Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
+   Reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
+   Remediation:
+      · Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
 ```
 
 ---
@@ -895,17 +893,18 @@ gpy segments
 
 **Output:**
 ```
-Prompt Segments:
+Prompt segments:
 ================
 
-[x] clock     gpy-core            default
-[x] duration  gpy-core            default
-[x] language  gpy-core            default
-[x] directory gpy-core            default
-[x] git       gpy-core            default
-[ ] status    gpy-core
-[ ] username  username (bundled)
-[ ] hostname  hostname (bundled)
+   SEGMENT    ENABLED  ORIGIN              DEFAULT
+   clock      yes      builtin             on
+   duration   yes      builtin             on
+   language   yes      builtin             on
+   directory  yes      builtin             on
+   git        yes      builtin             on
+   status     no       builtin
+   hostname   no       hostname (builtin)
+   username   no       username (builtin)
 ```
 
 ---
@@ -965,7 +964,7 @@ untracked = "?"
 
 #### `gpy config list [filter]`
 
-List every configuration key with its access mode and description.
+List every configuration key as one table row: the key, its access mode and its description.
 
 After the core keys it lists the `language.icons.<lang>` family (one row for the settable `[language.icons]` entries, e.g. `language.icons.rust`) and the `plugin.<segment>.<key>` overrides that installed script plugin segments accept (`ttl_secs`, `timeout_ms` and each declared setting, with its type, constraints and default).
 
@@ -985,12 +984,9 @@ gpy config list git.icons
 Available configuration keys:
 =============================
 
-   git.icons.ahead [read-write]
-      Ahead indicator
-
-   git.icons.behind [read-write]
-      Behind indicator
-
+   KEY               ACCESS      DESCRIPTION
+   git.icons.ahead   read-write  Ahead indicator
+   git.icons.behind  read-write  Behind indicator
    ...
 
 Total: 9 keys
@@ -1169,8 +1165,9 @@ Verifies:
   when `pwd` is declared, killed after `timeout_ms`) and reports the run time,
   what it would show and why it would be hidden
 - The `GPY_*` variables the agent ("Agent tuning") and the prompt renderer
-  ("Prompt environment") read: each effective value and where it came from;
-  an ignored value is a warning
+  ("Prompt environment") read: each one that is set, with its effective value;
+  an ignored value is a warning. Variables at their default are counted, not
+  listed; `gpy doctor --verbose` lists them all
 - `gpy-agent` runs
 
 **Example:**
@@ -1184,10 +1181,15 @@ GPY Doctor - System Health Report
 =================================
 
 [Agent]
-   Checking process... ✓ Running
+   ✓ Process: Running
 
 [Configuration]
-   Checking config file... ✓ Valid
+   ! Config file: Valid
+      ✓ Path: ~/.config/gpy/config.toml
+      ! 2 unknown keys ignored
+         · git.enabled
+         · language.enabled
+   ✓ Theme: 'default' is active
    ...
 
 Summary:
@@ -1210,7 +1212,31 @@ it does for `gpy-agent start`.
 
 Only a failed check fails the run. Warnings (outdated shell scripts, unknown
 config keys, an inactive broken theme override, script trial and plugin
-performance findings) are advice and never change the exit code.
+performance findings) are advice and never change the exit code. The summary
+counts them: with warnings and no failure it reads `! No check failed; 3
+warnings.`, lists each warning once and, where a command clears it, shows
+`→ gpy theme rebase starship` under it. A clean `✓ All checks passed.` means
+there were none. Several unknown keys in one file are one warning with the keys
+listed under it, and paths under your home directory are written as `~`. Each
+theme file that shadows a builtin gets one line (`overlay` or `full copy`);
+a broken one shows its cause and the command that fixes it, and `--verbose`
+adds the full diagnostic and the recovery options.
+
+On a terminal, section headings are bold, the fix command is bold cyan, and
+variables at their default (`--verbose`) are dim. `NO_COLOR` or `TERM=dumb`
+turns the styling off.
+
+Each check is one line, `<marker> <Check>: <result>`. What the check found
+follows it, indented: the file it read (`Path:`) and any warnings, with their
+items listed under them. A passed check that had a warning shows the warning
+marker. A broken inactive
+theme override shows its cause on one line with a pointer to `--verbose`. A
+script segment that prints nothing in its trial run is reported without a
+warning, since an empty segment is hidden by design.
+
+**Options:**
+- `--verbose` - list every `GPY_*` variable, including those at their default,
+  and print each broken theme override's full diagnostic and recovery steps
 
 **Exit Codes:**
 - `0` - No check failed (warnings may be listed above the summary)
@@ -1267,9 +1293,11 @@ shell or through separate requests and are not included. Exits `1` with an
 
 Plugins provide script segments (`entry_type = "script"`), which run in Bash, Zsh and Fish; see [Plugin Framework](../dev/plugins.md#script-segments). Manifests with the removed `entry_type = "file"` (Fish `.fish` segment files) are rejected.
 
-#### `gpy plugin list`
+#### `gpy plugin list [--verbose]`
 
-List discovered plugins, their source, root path, API version, and provided segments.
+List discovered plugins as a table: name, version, origin (first-party, bundled or user), state and provided segments. Discovery diagnostics follow the table.
+
+`--verbose` prints a block per plugin instead, with its API version, entry type, root path and each script segment's scope, TTL and timeout.
 
 Useful when:
 - checking whether a community plugin was discovered

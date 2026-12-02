@@ -31,6 +31,9 @@ const POLL: Duration = Duration::from_millis(1);
 /// Variables copied from the invoking environment when set.
 const BASE_ENV: [&str; 6] = ["HOME", "USER", "LOGNAME", "LANG", "TERM", "TZ"];
 
+/// The hidden reason for a script that printed no segment text.
+pub(crate) const EMPTY_OUTPUT: &str = "empty output";
+
 /// What the shell would have shown for one run.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -209,7 +212,7 @@ pub(crate) fn classify(bytes: &[u8], exit_ok: bool) -> Outcome {
         return Outcome::Hidden("output holds a C1 control character".to_owned());
     }
     if first.is_empty() {
-        return Outcome::Hidden("empty output".to_owned());
+        return Outcome::Hidden(EMPTY_OUTPUT.to_owned());
     }
     let variant = lines
         .next()

@@ -46,14 +46,15 @@ export USER=conformance LOGNAME=conformance-login LANG=C TERM=xterm-256color TZ=
 export LC_ALL=C TMPDIR="$T/tmp" GPY_SENTINEL=x
 export GPY_AGENT_SUPERVISOR_ENABLED=0
 
-# doctor: segment name -> verdict, from its "trial:" line.
+# doctor: segment name -> verdict, from its "<segment>[ (plugin <id>)]: ..." line.
 doctor_verdicts() {
     local line seg body
     while IFS= read -r line; do
-        if [[ "$line" =~ ^[[:space:]]+-\ ([a-z0-9_]+)\ \(plugin: ]]; then
-            seg="${BASH_REMATCH[1]}"
-        elif [[ "$line" =~ ^[[:space:]]+(ok:|warn:|FAIL:)\ trial:\ (.*)$ ]]; then
-            body="${BASH_REMATCH[2]}"
+        # The closing summary lists the same warnings again.
+        [[ "$line" == Summary:* ]] && break
+        if [[ "$line" =~ ^[[:space:]]+(ok:|warn:|FAIL:)\ ([a-z0-9_]+)(\ \(plugin\ [^\)]*\))?:\ (.*)$ ]]; then
+            seg="${BASH_REMATCH[2]}"
+            body="${BASH_REMATCH[4]}"
             case "$body" in
                 "killed after timeout_ms "*) printf '%s\ttimeout\n' "$seg" ;;
                 *"segment hidden: empty output") printf '%s\tempty\n' "$seg" ;;

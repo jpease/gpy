@@ -6,7 +6,7 @@ use std::fs;
 fn test_segments_list() {
     let output = run_gpy_command(&["segments"]).expect("Failed to run gpy segments");
     assert!(
-        output.contains("Prompt Segments:"),
+        output.contains("Prompt segments:"),
         "Output should have header"
     );
     assert!(output.contains("git"), "Output should list git segment");
@@ -26,22 +26,18 @@ fn test_segments_list() {
     let line_of = |name: &str| {
         output
             .lines()
-            .find(|line| {
-                line.get(4..)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    == Some(name)
-            })
+            .find(|line| line.split_whitespace().next() == Some(name))
             .unwrap_or_else(|| panic!("no `{name}` line in:\n{output}"))
     };
     let clock = line_of("clock");
     assert!(
-        clock.contains("gpy-core") && clock.contains("default"),
-        "a default builtin names its owner and says default: {clock}"
+        clock.contains("builtin") && clock.ends_with(" on"),
+        "a default builtin says so and is on by default: {clock}"
     );
     let status = line_of("status");
     assert!(
-        status.contains("gpy-core") && !status.contains("default"),
-        "a non-default builtin names its owner only: {status}"
+        status.contains("builtin") && !status.ends_with(" on"),
+        "a non-default builtin is not on by default: {status}"
     );
 }
 
@@ -153,7 +149,10 @@ fn test_enable_git_adds_to_enabled_segments_when_absent() {
         .expect("Failed to run gpy segments");
     segments.assert_success("gpy segments");
     assert!(
-        segments.stdout.contains("[ ] git"),
+        segments
+            .stdout
+            .lines()
+            .any(|line| line.split_whitespace().take(2).eq(["git", "no"])),
         "unlisted git must not show as enabled: {segments:?}"
     );
 

@@ -18,6 +18,9 @@ use std::time::Duration;
 
 const ALL_PASSED: &str = "ok: All checks passed.";
 
+/// The summary headline when warnings were printed but no check failed.
+const NO_FAILURE: &str = "No check failed;";
+
 /// `gpy doctor` from a `gpy` with no sibling `gpy-agent`, PATH holding just
 /// `bin_dir`, and `config` as the user config.
 fn doctor_with_agent_path(
@@ -46,9 +49,7 @@ fn doctor_reports_not_running_when_no_agent() {
         "a not-running agent only warns: {doctor:?}"
     );
     assert!(
-        doctor
-            .stdout
-            .contains("Checking process... warn: Not running"),
+        doctor.stdout.contains("warn: Process: Not running"),
         "{doctor:?}"
     );
     assert!(
@@ -62,10 +63,10 @@ fn doctor_reports_not_running_when_no_agent() {
         "no nonexistent `gpy agent start` command in the hint: {doctor:?}"
     );
     assert!(
-        !doctor.stdout.contains("Checking process... ok: Running"),
+        !doctor.stdout.contains("ok: Process: Running"),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -84,14 +85,12 @@ fn doctor_accepts_agent_disabled_via_config() {
     assert!(
         doctor
             .stdout
-            .contains("Checking process... Disabled via config (agent.enabled = false)"),
+            .contains("Process: Disabled via config (agent.enabled = false)"),
         "{doctor:?}"
     );
     assert!(!doctor.stdout.contains("Not running"), "{doctor:?}");
     assert!(
-        doctor
-            .stdout
-            .contains("Checking gpy-agent binary... ok: Found ("),
+        doctor.stdout.contains("ok: Agent binary: Found ("),
         "the working gpy-agent must pass the binary check: {doctor:?}"
     );
     let sibling = Path::new(env!("CARGO_BIN_EXE_gpy")).with_file_name("gpy-agent");
@@ -125,7 +124,7 @@ fn doctor_names_gpy_agent_enabled_when_it_decides() {
     assert!(
         forced_off
             .stdout
-            .contains("Checking process... Disabled via GPY_AGENT_ENABLED"),
+            .contains("Process: Disabled via GPY_AGENT_ENABLED"),
         "{forced_off:?}"
     );
 
@@ -156,7 +155,7 @@ fn doctor_fails_a_gpy_agent_whose_version_probe_fails() {
     assert_eq!(broken.exit_code, 1_i32, "{broken:?}");
     let binary_report = broken
         .stdout
-        .split_once("Checking gpy-agent binary...")
+        .split_once("Agent binary:")
         .map(|(_, report)| report)
         .expect("doctor ran the binary check");
     assert!(binary_report.contains("42"), "exit status: {broken:?}");
@@ -173,11 +172,11 @@ fn doctor_fails_a_gpy_agent_whose_version_probe_fails() {
         missing
             .stdout
             .lines()
-            .find(|line| line.contains("gpy-agent binary")),
+            .find(|line| line.contains("Agent binary")),
         broken
             .stdout
             .lines()
-            .find(|line| line.contains("gpy-agent binary")),
+            .find(|line| line.contains("Agent binary")),
         "a failing binary must be reported differently from a missing one"
     );
 }
@@ -191,7 +190,7 @@ fn doctor_fails_when_the_socket_does_not_answer() {
     assert_eq!(doctor.exit_code, 1_i32, "{doctor:?}");
     assert!(
         doctor.stdout.contains(&format!(
-            "FAIL: Not answering on {}",
+            "FAIL: Process: Not answering on {}",
             sandbox.socket_path.display()
         )),
         "{doctor:?}"
@@ -212,12 +211,10 @@ fn doctor_warns_on_a_refusing_socket() {
     let doctor = sandbox.gpy(&["doctor"]);
     assert_eq!(doctor.exit_code, 0_i32, "{doctor:?}");
     assert!(
-        doctor
-            .stdout
-            .contains("Checking process... warn: Not running"),
+        doctor.stdout.contains("warn: Process: Not running"),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -235,7 +232,7 @@ fn doctor_warns_on_a_busy_agent() {
             .any(|line| line.contains("warn:") && line.contains("too busy")),
         "{doctor:?}"
     );
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }
 
 #[test]
@@ -245,10 +242,7 @@ fn doctor_reports_running_with_a_live_agent() {
 
     let doctor = sandbox.gpy(&["doctor"]);
     doctor.assert_success("gpy doctor with a live agent");
-    assert!(
-        doctor.stdout.contains("Checking process... ok: Running"),
-        "{doctor:?}"
-    );
+    assert!(doctor.stdout.contains("ok: Process: Running"), "{doctor:?}");
     assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
 }
 
@@ -280,10 +274,7 @@ fn doctor_prints_versions_without_a_v_prefix() {
         .find(|line| line.contains("gpy-core"))
         .unwrap_or_else(|| panic!("no gpy-core line: {doctor:?}"));
     assert!(
-        line.contains(&format!(
-            "gpy-core {} [first-party]",
-            env!("CARGO_PKG_VERSION")
-        )),
+        line.contains(&format!("gpy-core {} [builtin]", env!("CARGO_PKG_VERSION"))),
         "{line}"
     );
 }
@@ -302,9 +293,9 @@ fn doctor_does_not_fail_on_an_inactive_broken_theme_override() {
         doctor
             .stdout
             .lines()
-            .any(|line| line.contains("warn: Fails to load (inactive, not blocking)")),
+            .any(|line| line.starts_with("   warn: starship") && line.contains("fails to load")),
         "{doctor:?}"
     );
     assert_eq!(doctor.exit_code, 0_i32, "{doctor:?}");
-    assert!(doctor.stdout.contains(ALL_PASSED), "{doctor:?}");
+    assert!(doctor.stdout.contains(NO_FAILURE), "{doctor:?}");
 }

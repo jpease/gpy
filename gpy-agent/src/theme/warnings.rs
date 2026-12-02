@@ -15,18 +15,24 @@ use super::overlay::merged_table;
 use crate::config::Config;
 use crate::plugin::{BUNDLED_PLUGIN_NAMES, PluginDiscovery};
 
-/// What a check may look at, with the line prefix naming the theme.
+/// What a check may look at, with the line prefix naming the theme: its file
+/// when it came from disk (the file name is the theme's), else the theme.
 struct Inputs<'a> {
     loaded: &'a LoadedTheme,
     config: &'a Config,
     plugins: &'a PluginDiscovery,
-    origin: String,
+    /// Names the theme (its file, when on disk) before each message; `None`
+    /// when the caller already says which theme it is reporting on.
+    origin: Option<String>,
 }
 
 impl Inputs<'_> {
     /// `message` prefixed with the theme (and file) it is about.
     fn line(&self, message: impl std::fmt::Display) -> String {
-        format!("{}: {message}", self.origin)
+        self.origin.as_ref().map_or_else(
+            || message.to_string(),
+            |origin| format!("{origin}: {message}"),
+        )
     }
 }
 
@@ -43,19 +49,24 @@ const CHECKS: &[Check] = &[
 ];
 
 /// Warnings for the merged, validated theme `loaded`, under `config` (which
-/// segments are enabled) and the installed `plugins`.
+/// segments are enabled) and the installed `plugins`. With `named`, each
+/// starts with the theme's file (or `theme '<name>'` for a builtin); without,
+/// the caller has said which theme it is reporting on.
 #[must_use]
 pub fn theme_warnings(
     loaded: &LoadedTheme,
     config: &Config,
     plugins: &PluginDiscovery,
+    named: bool,
 ) -> Vec<String> {
     let top = loaded.chain.top();
-    let origin = if top.on_disk {
-        format!("theme '{}' ({})", top.name, top.path.display())
-    } else {
-        format!("theme '{}'", top.name)
-    };
+    let origin = named.then(|| {
+        if top.on_disk {
+            crate::paths::display_home(&top.path)
+        } else {
+            format!("theme '{}'", top.name)
+        }
+    });
     let inputs = Inputs {
         loaded,
         config,
@@ -80,9 +91,20 @@ fn unknown_keys(inputs: &Inputs<'_>, out: &mut Vec<String>) {
     let mut leaves = Vec::new();
     leaf_paths(&merged, &mut Vec::new(), &mut leaves);
     leaves.sort();
-    for path in leaves {
-        if !is_known(&typed, &path) {
-            out.push(inputs.line(format_args!("unknown key `{}` (ignored)", path.join("."))));
+    let unknown: Vec<String> = leaves
+        .into_iter()
+        .filter(|path| !is_known(&typed, path))
+        .map(|path| format!("`{}`", path.join(".")))
+        .collect();
+    match unknown.as_slice() {
+        [] => {}
+        [only] => out.push(inputs.line(format_args!("unknown key {only} (ignored)"))),
+        many => {
+            let keys: Vec<&str> = many.iter().map(|key| key.trim_matches('`')).collect();
+            out.push(inputs.line(crate::error::with_items(
+                format_args!("{} unknown keys ignored", many.len()),
+                &keys,
+            )));
         }
     }
 }
@@ -196,7 +218,12 @@ mod tests {
     fn builtin_warnings(name: &str) -> Vec<String> {
         let loaded = crate::theme::overlay::load_link(ChainLink::embedded(name))
             .expect("builtin theme loads");
-        theme_warnings(&loaded, &Config::default(), &PluginDiscovery::default())
+        theme_warnings(
+            &loaded,
+            &Config::default(),
+            &PluginDiscovery::default(),
+            true,
+        )
     }
 
     /// Warnings for a theme file written to a temp user theme dir.
@@ -205,7 +232,7 @@ mod tests {
         let path = dir.path().join("probe.toml");
         std::fs::write(&path, text).expect("write theme");
         let loaded = crate::theme::load::load_theme_file(&path).expect("theme loads");
-        theme_warnings(&loaded, config, &PluginDiscovery::default())
+        theme_warnings(&loaded, config, &PluginDiscovery::default(), true)
     }
 
     /// A full theme text: the default builtin with `extra` appended.
@@ -337,6 +364,6 @@ mod tests {
         let mut loaded = crate::theme::overlay::load_link(ChainLink::embedded("default"))
             .expect("builtin theme loads");
         loaded.theme = theme;
-        theme_warnings(&loaded, config, &PluginDiscovery::default())
+        theme_warnings(&loaded, config, &PluginDiscovery::default(), true)
     }
 }

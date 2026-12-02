@@ -36,6 +36,16 @@ impl std::fmt::Display for PluginSource {
 }
 
 impl PluginSource {
+    /// Whose it is, in the words every command uses: `builtin` for what ships
+    /// with GPY (built in or bundled), `user` for what you installed.
+    #[must_use]
+    pub const fn scope(self) -> &'static str {
+        match self {
+            Self::FirstParty | Self::Bundled => "builtin",
+            Self::User => "user",
+        }
+    }
+
     const fn precedence(self) -> u8 {
         match self {
             Self::FirstParty => 0,

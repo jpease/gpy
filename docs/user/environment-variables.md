@@ -6,7 +6,7 @@ Every environment variable GPY reads (`GPY_*`, the XDG roots, `HOME`, `ZDOTDIR`,
 
 Every `GPY_*` flag accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`, case-insensitive, with surrounding whitespace ignored. An unrecognised value is ignored and logged once, a positive-integer variable ignores `0` and garbage, and an empty value counts as unset. Where a variable has a matching config key, the precedence is the environment variable, then `config.toml`, then the built-in default.
 
-`gpy doctor` lists each variable's effective value and where it came from: the agent's in its "Agent tuning" section, the prompt's in "Prompt environment".
+`gpy doctor` lists each variable that is set, with its effective value and where it came from: the agent's in its "Agent tuning" section, the prompt's in "Prompt environment". Variables at their default are counted; `gpy doctor --verbose` lists them all.
 
 ---
 

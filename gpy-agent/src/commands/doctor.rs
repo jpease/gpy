@@ -34,8 +34,9 @@ const SLOW_PATTERN_HINTS: &[(&str, &str)] = &[
 ///
 /// # Errors
 /// Returns an error if any critical health check fails.
-pub fn run() -> Result<()> {
+pub fn run(verbose: bool) -> Result<()> {
     output::heading("GPY Doctor - System Health Report");
+    output::collect_warnings();
 
     let mut all_ok = true;
 
@@ -45,13 +46,16 @@ pub fn run() -> Result<()> {
 
     let discovery = discover_plugins();
     all_ok &= check_config_and_theme(&loaded_config, &discovery);
-    check_theme_overrides(loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()));
+    check_theme_overrides(
+        loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()),
+        verbose,
+    );
     output::blank();
 
-    print_agent_tuning();
+    print_agent_tuning(verbose);
     output::blank();
 
-    print_prompt_environment();
+    print_prompt_environment(verbose);
     output::blank();
 
     all_ok &= check_plugins(&discovery);
@@ -65,27 +69,59 @@ pub fn run() -> Result<()> {
     all_ok &= check_shell_integrations(&installed);
 
     output::blank();
-    output::plain("Summary:");
+    output::plain(output::style(output::Style::Bold, "Summary:"));
+    let mut warnings = output::take_warnings();
+    warnings.dedup();
     if all_ok {
-        output::ok("All checks passed.");
-        Ok(())
+        if warnings.is_empty() {
+            output::ok("All checks passed.");
+        } else {
+            output::warn(format_args!(
+                "No check failed; {}.",
+                count_warnings(warnings.len())
+            ));
+        }
     } else {
         output::fail("Issues were found. Please review the remediation hints above.");
+        if !warnings.is_empty() {
+            output::plain(format_args!("Also {}.", count_warnings(warnings.len())));
+        }
+    }
+    for warning in &warnings {
+        output::detail_status(1, Status::Warn, &warning.text);
+        if let Some(fix) = &warning.fix {
+            output::detail_at(
+                2,
+                format_args!("→ {}", output::style(output::Style::Fix, fix)),
+            );
+        }
+    }
+    if all_ok {
+        Ok(())
+    } else {
         Err(Error::HealthCheckFailed)
+    }
+}
+
+fn count_warnings(count: usize) -> String {
+    if count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{count} warnings")
     }
 }
 
 fn check_agent_status() -> bool {
     output::section("Agent");
-    output::step("Checking process");
+    output::step("Process");
     match config::loader::agent_enabled() {
         (true, _) => {}
         (false, SwitchSource::Config) => {
-            output::plain("Disabled via config (agent.enabled = false)");
+            output::info("Disabled via config (agent.enabled = false)");
             return true;
         }
         (false, SwitchSource::Env) => {
-            output::plain("Disabled via GPY_AGENT_ENABLED");
+            output::info("Disabled via GPY_AGENT_ENABLED");
             return true;
         }
     }
@@ -108,27 +144,35 @@ fn check_agent_status() -> bool {
     }
 }
 
+/// The command that clears warnings about the user's own copy of `theme`: a
+/// fork becomes an overlay of the builtin; anything else is inspected.
+fn theme_fix(theme: &str) -> String {
+    match crate::theme::user_copy::shadowing_copy(theme) {
+        Some(path) if !crate::theme::user_copy::is_overlay_file(&path) => {
+            format!("gpy theme rebase {theme}")
+        }
+        _ => format!("gpy theme validate {theme}"),
+    }
+}
+
 fn check_active_palette(palette_name: &str) -> bool {
-    output::step("Checking active palette");
+    output::step("Palette");
     match crate::commands::palette::validate_by_name(palette_name) {
         Ok(report) => {
-            output::ok(format_args!(
-                "Loaded successfully ('{}' from {})",
-                report.target, report.source
-            ));
+            output::ok(format_args!("'{}' is active", report.target));
             true
         }
         Err(failure) => {
-            output::fail("Validation failed");
-            crate::commands::palette::print_palette_validation_error("palette check", &failure);
+            output::fail("Invalid");
+            crate::commands::palette::print_palette_validation_details(&failure);
             false
         }
     }
 }
 
-/// Warn about keys in `path` that `Config` ignores. A file that cannot be
-/// read or parsed is reported as such.
-fn print_unknown_config_keys(path: &std::path::Path) {
+/// Warn, under the open check, about keys in `path` that `Config` ignores. A
+/// file that cannot be read or parsed is reported as such.
+fn report_unknown_config_keys(path: &std::path::Path) {
     let raw = match std::fs::read_to_string(path) {
         Ok(text) => match text.parse::<toml::Table>() {
             Ok(table) => table,
@@ -136,7 +180,7 @@ fn print_unknown_config_keys(path: &std::path::Path) {
                 output::detail_status(
                     1,
                     Status::Warn,
-                    format_args!("Cannot check {} for unknown keys: {err}", path.display()),
+                    format_args!("Cannot check for unknown keys: {err}"),
                 );
                 return;
             }
@@ -145,18 +189,25 @@ fn print_unknown_config_keys(path: &std::path::Path) {
             output::detail_status(
                 1,
                 Status::Warn,
-                format_args!("Cannot check {} for unknown keys: {err}", path.display()),
+                format_args!("Cannot check for unknown keys: {err}"),
             );
             return;
         }
     };
-    for key in config::loader::unknown_config_keys(&raw) {
-        output::detail_status(
-            1,
-            Status::Warn,
-            format_args!("Unknown key in {}: {key} (ignored)", path.display()),
-        );
+    let unknown = config::loader::unknown_config_keys(&raw);
+    if unknown.is_empty() {
+        return;
     }
+    let noun = if unknown.len() == 1 { "key" } else { "keys" };
+    output::detail_status_fix(
+        1,
+        Status::Warn,
+        crate::error::with_items(
+            format_args!("{} unknown {noun} ignored", unknown.len()),
+            &unknown,
+        ),
+        Some("gpy config open"),
+    );
 }
 
 fn check_config_and_theme(
@@ -164,14 +215,18 @@ fn check_config_and_theme(
     discovery: &crate::plugin::PluginDiscovery,
 ) -> bool {
     output::section("Configuration");
-    output::step("Checking config file");
+    output::step("Config file");
     let active = config::location::resolve_active_config(&config::location::get_config_paths());
     let cfg = match loaded_config {
         Ok(cfg) => {
-            output::ok("Valid");
             if let Some((_, Some(existing))) = &active {
-                print_unknown_config_keys(existing);
+                output::detail(format_args!(
+                    "Path: {}",
+                    crate::paths::display_home(existing)
+                ));
+                report_unknown_config_keys(existing);
             }
+            output::ok("Valid");
             cfg
         }
         Err(e) => {
@@ -188,28 +243,32 @@ fn check_config_and_theme(
         }
     };
 
-    output::step("Checking active theme");
+    output::step("Theme");
     let theme_name = cfg.ui.theme.as_str();
+    if let Some(file) = crate::theme::user_copy::shadowing_copy(theme_name) {
+        output::detail(format_args!("Path: {}", crate::paths::display_home(&file)));
+    }
     // Loading the theme also validates its segment templates.
     let theme_result = crate::commands::theme::validate_by_name(theme_name);
     let theme_ok = match &theme_result {
         Ok(report) => {
-            output::ok(format_args!(
-                "Loaded successfully ('{}' from {})",
-                report.target, report.source
-            ));
+            let warnings = output::pending_warnings();
+            if warnings > 0 {
+                output::fix_pending(theme_fix(theme_name));
+            }
+            output::ok(format_args!("'{}' is active", report.target));
             true
         }
         Err(failure) => {
-            output::fail("Validation failed");
-            crate::commands::theme::print_theme_validation_error("theme check", failure);
+            output::fail("Invalid");
+            crate::commands::theme::print_theme_validation_details(failure);
             false
         }
     };
 
     let palette_ok = check_active_palette(cfg.ui.palette.as_str());
 
-    output::step("Checking segment templates");
+    output::step("Segment templates");
     let templates_ok = match &theme_result {
         Ok(_) => {
             output::ok("Valid");
@@ -222,12 +281,12 @@ fn check_config_and_theme(
             false
         }
         Err(_) => {
-            output::plain("Skipped (theme failed to load)");
+            output::info("Skipped (theme failed to load)");
             true
         }
     };
 
-    output::step("Checking enabled segments");
+    output::step("Enabled segments");
     let segments_ok = check_segments(&cfg.ui.enabled_segments, discovery);
 
     theme_ok && palette_ok && segments_ok && templates_ok
@@ -251,7 +310,7 @@ fn check_segments(enabled_segments: &[String], discovery: &crate::plugin::Plugin
             .into_iter()
             .partition(|seg| is_uninstalled_bundled(seg, bundled_dir.as_deref()));
         for seg in uninstalled.iter().chain(&unknown) {
-            output::detail_at(2, format_args!("- '{seg}'"));
+            output::detail_at(2, format_args!("{} '{seg}'", output::bullet()));
         }
         if !uninstalled.is_empty() {
             if bundled_dir.is_none() {
@@ -299,14 +358,15 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
     let mut all_plugins_ok = true;
 
     if !discovery.plugins.is_empty() {
-        output::detail("Discovered Plugins:");
         for plugin in &discovery.plugins {
             output::detail_status(
-                2,
+                1,
                 Status::Ok,
                 format_args!(
                     "{} {} [{}]",
-                    plugin.manifest.id, plugin.manifest.version, plugin.source
+                    plugin.manifest.id,
+                    plugin.manifest.version,
+                    plugin.source.scope()
                 ),
             );
         }
@@ -359,7 +419,7 @@ fn check_plugin_performance(
     loaded_config: &Result<config::Config>,
     discovery: &crate::plugin::PluginDiscovery,
 ) {
-    output::section("Plugin Performance");
+    output::section("Plugin performance");
 
     let cfg = match loaded_config {
         Ok(cfg) => cfg,
@@ -372,11 +432,10 @@ fn check_plugin_performance(
     let enabled_plugin_segments = enabled_plugin_segments(cfg, discovery);
 
     if enabled_plugin_segments.is_empty() {
-        output::detail("No enabled community plugin segments detected.");
+        output::detail("No enabled plugin segments to time.");
         return;
     }
 
-    output::detail("Enabled community plugin segments:");
     for (segment, plugin) in enabled_plugin_segments {
         print_plugin_performance_hint(segment, plugin, cfg);
     }
@@ -441,51 +500,52 @@ fn print_plugin_performance_hint(
     plugin: &crate::plugin::DiscoveredPlugin,
     cfg: &config::Config,
 ) {
+    if plugin.manifest.id.as_str() == segment {
+        output::step(segment);
+    } else {
+        output::step(format_args!("{segment} (plugin {})", plugin.manifest.id));
+    }
     let segment_path = match plugin_segment_script(segment, plugin) {
         Ok(path) => path,
         Err(reason) => {
-            output::detail_at(
-                2,
-                format_args!("- {segment} (plugin: {})", plugin.manifest.id),
-            );
-            output::detail_at(
-                3,
-                format_args!("heuristic: unable to inspect file ({reason})"),
-            );
+            output::warn(format_args!("cannot inspect the script ({reason})"));
             return;
         }
     };
-    output::detail_at(
-        2,
-        format_args!(
-            "- {segment} (plugin: {}, file: {})",
-            plugin.manifest.id,
-            segment_path.display()
-        ),
-    );
-
     match std::fs::read_to_string(&segment_path) {
-        Ok(content) => print_suspect_patterns(segment, &content),
-        Err(error) => {
-            output::detail_at(
-                3,
-                format_args!("heuristic: unable to inspect file ({error})"),
-            );
+        Ok(content) => {
+            let suspects = slow_pattern_reasons(&content);
+            if !suspects.is_empty() {
+                output::finding(crate::error::with_items(
+                    format_args!(
+                        "possible slowdown source; if your prompt feels slow, disable `{segment}` first to confirm this segment is responsible"
+                    ),
+                    &suspects,
+                ));
+            }
         }
+        Err(error) => output::finding(format_args!("cannot inspect the script ({error})")),
     }
     print_script_trial(segment, plugin, &segment_path, cfg);
 }
 
-/// Run a script segment once with the runner's rules and report the time.
+/// Run a script segment once with the runner's rules and complete the open
+/// check with the time it took.
 fn print_script_trial(
     segment: &str,
     plugin: &crate::plugin::DiscoveredPlugin,
     script: &std::path::Path,
     cfg: &config::Config,
 ) {
-    use super::script_run::{Outcome, run_trial};
+    use super::script_run::{EMPTY_OUTPUT, Outcome, run_trial};
     use crate::plugin::SegmentName;
 
+    let complete = |status: Status, message: String| match status {
+        Status::Ok => output::ok(message),
+        Status::Warn => output::warn(message),
+        Status::Fail => output::fail(message),
+        Status::Info => output::plain(message),
+    };
     let Some(root) = plugin.root.as_deref() else {
         return;
     };
@@ -498,7 +558,7 @@ fn print_script_trial(
     let resolved = match config::plugin_segments::resolve(&name, manifest, cfg.plugin.get(&name)) {
         Ok(resolved) => resolved,
         Err(error) => {
-            output::detail_status(3, Status::Fail, format_args!("trial: {error}"));
+            complete(Status::Fail, error.to_string());
             return;
         }
     };
@@ -507,7 +567,7 @@ fn print_script_trial(
     let trial = match run_trial(script, root, manifest, &resolved, &cwd, cfg.ui.show_icons) {
         Ok(trial) => trial,
         Err(error) => {
-            output::detail_status(3, Status::Fail, format_args!("trial: cannot run ({error})"));
+            complete(Status::Fail, format!("cannot run ({error})"));
             return;
         }
     };
@@ -516,33 +576,32 @@ fn print_script_trial(
         Outcome::Shown { text, variant } => (
             Status::Ok,
             format!(
-                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); shows {:?}{}",
+                "ran in {millis} ms (timeout_ms {timeout_ms}); shows {:?}{}",
                 crate::template::sanitize_control_chars(text),
                 variant
                     .as_ref()
                     .map_or_else(String::new, |v| format!(" with variant {v}"))
             ),
         ),
+        Outcome::Hidden(reason) if reason == EMPTY_OUTPUT => (
+            Status::Ok,
+            format!("ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"),
+        ),
         Outcome::Hidden(reason) => (
             Status::Warn,
-            format!(
-                "trial: ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"
-            ),
+            format!("ran in {millis} ms (timeout_ms {timeout_ms}); segment hidden: {reason}"),
         ),
         Outcome::TimedOut => (
             Status::Fail,
-            format!("trial: killed after timeout_ms {timeout_ms}; the segment is hidden"),
+            format!("killed after timeout_ms {timeout_ms}; the segment is hidden"),
         ),
     };
-    output::detail_status(3, status, message);
     if matches!(trial.outcome, Outcome::Shown { .. })
         && trial.elapsed.as_millis().saturating_mul(2) > u128::from(timeout_ms)
     {
-        output::detail_at(
-            3,
-            "hint: more than half of timeout_ms; speed the script up or lower its cost",
-        );
+        output::detail("hint: more than half of timeout_ms; speed the script up or lower its cost");
     }
+    complete(status, message);
 }
 
 /// Reasons the command words of `content` suggest a slow prompt segment.
@@ -580,30 +639,9 @@ fn slow_pattern_reasons(content: &str) -> Vec<&'static str> {
     reasons
 }
 
-fn print_suspect_patterns(segment: &str, content: &str) {
-    let suspects = slow_pattern_reasons(content);
-    if suspects.is_empty() {
-        output::detail_at(3, "heuristic: no obvious slow patterns detected");
-    } else {
-        output::detail_at(
-            3,
-            format_args!(
-                "heuristic: possible slowdown source ({})",
-                suspects.join(", ")
-            ),
-        );
-        output::detail_at(
-            3,
-            format_args!(
-                "hint: if your prompt feels slow, disable `{segment}` first to confirm whether this plugin segment is responsible"
-            ),
-        );
-    }
-}
-
 fn check_binaries() -> bool {
     output::section("System");
-    output::step("Checking gpy-agent binary");
+    output::step("Agent binary");
     let agent = agent_binary();
     match Command::new(&agent).arg("--version").output() {
         Ok(probe) if probe.status.success() => {
@@ -653,7 +691,7 @@ fn report_agent_probe(probe: &StatusProbe, socket_path: &std::path::Path) -> boo
             true
         }
         StatusProbe::NotListening(_) => {
-            output::warn("Not running");
+            output::warn_fix("Not running", "gpy start");
             output::detail("Hint: Start the agent with `gpy start` or just use your prompt.");
             true
         }

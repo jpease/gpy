@@ -146,7 +146,12 @@ fn e2e_colliding_segment_tokens_are_rejected_not_redirected() {
     );
     let listing = String::from_utf8_lossy(&list.stdout);
     assert!(
-        listing.contains("- ctx-a") && !listing.contains("- ctx-b"),
+        listing
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some("ctx-a"))
+            && !listing
+                .lines()
+                .any(|l| l.split_whitespace().next() == Some("ctx-b")),
         "the later colliding plugin must not be registered:\n{listing}"
     );
     assert!(

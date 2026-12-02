@@ -249,9 +249,22 @@ pub fn list(filter: Option<&str>) {
         .chain(plugin.filter(|(key, _, _)| filter.is_none_or(|prefix| key.starts_with(prefix))))
         .collect();
 
-    for (key, access, description) in &entries {
-        output::detail(format_args!("{key} [{access:<ACCESS_WIDTH$}]"));
-        output::detail_at(2, description);
+    if !entries.is_empty() {
+        let key_width = entries
+            .iter()
+            .map(|(key, _, _)| key.chars().count())
+            .max()
+            .unwrap_or_default()
+            .max("KEY".len());
+        output::detail(format_args!(
+            "{:<key_width$}  {:<ACCESS_WIDTH$}  DESCRIPTION",
+            "KEY", "ACCESS"
+        ));
+        for (key, access, description) in &entries {
+            output::detail(format_args!(
+                "{key:<key_width$}  {access:<ACCESS_WIDTH$}  {description}"
+            ));
+        }
         output::blank();
     }
 
@@ -265,7 +278,7 @@ pub fn list(filter: Option<&str>) {
     }
 }
 
-/// Width of the `read-write`/`read-only` column, so brackets line up.
+/// Width of the `read-write`/`read-only` column, so the descriptions line up.
 const ACCESS_WIDTH: usize = "read-write".len();
 
 /// Launch `$VISUAL`, `$EDITOR`, or the platform opener on `config_path`.

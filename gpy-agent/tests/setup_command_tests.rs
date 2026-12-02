@@ -429,15 +429,11 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
 
     let report = doctor(home.path());
 
-    let overlays = report.find("Overlays (").expect("overlay heading");
-    let copies = report.find("Full copies (").expect("full copy heading");
-    let starship = report
-        .find("Checking override 'starship'")
-        .expect("starship");
-    let default = report.find("Checking override 'default'").expect("default");
+    let starship = report.find("starship: overlay").expect("starship");
+    let default = report.find("default: full copy").expect("default");
     assert!(
-        overlays < starship && starship < copies && copies < default,
-        "{report}"
+        starship < default,
+        "overlays are listed before full copies: {report}"
     );
     assert!(report.contains("gpy theme rebase default"), "{report}");
     assert!(!report.contains("gpy theme rebase starship"), "{report}");
@@ -445,13 +441,13 @@ fn doctor_separates_overlays_from_full_copies_and_never_calls_an_overlay_a_fork(
         report.contains("segments.username.format") && report.contains("chain:"),
         "the overlay's chain error is reported: {report}"
     );
-    let overlay_section = &report[starship..copies];
+    let overlay_section = &report[starship..default];
     assert!(!overlay_section.contains("older GPY"), "{overlay_section}");
 }
 
 fn doctor(home: &Path) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_gpy"))
-        .arg("doctor")
+        .args(["doctor", "--verbose"])
         .current_dir(home)
         .env_clear()
         .env("HOME", home)
@@ -478,8 +474,7 @@ fn setup_refreshes_shells_set_up_earlier_and_doctor_flags_stale_ones() {
     let bashrc = fs::read_to_string(home.path().join(".bashrc")).unwrap();
     let report = doctor(home.path());
     assert!(
-        report.contains("Checking bash integration... ")
-            && report.contains("installed by gpy 0.0.1"),
+        report.contains("Bash integration:") && report.contains("installed by gpy 0.0.1"),
         "{report}"
     );
     assert!(report.contains("gpy setup --shell bash"), "{report}");
@@ -624,12 +619,12 @@ fn doctor_inspects_a_plugin_segment_and_ignores_comments() {
     let report = doctor(home.path());
 
     assert!(
-        report.contains("- demo_status (plugin: demo-tools"),
+        report.contains("demo_status (plugin demo-tools):"),
         "{report}"
     );
     assert!(
-        report.contains("heuristic: no obvious slow patterns detected"),
-        "{report}"
+        !report.contains("possible slowdown source"),
+        "a comment naming curl is not a slow command: {report}"
     );
 }
 

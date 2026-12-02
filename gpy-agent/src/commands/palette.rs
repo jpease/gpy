@@ -37,7 +37,7 @@ fn warn_segments_left_empty(theme_name: &str, name: &str) {
         if let ValidationErrorKind::TemplateRenderFailed { segment, .. } = &error.kind
             && error.field_path.ends_with(".format")
         {
-            super::output::warn(format_args!(
+            super::output::finding(format_args!(
                 "segment {segment} would render empty with palette {name}: {error}"
             ));
         }
@@ -103,6 +103,11 @@ pub fn validate_by_name(name: &str) -> std::result::Result<ValidationReport, Fai
 }
 
 /// Print remediation-focused diagnostics for a palette validation error.
+pub fn print_palette_validation_details(failure: &Failure) {
+    validation::print_validation_details::<PaletteResource>(failure);
+}
+
+/// Print remediation-focused diagnostics for a palette validation failure.
 pub fn print_palette_validation_error(context: &str, failure: &Failure) {
     validation::print_validation_error::<PaletteResource>(context, failure);
 }
