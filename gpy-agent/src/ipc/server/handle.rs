@@ -200,6 +200,7 @@ impl EndpointHandle {
         let language_handler = Arc::new(LanguageHandler::new(
             render.clone(),
             deps.language_cache.clone(),
+            Arc::clone(&deps.git_cache),
         ));
         let client_handler = Arc::new(ClientHandler::new(
             render,
