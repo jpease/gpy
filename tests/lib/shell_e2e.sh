@@ -266,6 +266,13 @@ shell_e2e_init() {
         GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
         GIT_PREFIX GIT_NAMESPACE 2>/dev/null || true
 
+    # HOME is replaced below, and `cargo` is a rustup shim that looks for
+    # toolchains and the registry under $HOME. Pin both to the real HOME first
+    # (a no-op once set, so later calls keep the original), or every call
+    # re-installs the pinned toolchain into the sandbox (~1 min per case on CI).
+    export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+
     _test_root="$(shell_e2e_test_root)"
     mkdir -p "$_test_root"
     SHELL_E2E_ROOT="$(mktemp -d "$_test_root/shell-e2e.XXXXXX")"
