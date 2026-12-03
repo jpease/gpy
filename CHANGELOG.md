@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gpy plugin list` prints a table (name, version, origin, state, segments). The per-plugin API version, entry type, root and script-segment lines moved to `gpy plugin list --verbose`.
 
 ### Fixed
+- With `GPY_PROFILE=1`, the timed-operation lines (`git_total`, `native_get_status_v2`, …) go to `profile.log` as `timer=<name> elapsed_us=<n>` instead of printing as `Warning: [profiling] …` on the terminal during `gpy prompt`.
 - `gpy setup` appends its rc block with `\r\n` line endings to an rc file that uses them, instead of leaving a file with mixed endings.
 - A config with both `[plugin.Foo]` and `[plugin.foo]` is refused with an error naming the segment, instead of silently keeping one table and dropping the other's settings. Segment names are case-insensitive, so they are one table written twice.
 - Warnings logged before the agent's first run (for example by `gpy prompt`) reach `agent.log`: the log's directory is now created, private to you, when it is missing.
