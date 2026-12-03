@@ -33,6 +33,7 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
             pid: 1,
             cmd: String::new(),
             instance: String::new(),
+            hook_start_us: None,
         },
         pwd: PathBuf::from("/"),
         canonical: None,
@@ -40,6 +41,7 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         scripts: None,
         oneshot_used: false,
         is_root,
+        phases: &super::phases::Phases::off(),
     };
     let character = render.render_response(
         &Response::Character {

@@ -79,6 +79,10 @@ enum Commands {
         /// The shell's version, for its registration with the agent
         #[arg(long, default_value = "")]
         shell_version: String,
+        /// Epoch microseconds just before the shell ran `gpy`; read only
+        /// under `GPY_PROFILE`, to time this process's startup
+        #[arg(long)]
+        hook_start_us: Option<u64>,
         /// The shell is exiting: unregister it and print nothing
         #[arg(long)]
         exit: bool,
@@ -724,6 +728,7 @@ fn run(command: Commands) -> Result<ExitCode> {
             cmd,
             instance,
             shell_version,
+            hook_start_us,
             exit,
         } => {
             if exit {
@@ -736,6 +741,7 @@ fn run(command: Commands) -> Result<ExitCode> {
                 pid,
                 cmd,
                 instance,
+                hook_start_us,
             };
             return run_prompt(shell, args, &shell_version);
         }

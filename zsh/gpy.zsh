@@ -47,6 +47,12 @@ function __gpy_render() {
     local -a args=(prompt zsh --status $__gpy_status --pid $$ --cmd $__gpy_cmd_count
         --instance "$__gpy_instance" --shell-version "$ZSH_VERSION")
     [[ -n $__gpy_duration ]] && args+=(--duration-ms $__gpy_duration)
+    # Under GPY_PROFILE, the clock at the moment `gpy` is launched (epoch
+    # microseconds), so it can time its own startup.
+    if [[ -n ${GPY_PROFILE-} ]]; then
+        local -i hook_us=$(( EPOCHREALTIME * 1000000 ))
+        args+=(--hook-start-us $hook_us)
+    fi
     # stderr stays the terminal: a tripped script segment says so there.
     if __gpy_bin_into bin && out=$("$bin" "${args[@]}") && [[ $out == *$'\x1f'* ]]; then
         if (( bang )); then

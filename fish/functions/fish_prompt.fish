@@ -17,6 +17,14 @@ function fish_prompt
     if set -q __gpy_duration; and string match -qr '\A[0-9]+\z' -- "$__gpy_duration"
         set -a args --duration-ms $__gpy_duration
     end
+    # Under GPY_PROFILE, the clock just before `gpy` is launched (epoch
+    # microseconds), so it can time its own startup. Fish has no microsecond
+    # clock, so perl supplies it: the stamp lands as perl exits, which counts
+    # in `startup_us`.
+    if string match -qri -- '^(1|true|yes|on)$' "$GPY_PROFILE"
+        set -l stamp (perl -MTime::HiRes=time -e 'printf "%d", time() * 1000000' 2>/dev/null)
+        string match -qr -- '\A[0-9]+\z' "$stamp"; and set -a args --hook-start-us $stamp
+    end
     # stderr stays the terminal: a tripped script segment says so there.
     set -l out (command $bin $args | string collect -N)
     if test "$pipestatus[1]" != 0; or not string match -q -- "*"\x1f"*" "$out"

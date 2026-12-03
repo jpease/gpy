@@ -1,0 +1,93 @@
+name: Prompt overhead A/B
+
+# What `GPY_PROFILE` phase timing costs `gpy prompt`: the base revision's
+# binary against this revision's with profiling off, and with it on, round
+# robin on one runner (scripts/prompt_overhead_ab.py). Advisory: it asserts
+# nothing, it prints paired differences to the job summary.
+#
+# Runs on a PR only when the script or this file changes; dispatch it for any
+# other revision (`gh workflow run prompt-overhead-ab.yml --ref <branch>`).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/prompt_overhead_ab.py
+      - .github/workflows/prompt-overhead-ab.yml
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base revision to compare against
+        default: origin/main
+      rounds:
+        description: Interleaved rounds per scenario
+        default: "300"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: ""
+
+concurrency:
+  group: prompt-overhead-ab-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ab:
+    name: A/B (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          shared-key: rust
+          save-if: "false"
+
+      # Head first, then base into the same target directory: the
+      # dependencies are shared, only the workspace crate rebuilds.
+      - name: Build head and base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/head" "$RUNNER_TEMP/base"
+          target="$PWD/gpy-agent/target"
+          (cd gpy-agent && cargo build --release --locked --bin gpy --bin gpy-agent --target-dir "$target")
+          cp "$target/release/gpy" "$target/release/gpy-agent" "$RUNNER_TEMP/head/"
+          git worktree add "$RUNNER_TEMP/base-src" "$BASE"
+          (cd "$RUNNER_TEMP/base-src/gpy-agent" && cargo build --release --locked --bin gpy --target-dir "$target")
+          cp "$target/release/gpy" "$RUNNER_TEMP/base/"
+          echo "base: $(git rev-parse "$BASE")  head: $(git rev-parse HEAD)"
+
+      - name: A/B
+        env:
+          ROUNDS: ${{ inputs.rounds || '300' }}
+        run: |
+          python3 scripts/prompt_overhead_ab.py \
+            --base "$RUNNER_TEMP/base/gpy" \
+            --head "$RUNNER_TEMP/head/gpy" \
+            --head-agent "$RUNNER_TEMP/head/gpy-agent" \
+            --rounds "$ROUNDS" | tee ab.md
+          {
+            echo "### ${{ matrix.os }}"
+            cat ab.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prompt-overhead-ab-${{ matrix.os }}
+          path: ab.md

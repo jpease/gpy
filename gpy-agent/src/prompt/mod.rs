@@ -5,7 +5,9 @@
 //! [`session`].
 
 mod dialect;
+mod entry;
 mod link;
+mod phases;
 mod pill;
 mod script;
 mod session;
@@ -20,9 +22,7 @@ use crate::Result;
 use crate::agent::oneshot::{OneshotKind, OneshotRequest, handle_oneshot_request};
 use crate::cache::InstantPromptCache;
 use crate::config::{Config, loader::load_config};
-use crate::env_config::{
-    AGENT_ENABLED, GIT_INSTANT_CACHE_TTL_SECONDS, LANGUAGE_CACHE_TTL_SECONDS, SHOW_STATUS,
-};
+use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
     ColorDepth, DirectoryEnv, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
     downgrade_sgr,
@@ -31,7 +31,9 @@ use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
 use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
 use crate::theme::{ThemeConfig, load::load_theme};
+use entry::{lang_marker_present, read_entry, variant_suffix};
 use link::{Link, Reply};
+use phases::Phases;
 use pill::Place;
 use script::{Inputs, ScriptArgs, Scripts};
 use serde_json::{Value, json};
@@ -57,6 +59,9 @@ pub struct PromptArgs {
     /// one that predates it. Another token at the same PID is another shell
     /// (an `exec`, or a recycled PID): it starts a fresh session.
     pub instance: String,
+    /// The shell's epoch-microsecond stamp from just before it ran `gpy`,
+    /// read only under `GPY_PROFILE` to time the process's startup.
+    pub hook_start_us: Option<u64>,
 }
 
 /// The built-in segments `gpy prompt` draws; any other enabled name is a
@@ -120,23 +125,32 @@ pub fn exit(pid: u32) {
 pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result<Rendered> {
     // The session decides which warnings show; until it does, they are held.
     let _held = crate::debug::hold_stderr();
-    let config = load_config().unwrap_or_else(|e| {
-        crate::debug::warn_fallback("Config loading", "using defaults", &e);
-        Config::default()
+    let phases = Phases::begin(args.hook_start_us);
+    let config = phases.time("config_load", || {
+        load_config().unwrap_or_else(|e| {
+            crate::debug::warn_fallback("Config loading", "using defaults", &e);
+            Config::default()
+        })
     });
     // Plugin discovery reads every manifest: only when a segment needs it.
-    let exports = if config
-        .effective_segments()
-        .all(|segment| BUILTIN_SEGMENTS.contains(&segment))
-    {
-        ScriptSegmentExports::default()
-    } else {
-        collect_script_segments(&crate::plugin::discover_plugins(), &config)
-    };
+    let exports = phases.time("plugins", || {
+        if config
+            .effective_segments()
+            .all(|segment| BUILTIN_SEGMENTS.contains(&segment))
+        {
+            ScriptSegmentExports::default()
+        } else {
+            collect_script_segments(&crate::plugin::discover_plugins(), &config)
+        }
+    });
     let enabled = agent_enabled(&config);
-    let mut session = session::Session::open(args.pid, &args.instance, enabled);
+    let mut session = phases.time("session_open", || {
+        session::Session::open(args.pid, &args.instance, enabled)
+    });
     let script_duration = session.script_duration(args.duration_ms);
-    let theme = load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))?;
+    let theme = phases.time("theme_load", || {
+        load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
+    })?;
     let palette = crate::palette::active_palette(&config);
     let vars = ShellVars::new(crate::theme::export::prompt_shell_values(
         &theme, &config, &palette,
@@ -145,26 +159,31 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     let scripts = if exports.segments.is_empty() {
         None
     } else {
-        session.bash().map(|bash| {
-            Scripts::run(
-                &exports.sh,
-                exports.segments,
-                &ScriptArgs {
-                    bash,
-                    cmd: &args.cmd,
-                    reload: session.reload,
-                },
-                args.pid,
-                &Inputs {
-                    pwd: &pwd.to_string_lossy(),
-                    duration_ms: script_duration,
-                    prompt_icons: vars.or("__prompt_icons", ""),
-                },
-            )
+        phases.time("scripts", || {
+            session.bash().map(|bash| {
+                Scripts::run(
+                    &exports.sh,
+                    exports.segments,
+                    &ScriptArgs {
+                        bash,
+                        cmd: &args.cmd,
+                        reload: session.reload,
+                    },
+                    args.pid,
+                    &Inputs {
+                        pwd: &pwd.to_string_lossy(),
+                        duration_ms: script_duration,
+                        prompt_icons: vars.or("__prompt_icons", ""),
+                    },
+                )
+            })
         })
     };
-    let canonical = std::fs::canonicalize(&pwd).ok();
-    let git_root = canonical.as_deref().and_then(find_git_root);
+    let (canonical, git_root) = phases.time("fs_probe", || {
+        let canonical = std::fs::canonicalize(&pwd).ok();
+        let git_root = canonical.as_deref().and_then(find_git_root);
+        (canonical, git_root)
+    });
     let mut render = Render {
         dialect,
         link: Link::new(enabled, args.pid),
@@ -179,19 +198,25 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
+        phases: &phases,
     };
+    let compose = phases.start();
     let rendered = render.prompt().fit(ColorDepth::detect());
+    phases.stop("compose", compose);
     // After the render, so a cold start never delays this prompt.
-    session.finish(
-        &render.link,
-        &config,
-        &session::Shell {
-            pid: render.args.pid,
-            name: dialect.request_shell(),
-            version: shell_version,
-        },
-        &render.pwd.to_string_lossy(),
-    );
+    phases.time("session_finish", || {
+        session.finish(
+            &render.link,
+            &config,
+            &session::Shell {
+                pid: render.args.pid,
+                name: dialect.request_shell(),
+                version: shell_version,
+            },
+            &render.pwd.to_string_lossy(),
+        );
+    });
+    phases.finish(dialect.request_shell(), render.args.pid);
     Ok(rendered)
 }
 
@@ -252,6 +277,8 @@ struct Render<'a> {
     oneshot_used: bool,
     /// Effective UID 0: the root symbol instead of the `character` segment.
     is_root: bool,
+    /// This prompt's phase timings (`GPY_PROFILE`).
+    phases: &'a Phases,
 }
 
 /// What a segment printed and whether it fell back to oneshot.
@@ -388,7 +415,7 @@ impl Render<'_> {
             // refuses, the in-process oneshot.
             "git" => self.git_root.is_some(),
             "language" => {
-                if !lang_detect(&self.pwd) {
+                if !self.phases.time("lang_detect", || lang_detect(&self.pwd)) {
                     return false;
                 }
                 let present = self
@@ -527,12 +554,27 @@ impl Render<'_> {
         let Some(root) = self.git_root.clone() else {
             return Drawn::plain(String::new());
         };
-        let Some(entry) = read_entry(&root, &suffix, prev_bg, "git", self.dialect) else {
+        let cache_lap = self.phases.start();
+        let cached = read_entry(&root, &suffix, prev_bg, "git", self.dialect);
+        self.phases.stop("git_cache", cache_lap);
+        self.phases.tag(
+            "git",
+            match &cached {
+                None => "miss",
+                Some(entry) if entry.variant => "variant",
+                Some(entry) if entry.stale => "stale",
+                Some(_) => "hit",
+            },
+        );
+        let Some(entry) = cached else {
             if !self.link.enabled() {
                 return self.oneshot_git(place);
             }
             let request = self.data_request("git", place, prev_bg, true);
-            return match self.link.send(&request, Some(link::cold_timeout_ms())) {
+            let cold_lap = self.phases.start();
+            let reply = self.link.send(&request, Some(link::cold_timeout_ms()));
+            self.phases.stop("ipc_wait", cold_lap);
+            return match reply {
                 Reply::Text(text) => Drawn::plain(text),
                 // Nothing listens, or a refusal for good (a denied cwd) that
                 // a refresh would get too: draw it agent-free.
@@ -548,12 +590,14 @@ impl Render<'_> {
         if entry.text.is_empty() {
             return Drawn::plain(String::new());
         }
-        if entry.variant
-            && let Reply::Text(text) = self
-                .link
-                .send(&self.data_request("git", place, prev_bg, true), None)
-        {
-            return Drawn::plain(text);
+        if entry.variant {
+            let request = self.data_request("git", place, prev_bg, true);
+            let variant_lap = self.phases.start();
+            let reply = self.link.send(&request, None);
+            self.phases.stop("ipc_wait", variant_lap);
+            if let Reply::Text(text) = reply {
+                return Drawn::plain(text);
+            }
         }
         if !entry.stale {
             return Drawn::plain(entry.text);
@@ -576,10 +620,11 @@ impl Render<'_> {
     /// wrong-variant entries ask for a background refresh.
     fn language(&self, place: Place, prev_bg: &str) -> String {
         let suffix = variant_suffix("lang", place);
-        let Some(entry) = self
-            .lang_key()
-            .and_then(|key| read_entry(&key, &suffix, prev_bg, "lang", self.dialect))
-        else {
+        let Some(entry) = self.lang_key().and_then(|key| {
+            self.phases.time("lang_cache", || {
+                read_entry(&key, &suffix, prev_bg, "lang", self.dialect)
+            })
+        }) else {
             self.refresh("lang", &suffix, "", place, prev_bg);
             return String::new();
         };
@@ -609,8 +654,11 @@ impl Render<'_> {
             duration_ms: 0,
             success: None,
         };
+        let lap = self.phases.start();
+        let result = handle_oneshot_request(&request);
+        self.phases.stop("oneshot", lap);
         Drawn {
-            text: handle_oneshot_request(&request).map_or_else(
+            text: result.map_or_else(
                 |_| String::new(),
                 |text| text.trim_end_matches('\n').to_owned(),
             ),
@@ -649,8 +697,10 @@ impl Render<'_> {
     /// when no agent listens to do it.
     fn refresh(&self, op: &str, suffix: &str, extra: &str, place: Place, prev_bg: &str) -> bool {
         let request = self.data_request(op, place, prev_bg, false);
-        self.link
-            .maybe_refresh(&request, [op, suffix, extra], &self.pwd)
+        self.phases.time("refresh", || {
+            self.link
+                .maybe_refresh(&request, [op, suffix, extra], &self.pwd)
+        })
     }
 
     /// `__gpy_segment_bg`: the background the next chevron starts from.
@@ -702,79 +752,6 @@ impl Render<'_> {
             .render(response, &ctx)
             .unwrap_or_default()
     }
-}
-
-/// The cache variant at `place` (`git`, `git_first`, `git_last`,
-/// `git_first_last`), as the agent's `position_suffix` names its files.
-fn variant_suffix(base: &str, place: Place) -> String {
-    let mut suffix = base.to_owned();
-    if place.is_first {
-        suffix.push_str("_first");
-    }
-    if place.is_last {
-        suffix.push_str("_last");
-    }
-    suffix
-}
-
-/// Whether the agent's language presence marker exists under `key`.
-fn lang_marker_present(key: &Path, dialect: Dialect) -> bool {
-    InstantPromptCache::lang_marker_for_dir(key, dialect.prompt_dialect())
-        .is_ok_and(|path| path.is_file())
-}
-
-/// One instant-cache read (`__gpy_read_instant_cache`).
-struct Entry {
-    text: String,
-    /// Older than the shell-side TTL.
-    stale: bool,
-    /// Served from the `.none` file for a request with a real `prev_bg`.
-    variant: bool,
-}
-
-/// Read the entry for `suffix` under `key`, falling back to `.none`.
-fn read_entry(
-    key: &Path,
-    suffix: &str,
-    prev_bg: &str,
-    base: &str,
-    shell: Dialect,
-) -> Option<Entry> {
-    let dialect = shell.prompt_dialect();
-    let exact = InstantPromptCache::cache_file_for_dir(
-        key,
-        suffix,
-        (!prev_bg.is_empty()).then_some(prev_bg),
-        dialect,
-    )
-    .ok()?;
-    let (path, variant) = if !exact.is_file() && !prev_bg.is_empty() {
-        (
-            InstantPromptCache::cache_file_for_dir(key, suffix, None, dialect).ok()?,
-            true,
-        )
-    } else {
-        (exact, false)
-    };
-    let metadata = std::fs::metadata(&path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)?;
-    let ttl = if base == "git" {
-        GIT_INSTANT_CACHE_TTL_SECONDS.count()
-    } else {
-        LANGUAGE_CACHE_TTL_SECONDS.count()
-    };
-    let stale = metadata
-        .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|m| link::now_secs().saturating_sub(m.as_secs()) >= ttl);
-    let text = std::fs::read_to_string(&path).ok()?;
-    Some(Entry {
-        text: text.trim_end_matches('\n').to_owned(),
-        stale,
-        variant,
-    })
 }
 
 /// `__gpy_segment_language_detect`: a `.git` or a language marker file in
