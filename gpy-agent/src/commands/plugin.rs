@@ -124,14 +124,15 @@ fn segment_list(segments: &[SegmentName]) -> String {
 }
 
 fn print_manifest_validation(manifest: &PluginManifest, root: &Path, segments: &ScriptSegments) {
+    output::step("Plugin");
     output::ok(format_args!(
-        "Valid plugin: {} {} (api {})",
+        "{} {} (api {})",
         manifest.id, manifest.version, manifest.api_version
     ));
-    output::detail(format_args!("root: {}", root.display()));
-    output::detail(format_args!("entry: {}", manifest.entry_type.as_str()));
+    output::detail(format_args!("Path: {}", crate::paths::display_home(root)));
+    output::detail(format_args!("Entry: {}", manifest.entry_type.as_str()));
     output::detail(format_args!(
-        "segments: {}",
+        "Segments: {}",
         segment_list(&manifest.provided_segments)
     ));
     print_min_version(manifest.compatibility_constraints.as_ref());
@@ -166,29 +167,29 @@ fn script_segments_report(segments: &ScriptSegments) -> String {
         let _ = writeln!(out, "{}{text}", output::indent(depth));
     };
     for (name, segment) in segments {
-        line(1, &format_args!("segment {name}:"));
+        line(1, &format_args!("Segment: {name}"));
         if let Some(description) = &segment.description {
             line(
                 2,
                 &format_args!(
-                    "description: {}",
+                    "Description: {}",
                     crate::template::sanitize_control_chars(description)
                 ),
             );
         }
-        line(2, &format_args!("command: {}", segment.command.as_str()));
+        line(2, &format_args!("Command: {}", segment.command.as_str()));
         line(
             2,
-            &format_args!("inputs: {}", joined(&segment.inputs, |i| i.as_str())),
+            &format_args!("Inputs: {}", joined(&segment.inputs, |i| i.as_str())),
         );
         line(
             2,
-            &format_args!("env: {}", joined(&segment.env, |n| n.as_str())),
+            &format_args!("Environment: {}", joined(&segment.env, |n| n.as_str())),
         );
         line(
             2,
             &format_args!(
-                "cache: {} scope, ttl_secs {}, timeout_ms {}",
+                "Cache: {} scope, ttl_secs {}, timeout_ms {}",
                 segment.cache_scope().as_str(),
                 segment.ttl_secs,
                 segment.timeout_ms
@@ -196,18 +197,18 @@ fn script_segments_report(segments: &ScriptSegments) -> String {
         );
         for (key, value) in [
             (
-                "require_files",
+                "Require files",
                 joined(&segment.require_files, |n| n.as_str()),
             ),
             (
-                "require_folders",
+                "Require folders",
                 joined(&segment.require_folders, |n| n.as_str()),
             ),
             (
-                "require_extensions",
+                "Require extensions",
                 joined(&segment.require_extensions, |e| e.as_str()),
             ),
-            ("require_env", joined(&segment.require_env, |n| n.as_str())),
+            ("Require env", joined(&segment.require_env, |n| n.as_str())),
         ] {
             if value != "-" {
                 line(2, &format_args!("{key}: {value}"));
@@ -216,7 +217,7 @@ fn script_segments_report(segments: &ScriptSegments) -> String {
         if let Some(require_command) = &segment.require_command {
             line(
                 2,
-                &format_args!("require_command: {}", require_command.as_str()),
+                &format_args!("Require command: {}", require_command.as_str()),
             );
         }
     }
@@ -224,13 +225,16 @@ fn script_segments_report(segments: &ScriptSegments) -> String {
 }
 
 fn print_discovered_plugin_validation(plugin: &crate::plugin::DiscoveredPlugin, root: &Path) {
+    output::step("Plugin");
     output::ok(format_args!(
-        "Valid discovered plugin: {} {} [{}]",
-        plugin.manifest.id, plugin.manifest.version, plugin.source
+        "{} {} [{}]",
+        plugin.manifest.id,
+        plugin.manifest.version,
+        plugin.source.scope()
     ));
-    output::detail(format_args!("root: {}", root.display()));
+    output::detail(format_args!("Path: {}", crate::paths::display_home(root)));
     output::detail(format_args!(
-        "segments: {}",
+        "Segments: {}",
         segment_list(&plugin.manifest.provided_segments)
     ));
     print_min_version(plugin.manifest.compatibility_constraints.as_ref());
@@ -242,7 +246,7 @@ fn print_min_version(compatibility_constraints: Option<&crate::plugin::Compatibi
     if let Some(min_version) =
         compatibility_constraints.and_then(|constraints| constraints.min_gpy_version.as_ref())
     {
-        output::detail(format_args!("min gpy version: {min_version}"));
+        output::detail(format_args!("Requires: gpy {min_version} or later"));
     }
 }
 
@@ -307,8 +311,8 @@ fn ensure_lints_pass(checks: &[SegmentCheck]) -> Result<()> {
             if let Lint::Failed { tool, report } = &script.lint {
                 failed = failed.saturating_add(1);
                 output::fail(format_args!(
-                    "segment {}: {} failed {tool}",
-                    check.segment, script.script
+                    "Script check: {} (segment {}) failed {tool}",
+                    script.script, check.segment
                 ));
                 for line in report.lines() {
                     output::detail(crate::template::sanitize_control_chars(line));
@@ -329,7 +333,10 @@ fn ensure_lints_pass(checks: &[SegmentCheck]) -> Result<()> {
 fn print_script_checks(checks: &[SegmentCheck]) {
     for check in checks {
         for script in &check.scripts {
-            let prefix = format!("segment {}: {}", check.segment, script.script);
+            let prefix = format!(
+                "Script check: {} (segment {})",
+                script.script, check.segment
+            );
             match &script.lint {
                 Lint::Clean(tool) => {
                     output::detail_status(
@@ -723,15 +730,24 @@ pub fn new(id: &str, segment_name: Option<&str>) -> Result<()> {
     )?;
     write_new(&script_path, scaffold_script(&segment), "script")?;
 
-    output::plain("Created plugin scaffold");
-    output::detail(format_args!("plugin: {}", plugin_id.as_str()));
-    output::detail(format_args!("root: {}", plugin_root.display()));
-    output::detail(format_args!("manifest: {}", manifest_path.display()));
+    output::step("Plugin");
+    output::ok(format_args!("{} created", plugin_id.as_str()));
     output::detail(format_args!(
-        "segment manifest: {}",
-        segment_manifest_path.display()
+        "Path: {}",
+        crate::paths::display_home(&plugin_root)
     ));
-    output::detail(format_args!("script: {}", script_path.display()));
+    output::detail(format_args!(
+        "Manifest: {}",
+        crate::paths::display_home(&manifest_path)
+    ));
+    output::detail(format_args!(
+        "Segment manifest: {}",
+        crate::paths::display_home(&segment_manifest_path)
+    ));
+    output::detail(format_args!(
+        "Script: {}",
+        crate::paths::display_home(&script_path)
+    ));
     output::plain("\nNext steps:");
     output::detail("1. Edit the generated files");
     output::detail(format_args!(
@@ -850,7 +866,7 @@ min_gpy_version = "{min_version}"
             "{report:?}"
         );
         assert!(
-            report.contains("      description: Shows ]0;pwned31mdemo\n"),
+            report.contains("      Description: Shows ]0;pwned31mdemo\n"),
             "{report}"
         );
     }

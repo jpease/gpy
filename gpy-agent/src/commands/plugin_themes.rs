@@ -27,6 +27,6 @@ pub(super) fn validate_plugin_themes(root: &Path) -> Result<Vec<String>> {
 /// Print the validated theme `names`, if any.
 pub(super) fn print_plugin_themes(names: &[String]) {
     if !names.is_empty() {
-        output::detail(format_args!("themes: {}", names.join(", ")));
+        output::detail(format_args!("Themes: {}", names.join(", ")));
     }
 }

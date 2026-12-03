@@ -1146,10 +1146,10 @@ fn script_plugin_validate_and_config_keys() {
         .expect("spawn gpy");
     validate.assert_success("gpy plugin validate");
     for needle in [
-        "entry: script",
-        "segment demo:",
-        "command: demo.sh",
-        "cache: folder scope, ttl_secs 5, timeout_ms 300",
+        "Entry: script",
+        "Segment: demo",
+        "Command: demo.sh",
+        "Cache: folder scope, ttl_secs 5, timeout_ms 300",
     ] {
         assert!(
             validate.stdout.contains(needle),
