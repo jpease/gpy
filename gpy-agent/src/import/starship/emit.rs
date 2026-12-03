@@ -83,7 +83,7 @@ pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
         &mut warnings,
     );
     segments.language = language.theme;
-    overlay_preset_modules(&mut segments, enabled, &mut warnings);
+    overlay_preset_modules(&mut segments, enabled, &disabled, &mut warnings);
     if let Some(table) = enabled.module_table("character") {
         segments.character = translate_character(table, selected, &mut warnings);
     }
@@ -196,6 +196,7 @@ fn without_disabled(
 fn overlay_preset_modules(
     segments: &mut SegmentThemes,
     model: &StarshipConfig,
+    disabled: &[String],
     warnings: &mut Warnings,
 ) {
     if let Some(table) = model.module_table("directory") {
@@ -209,13 +210,17 @@ fn overlay_preset_modules(
     }
     let git_branch = model.module_table("git_branch");
     let git_status = model.module_table("git_status");
-    // Starship draws `$git_state` by default, so a format naming it counts as configured.
+    // Starship draws `$git_state` by default: with no `format`, and through
+    // `$all`, as well as when the format names it, unless it is disabled. The
+    // implicit cases only matter once another git module is configured; with
+    // none, the preset's own git segment stands.
     let state_default = toml::value::Table::new();
     let git_state = model.module_table("git_state").or_else(|| {
-        model
-            .format
-            .as_deref()
-            .is_some_and(|format| layout::references_module(format, "git_state"))
+        let format = model.format.as_deref();
+        let named = format.is_some_and(|text| layout::references_module(text, "git_state"));
+        let implied = (git_branch.is_some() || git_status.is_some())
+            && format.is_none_or(|text| layout::references_module(text, "all"));
+        (!disabled.iter().any(|name| name == "git_state") && (named || implied))
             .then_some(&state_default)
     });
     if git_branch.is_some() || git_status.is_some() || git_state.is_some() {

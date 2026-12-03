@@ -28,7 +28,8 @@ fn prompt(home: &Path) {
         .env("HOME", home)
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("GPY_AGENT_ENABLED", "0");
+        .env("GPY_AGENT_ENABLED", "0")
+        .env("GPY_SHARE_DIR", repo_root());
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         cmd.env("LLVM_PROFILE_FILE", profile);
     }

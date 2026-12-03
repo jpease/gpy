@@ -53,8 +53,25 @@ fn format_line(timestamp_ms: u128, category: &str, message: &str) -> String {
     format!("[{timestamp_ms}] [{category}] {message}")
 }
 
-/// Append `line` to `path`, creating it; failures are ignored.
+/// Create `path`'s parent directory when it is missing (a cache root before
+/// the agent's first run), private to the user; failures are ignored.
+fn ensure_parent(path: &Path) {
+    let Some(parent) = path.parent().filter(|dir| !dir.exists()) else {
+        return;
+    };
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    let _ = builder.create(parent);
+}
+
+/// Append `line` to `path`, creating it and its directory; failures are ignored.
 fn append_to(path: &Path, line: &str) {
+    ensure_parent(path);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "{line}");
     }
@@ -322,6 +339,24 @@ mod tests {
 
     use super::{append_to, format_line};
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn append_to_creates_a_missing_directory_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("cache/gpy/agent.log");
+
+        append_to(&log, "warning");
+
+        assert_eq!(fs::read_to_string(&log).unwrap(), "warning\n");
+        let mode = fs::metadata(log.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "cache dir mode {mode:o}");
+    }
 
     #[test]
     fn format_line_matches_bracketed_shape() {

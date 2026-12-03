@@ -7,7 +7,7 @@
 use super::dialect::Dialect;
 use super::vars::ShellVars;
 
-/// `ESC`, as the shell's `__GPY_SGR_ESC`.
+/// The escape character that opens an SGR sequence.
 const ESC: char = '\u{1b}';
 
 /// The zero-width SGR reset that ends every pill.

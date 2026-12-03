@@ -305,3 +305,20 @@ fn overrides_round_trip_through_a_saved_file() {
     let reloaded = loader::load_config_from_file(&path).unwrap();
     assert_eq!(reloaded.plugin, updated.plugin);
 }
+
+#[test]
+fn two_plugin_tables_for_one_segment_are_refused_not_merged() {
+    let both = "[plugin.Foo]\nttl_secs = 5\n\n[plugin.foo]\nttl_secs = 9\n";
+    let err = toml::from_str::<Config>(both).unwrap_err().to_string();
+    assert!(
+        err.contains("[plugin.foo] is set more than once"),
+        "the error names the segment and the cause: {err}"
+    );
+
+    let one = toml::from_str::<Config>("[plugin.Foo]\nttl_secs = 5\n").unwrap();
+    assert_eq!(
+        one.plugin.len(),
+        1,
+        "a single table in any case still loads"
+    );
+}

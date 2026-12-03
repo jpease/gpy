@@ -76,7 +76,13 @@ pub(super) fn append_block(
         return Ok(false);
     }
     let note = if existing.is_none() { CREATED_NOTE } else { "" };
-    let block = format!("\n{BLOCK_START}\n# {header}{note}\n{body}\n{BLOCK_END}\n");
+    let eol = if existing.is_some_and(mostly_crlf) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines = body.replace('\n', eol);
+    let block = format!("{eol}{BLOCK_START}{eol}# {header}{note}{eol}{lines}{eol}{BLOCK_END}{eol}");
     let write = || -> std::io::Result<()> {
         if let Some(parent) = rc.parent() {
             fs::create_dir_all(parent)?;
@@ -92,12 +98,20 @@ pub(super) fn append_block(
             super::output::warn_stderr(format_args!(
                 "cannot write {}; add these lines to it yourself:\n{}",
                 rc.display(),
-                block.trim_start_matches('\n')
+                block.trim_start_matches(['\r', '\n'])
             ));
         }
         Error::io_context(format!("updating {}", rc.display()), &err)
     })?;
     Ok(true)
+}
+
+/// Whether most of the line endings in `text` are `\r\n`, so a block appended
+/// to it should end its lines that way too.
+fn mostly_crlf(text: &[u8]) -> bool {
+    let crlf = text.windows(2).filter(|pair| *pair == b"\r\n").count();
+    let lf = text.split(|byte| *byte == b'\n').count().saturating_sub(1);
+    crlf > 0 && crlf >= lf.saturating_sub(crlf)
 }
 
 /// What an rc file holds of the GPY block.
@@ -414,6 +428,35 @@ mod tests {
         let text = fs::read_to_string(&rc).unwrap();
         assert_eq!(text.matches(BLOCK_START).count(), 1);
         assert!(text.contains("# hdr (gpy-created-file)"), "{text}");
+    }
+
+    #[test]
+    fn append_block_uses_the_line_endings_of_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("rc");
+        fs::write(&rc, b"export A=1\r\nexport B=2\r\n").unwrap();
+
+        assert!(append_block(&rc, fs::read(&rc).ok().as_deref(), "hdr", "one\ntwo").unwrap());
+
+        let bytes = fs::read(&rc).unwrap();
+        let bare_lf = bytes
+            .iter()
+            .enumerate()
+            .filter(|(at, byte)| {
+                **byte == b'\n' && at.checked_sub(1).and_then(|p| bytes.get(p)) != Some(&b'\r')
+            })
+            .count();
+        assert_eq!(bare_lf, 0, "no bare LF in a CRLF file: {bytes:?}");
+        assert_eq!(
+            block_state(&rc),
+            BlockState::Present("one\r\ntwo\r\n".to_owned())
+        );
+        assert_eq!(
+            ensure_block(&rc, "hdr", "one\ntwo", &[]).unwrap(),
+            BlockChange::Unchanged
+        );
+        remove_blocks(&rc).unwrap();
+        assert_eq!(fs::read(&rc).unwrap(), b"export A=1\r\nexport B=2\r\n");
     }
 
     #[test]

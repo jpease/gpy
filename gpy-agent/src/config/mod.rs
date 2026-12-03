@@ -44,7 +44,10 @@ pub struct Config {
     /// UI/display configuration
     pub ui: UiSettings,
     /// Per-segment overrides for script plugin segments (`[plugin.<segment>]`).
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "plugin_segments::deserialize_unique"
+    )]
     pub plugin: std::collections::BTreeMap<
         crate::plugin::SegmentName,
         plugin_segments::PluginSegmentConfig,

@@ -366,6 +366,29 @@ fn git_state_in_the_format_imports_the_state_variable() {
         .expect("imported theme validates");
 }
 
+/// Starship draws `$git_state` through `$all` and by default, so configuring
+/// the other git modules must not drop the state from the imported format.
+#[test]
+fn git_state_comes_with_all_and_the_default_format_but_not_when_disabled() {
+    let state = |config: &str| {
+        build_inline(config)
+            .theme
+            .segments
+            .git
+            .format
+            .unwrap_or_default()
+            .contains("$state")
+    };
+    assert!(state("format = \"$all\"\n[git_branch]\nsymbol = \"b \"\n"));
+    assert!(state("[git_branch]\nsymbol = \"b \"\n"));
+    assert!(!state(
+        "format = \"$directory$git_branch\"\n[git_branch]\nsymbol = \"b \"\n"
+    ));
+    assert!(!state(
+        "format = \"$all\"\n[git_branch]\nsymbol = \"b \"\n[git_state]\ndisabled = true\n"
+    ));
+}
+
 #[test]
 fn git_status_symbols_land_in_the_theme_and_keep_the_preset_rest() {
     let artifacts = build_inline("[git_status]\nmodified = \"~\"\n");

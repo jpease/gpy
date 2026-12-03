@@ -6,14 +6,13 @@ use super::name::{position_suffix, prev_bg_token};
 use crate::formatter::{IsFirst, IsLast, SegmentPosition};
 use crate::vector_cells::{cell, is_empty_token};
 
-/// A `suffix` flag cell Rust can represent: `true`, `false` or `\e` (false);
-/// a row with another spelling (`TRUE`, `1`) is skipped.
-fn flag(raw: &str) -> Option<bool> {
+/// A `suffix` flag cell: `true`, `false` or `\e` (false).
+fn flag(raw: &str) -> bool {
     match raw {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ if is_empty_token(raw) => Some(false),
-        _ => None,
+        "true" => true,
+        "false" => false,
+        _ if is_empty_token(raw) => false,
+        _ => panic!("unknown flag spelling {raw:?}"),
     }
 }
 
@@ -37,10 +36,10 @@ fn instant_cache_naming_shared_vectors() {
                 checked = checked.saturating_add(1);
             }
             ["suffix", base, is_last, is_first, expected, ..] => {
-                let (Some(last), Some(first)) = (flag(is_last), flag(is_first)) else {
-                    continue;
-                };
-                let position = SegmentPosition::new(IsLast::from(last), IsFirst::from(first));
+                let position = SegmentPosition::new(
+                    IsLast::from(flag(is_last)),
+                    IsFirst::from(flag(is_first)),
+                );
                 let actual = format!("{}{}", cell(base), position_suffix(position));
                 assert_eq!(actual, cell(expected), "suffix row {row:?}");
                 checked = checked.saturating_add(1);
