@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `GPY_PROFILE=1` makes `gpy prompt` write one line per prompt to `profile.log` in the cache directory with the time of each phase (config, theme, git cache read, agent wait, in-process git scan, script segments, render), the git cache outcome and `startup_us`, the time from the shell launching `gpy` until it starts work. See `docs/user/environment-variables.md`.
+
 ### Changed
 - `gpy doctor` no longer ends with `All checks passed.` when it printed warnings. The summary counts them (`No check failed; 3 warnings.`), lists each once, and shows the command that clears it (`→ gpy theme rebase starship`); it still exits `0` unless a check failed. Several unknown keys in one config or theme file are one warning with the keys listed under it, and paths under your home directory print as `~`. The "Theme overrides" section is one result line per theme file (`! starship (full copy): fails to load …`) with its cause, fix command and, with `--verbose`, recovery options as nested lines. The recovery hint in a stale theme's error is a list of commands instead of one long sentence.
 - `gpy doctor` lists only the `GPY_*` variables that are set or ignored in "Agent tuning" and "Prompt environment", and counts the rest. `gpy doctor --verbose` lists every variable as before.

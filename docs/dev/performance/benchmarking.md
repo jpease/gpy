@@ -547,6 +547,12 @@ jq '.budgets' benchmarks/perf-budgets.json
 - New allocations in hot paths (use `cargo flamegraph` or `heaptrack`)
 - Metrics exceeding their defined budgets
 
+## Per-prompt phase timing
+
+`GPY_PROFILE=1` makes each `gpy prompt` append one line to `<cache dir>/profile.log` (`gpy-agent/src/prompt/phases.rs`). Fields are microseconds, summed by name; `compose_us` contains `git_cache_us`, `ipc_wait_us`, `oneshot_us`, `refresh_us` and `lang_*_us`. The user-visible time of a prompt is `startup_us + total_us` (plus the shell's own work and the output write), where `startup_us` is the interval from the shell wrapper's `--hook-start-us` stamp to the process entering `render` (fork, exec, dynamic loading, argument parsing). Fish stamps through `perl`, so its `startup_us` includes perl's exit.
+
+Profiling off costs one branch per phase: no clock read, no allocation. `.github/workflows/prompt-overhead-ab.yml` measures the cost of both settings on Linux and macOS runners: `scripts/prompt_overhead_ab.py` times the base revision's `gpy`, this revision's with profiling off and with it on, round robin, in an agent-free non-repository directory, an agent-free repository (in-process git scan) and a repository with a warm agent, and prints the paired difference against base to the job summary. It is advisory. It runs on a pull request that changes the script or workflow, and by dispatch for any other revision.
+
 ## Troubleshooting
 
 ### Benchmarks are noisy (>20% variance)

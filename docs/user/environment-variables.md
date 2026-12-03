@@ -69,7 +69,7 @@ Read by the agent. Each is off, or at the default shown, unless set.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `GPY_PROFILE` | off | A true value logs `[PROFILE] <operation>: <ms>` lines for timed operations to stderr and the debug log. |
+| `GPY_PROFILE` | off | A true value logs `[PROFILE] <operation>: <ms>` lines for timed operations to stderr and the debug log, and makes `gpy prompt` append one line per prompt to `profile.log` in the cache directory (`~/.cache/gpy`): `key=value` fields in microseconds for each phase (`config_load_us`, `theme_load_us`, `fs_probe_us`, `git_cache_us`, `ipc_wait_us`, `oneshot_us`, `refresh_us`, `scripts_us`, `compose_us`, `session_finish_us`, …), `total_us`, `git=hit\|stale\|variant\|miss`, and `startup_us`, the time from the shell launching `gpy` to the process starting its work (Bash 5+ and Zsh with no setup; Fish needs `perl`). The shell reads the variable at each prompt. The log rotates at 256 KiB. |
 | `GPY_DEBUG_LOG` | unset | File path of the agent's trace log; must be absolute (see [above](#absolute-paths-only)). Warnings go to it too; without it they go to `~/.cache/gpy/agent.log`. |
 | `GPY_DISABLE_WATCHER` | off | A true value skips the git/language file watcher at agent startup. See [below](#gpy_disable_watcher). |
 | `GPY_THEME_WATCH_POLL_MS` | off | Positive integer: also poll the active theme's files on this interval; the theme is re-resolved only when a directory listing or plugin manifest changes. `0` or unset: notifications only. |

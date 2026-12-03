@@ -90,6 +90,10 @@ __gpy_precmd() {
         local -a __gpy_pc_args=(prompt bash --status "$__gpy_pc_status" --pid "$$"
             --cmd "$__gpy_cmd_count" --instance "$__gpy_instance" --shell-version "$BASH_VERSION")
         [[ -n $__gpy_pc_ms ]] && __gpy_pc_args+=(--duration-ms "$__gpy_pc_ms")
+        # Under GPY_PROFILE, the clock at the moment `gpy` is launched (epoch
+        # microseconds), so it can time its own startup.
+        [[ -n ${GPY_PROFILE-} && $__gpy_clock == epochrealtime ]] &&
+            __gpy_pc_args+=(--hook-start-us "${EPOCHREALTIME%%[.,]*}${EPOCHREALTIME##*[.,]}")
         # stderr stays the terminal: a tripped script segment says so there.
         local __gpy_pc_out
         if __gpy_pc_out="$("$__gpy_pc_bin" "${__gpy_pc_args[@]}")" && [[ -n $__gpy_pc_out ]]; then
