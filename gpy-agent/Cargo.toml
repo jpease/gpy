@@ -128,7 +128,7 @@ nix = { version = "0.32", features = ["signal", "process", "fs", "user", "socket
 jiff = { version = "1.0.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Process start time, so a recycled PID is never signaled; the crate forbids
 # unsafe and macOS has no /proc.
-sysinfo = "0.40"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # No Windows dependencies: Windows builds the CLI only; IPC is Unix-socket only.
 
