@@ -103,18 +103,14 @@ pub(crate) fn write_debug_log(category: &str, message: &str) {
     }
 }
 
-/// File name of the `gpy prompt` phase-timing log inside the cache root.
+/// File name of the profile log (`gpy prompt` phases, [`crate::profiling::Timer`]) inside the cache root.
 const PROFILE_LOG_NAME: &str = "profile.log";
 
-/// Append one `gpy prompt` phase-timing line to `profile.log` in the cache
+/// Append one profiling line to `profile.log` in the cache
 /// root, rotated like the warning log. Not [`warn`]: that path dedups lines,
 /// holds them for the terminal and reads the log tail, none of which a
 /// timing record wants. One `write` per line, so shells running prompts at
 /// once never interleave.
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "only gpy prompt (Unix-only) writes phase timings")
-)]
 pub(crate) fn append_profile_line(line: &str) {
     let Some(path) = crate::paths::cache_root().map(|root| root.join(PROFILE_LOG_NAME)) else {
         return;
