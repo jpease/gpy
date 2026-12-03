@@ -76,6 +76,9 @@ pub(super) struct Shell<'a> {
 pub(super) struct Session {
     path: Option<PathBuf>,
     state: State,
+    /// The bytes this shell's state file held when it was loaded; an
+    /// unchanged state is not written back.
+    stored: Option<Vec<u8>>,
     /// The shell's first prompt, or the agent asked for a reload: script
     /// segments are due and their circuit breakers reset.
     pub(super) reload: bool,
@@ -106,20 +109,28 @@ impl Session {
         let loaded = path
             .as_deref()
             .and_then(load)
-            .filter(|state| instance.is_empty() || state.instance == instance);
+            .filter(|(state, _)| instance.is_empty() || state.instance == instance);
         let first = loaded.is_none();
         if first && let Some(dir) = &throttle {
             // Owner-only, also when an older `gpy` made it world-readable.
             let _ = crate::cache::instant_prompt::files::create_private_dir(dir);
             sweep(dir, pid);
         }
+        let (state, stored) = loaded.map_or_else(
+            || {
+                let fresh = State {
+                    checked_at: now_secs(),
+                    instance: instance.to_owned(),
+                    ..State::default()
+                };
+                (fresh, None)
+            },
+            |(state, bytes)| (state, Some(bytes)),
+        );
         let mut session = Self {
             path,
-            state: loaded.unwrap_or_else(|| State {
-                checked_at: now_secs(),
-                instance: instance.to_owned(),
-                ..State::default()
-            }),
+            state,
+            stored,
             reload: first,
         };
         if let Some(root) = runtime {
@@ -164,7 +175,7 @@ impl Session {
         refresh_trees(shell.name, &mut self.state);
         self.show_warnings();
         if let Some(path) = &self.path {
-            store(path, &self.state);
+            store(path, &self.state, self.stored.as_deref());
         }
     }
 
@@ -421,14 +432,23 @@ fn start_agent() {
     let _ = command.spawn();
 }
 
-fn load(path: &Path) -> Option<State> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+fn load(path: &Path) -> Option<(State, Vec<u8>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let state = serde_json::from_slice(&bytes).ok()?;
+    Some((state, bytes))
 }
 
-fn store(path: &Path, state: &State) {
+/// Write `state` to `path`, unless it encodes to the `stored` bytes the file
+/// held when it was loaded: a prompt that changed nothing (most of them)
+/// would otherwise truncate and rewrite the file, the largest cost in the
+/// user-space time of `gpy prompt`.
+fn store(path: &Path, state: &State, stored: Option<&[u8]>) {
     let Ok(bytes) = serde_json::to_vec(state) else {
         return;
     };
+    if stored == Some(bytes.as_slice()) {
+        return;
+    }
     let _ = super::link::write_private(path, &bytes);
 }
 
@@ -454,6 +474,7 @@ mod tests {
         store(
             session.path.as_deref().expect("a session path"),
             &session.state,
+            session.stored.as_deref(),
         );
         first
     }
@@ -466,6 +487,26 @@ mod tests {
         let pid = child.id();
         child.wait().expect("reap true");
         pid
+    }
+
+    /// A prompt that changed nothing leaves the file alone: with the file
+    /// gone, an unchanged state is not written back, a changed one is.
+    #[test]
+    fn an_unchanged_state_is_not_written_again() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let pid = std::process::id();
+        assert!(prompt(root.path(), pid, "shell"));
+        let (mut session, first) = Session::open_in(Some(root.path()), pid, "shell");
+        assert!(!first);
+        let path = session.path.clone().expect("a session path");
+        std::fs::remove_file(&path).expect("remove the session file");
+
+        store(&path, &session.state, session.stored.as_deref());
+        assert!(!path.exists(), "an unchanged state is left alone");
+
+        session.state.checked_at += 1;
+        store(&path, &session.state, session.stored.as_deref());
+        assert!(path.exists(), "a changed state is written");
     }
 
     /// `exec` keeps the PID but loads the integration again, with a new

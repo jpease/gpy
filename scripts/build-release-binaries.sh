@@ -97,6 +97,12 @@ build_target() {
                     fi
                 done
                 ;;
+            *-apple-darwin)
+                if ! ../scripts/check-macos-dylibs.sh "$cli_path"; then
+                    error "$cli_path links frameworks dyld loads at every start; not staging $target"
+                    return 1
+                fi
+                ;;
         esac
 
         for name in "$output_name" "$cli_name"; do

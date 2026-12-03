@@ -60,6 +60,15 @@ jobs:
       - name: Rust toolchain gate
         run: just check-rust
 
+      # dyld loads every linked framework at exec, so one a dependency pulls
+      # in costs every `gpy` start (sysinfo's defaults added ~0.8 ms). Only a
+      # fat-LTO build drops dead references, hence release-dist.
+      - name: Check gpy links only libSystem (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked --profile release-dist --bin gpy --manifest-path gpy-agent/Cargo.toml
+          ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
+
   shell:
     name: Shell gate (${{ matrix.os }}, ${{ matrix.parts }})
     runs-on: ${{ matrix.os }}

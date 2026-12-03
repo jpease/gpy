@@ -147,7 +147,13 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     let mut session = phases.time("session_open", || {
         session::Session::open(args.pid, &args.instance, enabled)
     });
-    let script_duration = session.script_duration(args.duration_ms);
+    // Only script segments read the duration; recording it for anyone else
+    // would change the session file, and rewrite it, on every prompt.
+    let script_duration = if exports.segments.is_empty() {
+        None
+    } else {
+        session.script_duration(args.duration_ms)
+    };
     let theme = phases.time("theme_load", || {
         load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
     })?;

@@ -354,6 +354,13 @@ jobs:
             ./scripts/check-glibc-floor.sh "gpy-agent/target/${{ matrix.target }}/release-dist/$bin" "$GPY_GLIBC_FLOOR"
           done
 
+      # dyld loads every linked framework at exec, so one a dependency pulls
+      # in costs every `gpy` start; the agent keeps the ones its watcher uses.
+      - name: Check the CLI links only libSystem (macOS)
+        if: endsWith(matrix.target, '-apple-darwin')
+        shell: bash
+        run: ./scripts/check-macos-dylibs.sh "gpy-agent/target/${{ matrix.target }}/release-dist/${{ matrix.cli_artifact_name }}"
+
       - name: Upload agent binary artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

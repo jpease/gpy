@@ -81,6 +81,7 @@ Exit status is 0 when every check passed, 1 otherwise.
 | `prompt_overhead_ab.py` | Paired base-vs-head timing of `gpy prompt` with `GPY_PROFILE` off and on; run by `prompt-overhead-ab.yml`. |
 | `build-release-binaries.sh` | Build release binaries for every supported platform into `bin/`. |
 | `check-glibc-floor.sh <binary> <floor>` | Fail when a Linux binary needs a `GLIBC_` version above `<floor>`. |
+| `check-macos-dylibs.sh <binary>` | Fail when a macOS binary (the `gpy` CLI, from a fat-LTO `release-dist` build) links anything but libSystem; dyld loads every linked framework at each start. |
 | `generate-sbom.sh` | CycloneDX SBOM from `Cargo.lock` (needs `jq`). |
 | `package-release.sh` | Build the release archives and checksums; fails closed on any missing file. |
 | `release-notes.sh` | Release notes from the CHANGELOG section and the built assets. |
