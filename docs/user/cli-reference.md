@@ -1422,7 +1422,7 @@ You can pass either:
    Path: ~/.config/gpy/plugins/demo-tools
    Entry: script
    Segments: demo_status
-   Requires: gpy 0.13.0 or later
+   Requires: gpy 0.14.0 or later
    Segment: demo_status
       Description: Describe what this segment shows
       Command: bin/demo_status.sh
