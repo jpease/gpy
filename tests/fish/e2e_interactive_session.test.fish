@@ -483,6 +483,22 @@ function __s5_diagnose --argument-names repo status_before
     end
 end
 
+# Wait until the agent has finished the work that registering the second
+# client sets off (attach, watch re-arm, first scan), so the edit below lands
+# on armed watches (#157: the failing runs saw no repaint at all, the passing
+# ones ~150 ms, which fits an edit racing a re-arm). Settled = the profile log
+# gained no line for 1 s; bounded, so a chatty agent only costs the wait.
+function __s5_wait_settled
+    set -l last (__profile_lines)
+    for i in (seq 20)
+        sleep 1
+        set -l now (__profile_lines)
+        test "$now" = "$last"; and return 0
+        set last $now
+    end
+    return 1
+end
+
 function scenario_cross_dir_idle_repaint --argument-names repo
     print_test_header "Scenario 5: idle-to-idle repaint across subdirectories"
 
@@ -509,6 +525,7 @@ function scenario_cross_dir_idle_repaint --argument-names repo
     end
 
     # No keystroke from here on: every change comes from this test process.
+    __s5_wait_settled; or echo "note: agent still logging after 20 s; editing anyway" >&2
     set -l status_before (gpy-agent status 2>&1 | string collect)
     set -l stamp (python3 $__pty now)
     set -l profile_before (__profile_lines)
