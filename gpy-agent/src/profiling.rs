@@ -85,6 +85,97 @@ pub fn gauge(name: &'static str, value: usize) {
     }
 }
 
+/// Git subprocesses between spawn and exit, for the `git_inflight` gauge.
+static GIT_INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Scope guard around one git subprocess. With profiling on it samples the
+/// `git_inflight` gauge at start (this process included) and records
+/// `git_subprocess`, the time from spawn to exit, on drop. Off, it does nothing.
+pub struct GitSubprocess {
+    /// `None` when profiling is off.
+    start: Option<Instant>,
+}
+
+impl GitSubprocess {
+    /// Mark a git subprocess as started.
+    #[must_use]
+    pub fn begin() -> Self {
+        use std::sync::atomic::Ordering;
+        let start = is_profile_enabled().then(|| {
+            let inflight = GIT_INFLIGHT
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1);
+            gauge("git_inflight", inflight);
+            Instant::now()
+        });
+        Self { start }
+    }
+}
+
+impl Drop for GitSubprocess {
+    fn drop(&mut self) {
+        if let Some(start) = self.start {
+            record("git_subprocess", start.elapsed());
+            GIT_INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Scope guard: on drop, records `gauge=<name> value=<n>` with the CPU time
+/// (user + system, microseconds) this whole process used since it was
+/// created, when profiling is on. It counts every thread, so overlapping work
+/// (a scan on another thread) is included; compare it with the wall-clock
+/// timer for the same span to see how CPU-bound the span was. Unix only.
+pub struct CpuSpan {
+    name: &'static str,
+    /// `None` when profiling is off or the platform has no sampler.
+    start_us: Option<u64>,
+}
+
+impl CpuSpan {
+    /// Start sampling CPU time.
+    #[must_use]
+    pub fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            start_us: if is_profile_enabled() {
+                process_cpu_us()
+            } else {
+                None
+            },
+        }
+    }
+}
+
+impl Drop for CpuSpan {
+    fn drop(&mut self) {
+        if let Some(start) = self.start_us
+            && let Some(end) = process_cpu_us()
+        {
+            let delta = usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
+            gauge(self.name, delta);
+        }
+    }
+}
+
+/// User plus system CPU time of this process in microseconds.
+#[cfg(unix)]
+fn process_cpu_us() -> Option<u64> {
+    use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
+    let usage = getrusage(UsageWho::RUSAGE_SELF).ok()?;
+    let total = usage
+        .user_time()
+        .num_microseconds()
+        .saturating_add(usage.system_time().num_microseconds());
+    u64::try_from(total).ok()
+}
+
+#[cfg(not(unix))]
+fn process_cpu_us() -> Option<u64> {
+    None
+}
+
 impl Drop for Timer {
     fn drop(&mut self) {
         if let Some(start) = self.start {

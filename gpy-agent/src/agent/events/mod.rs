@@ -315,6 +315,7 @@ pub(super) fn refresh_and_notify_if_changed(
     paths_hint: Option<&[PathBuf]>,
 ) -> bool {
     let _pass = crate::profiling::Timer::new("live_refresh_pass");
+    let _pass_cpu = crate::profiling::CpuSpan::new("live_pass_cpu_us");
     // Ignore TTL: an expired entry must not count as "changed".
     let previous = ctx.cache.get_any_canonical(git_root);
 

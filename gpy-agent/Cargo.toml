@@ -123,7 +123,7 @@ crossterm = "0.29"
 libc = "0.2"
 fork = "0.12"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
-nix = { version = "0.32", features = ["signal", "process", "fs", "user", "socket"] }
+nix = { version = "0.32", features = ["signal", "process", "fs", "user", "socket", "resource"] }
 # Local time for the Fish clock `gpy prompt fish` draws (#1247).
 jiff = { version = "1.0.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Process start time, so a recycled PID is never signaled; the crate forbids

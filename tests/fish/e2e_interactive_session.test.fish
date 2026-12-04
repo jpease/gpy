@@ -442,6 +442,24 @@ function __s5_record --argument-names step regex stamp a off_a b off_b
     end
 end
 
+# Lines in the agent's profile log, 0 when it does not exist yet.
+function __profile_lines
+    set -l log $XDG_CACHE_HOME/gpy/profile.log
+    test -f $log; and wc -l <$log | string trim; or echo 0
+end
+
+# The agent's own stages (debounce, scan, doorbell, git subprocesses, CPU)
+# for the change made since line $before of the profile log. Latency minus
+# the sum of the stages before the doorbell is the ring-to-repaint time (the
+# shell's wake from SIGURG, `gpy prompt`, and the transcript write), within
+# the agent clock's own overhead.
+function __s5_agent_phases --argument-names step before
+    set -l log $XDG_CACHE_HOME/gpy/profile.log
+    test -f $log; or return 0
+    echo "agent $step stages:"
+    tail -n +(math $before + 1) $log | string match -r '.*(?:live_|doorbell_|git_|blocking_).*' | string replace -r '^' '  '
+end
+
 # What the first Scenario 5 change left behind, for a failed "dirty marker"
 # wait (#157: one ubuntu failure with no repaint at all; the next change
 # repainted in ~150 ms, so the cause is a lost or unarmed event, not slowness).
@@ -493,12 +511,14 @@ function scenario_cross_dir_idle_repaint --argument-names repo
     # No keystroke from here on: every change comes from this test process.
     set -l status_before (gpy-agent status 2>&1 | string collect)
     set -l stamp (python3 $__pty now)
+    set -l profile_before (__profile_lines)
     set -l off_a (session_size $a)
     set -l off_b (session_size $b)
     echo x >>$repo/tracked.txt
     if poll_until 15 __s5_both_show $a $off_a $b $off_b "✱1"
         pass "both idle sessions show the dirty marker"
         __s5_record dirty "✱1" $stamp $a $off_a $b $off_b
+        __s5_agent_phases dirty $profile_before
     else
         fail "both idle sessions show the dirty marker" "no ✱1 render in both within 15 s"
         __s5_diagnose $repo "$status_before"
@@ -580,7 +600,14 @@ set -gx GPY_AGENT_ENABLED 1
 write_config 'show_icons = true' 'theme = "default"' 'enabled_segments = ["directory", "git"]'
 set -l repo (setup_repo)
 
-if not start_test_agent
+# The agent (and only the agent: the variable is gone before any session
+# starts) profiles the live-update path, so Scenario 5 can print its stages
+# beside the end-to-end latency.
+set -gx GPY_PROFILE 1
+set -l agent_started 1
+start_test_agent; and set agent_started 0
+set -e GPY_PROFILE
+if test $agent_started -ne 0
     fail "Agent Start" "gpy-agent failed to start"
     cleanup_test_files
     exit 1

@@ -570,7 +570,11 @@ Start the agent with `GPY_PROFILE=1` and it appends the live-update path's timin
 | `timer=git_job_run` | the single-flight git job, rescans included; `counter=git_rescan` per rescan |
 | `timer=blocking_queue`, `gauge=blocking_inflight` | a detached job's wait in the `spawn_blocking` queue, and detached jobs outstanding at submit |
 
-Debounce to ring is `live_debounce` plus `live_event`; a gap between `live_event` and the sum of its parts is lock or queue wait. Not measured: the shell's wake from `SIGURG` to repaint, CPU, thread-pool and subprocess saturation, and a request ID joining a prompt to agent work (an IPC change).
+Debounce to ring is `live_debounce` plus `live_event`; a gap between `live_event` and the sum of its parts is lock or queue wait.
+
+Saturation: `gauge=git_inflight` is the number of git subprocesses running when one starts (itself included), `timer=git_subprocess` the time from spawn to exit of each (the part of `git_job_run` spent waiting on git rather than parsing), and `gauge=live_pass_cpu_us` the CPU time (user + system, whole process, so every thread) the agent used during one refresh pass: close to `live_refresh_pass` means CPU-bound, far below it means waiting. `live_pass_cpu_us` is Unix only.
+
+The shell's wake from `SIGURG` to repaint is measured by the test harness, not shipped in the shells: Scenario 5 of `tests/fish/e2e_interactive_session.test.fish` starts the agent with `GPY_PROFILE=1`, prints the end-to-end `latency <step>` (file change to the repaint reaching the pseudo-terminal) and the agent stages for that change. Latency minus the stages before `doorbell_broadcast` is ring to repaint. Not measured: a request ID joining a prompt to agent work (an IPC change, needs approval).
 
 ## Profiling `gpy prompt` startup
 
