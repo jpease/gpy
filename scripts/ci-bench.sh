@@ -523,7 +523,7 @@ g_config() {
     return 1
   fi
   for n in $names; do
-    if ! grep -qE "^\[x\] ${n}[[:space:]]" <<<"$listing"; then
+    if ! grep -qE "^[[:space:]]*${n}[[:space:]]+yes[[:space:]]" <<<"$listing"; then
       record_hard "script segments: $variant does not enable $n: $listing"
       return 1
     fi
