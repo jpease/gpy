@@ -327,10 +327,12 @@ impl ClientDirectory {
         }
         #[cfg(unix)]
         {
+            let _ring = crate::profiling::Timer::new("doorbell_broadcast");
             let clients = self.client_snapshots();
             let shell_dir = flag.and_then(|_| self.shell_dir.clone().or_else(default_shell_dir));
 
             let mut stale: Vec<u32> = Vec::new();
+            let mut rung = 0_usize;
 
             for client in clients {
                 if let (Some(target_path), Some(client_path)) = (target, client.cwd.as_deref())
@@ -348,10 +350,13 @@ impl ClientDirectory {
                     PidIdentity::Unverified => continue,
                 }
 
-                if !self.deliver(client.pid, flag.zip(shell_dir.as_deref())) {
+                if self.deliver(client.pid, flag.zip(shell_dir.as_deref())) {
+                    rung = rung.saturating_add(1);
+                } else {
                     stale.push(client.pid);
                 }
             }
+            crate::profiling::gauge("doorbell_rung", rung);
 
             if !stale.is_empty() {
                 let mut guard = self.inner.lock_or_recover();

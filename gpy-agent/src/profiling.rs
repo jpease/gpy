@@ -3,7 +3,7 @@
 
 use crate::env_config::PROFILE;
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static PROFILE_ENABLED: OnceLock<bool> = OnceLock::new();
 
@@ -39,7 +39,8 @@ pub fn process_entry_us() -> Option<u64> {
 /// Scope guard: on drop, appends `name` and the elapsed microseconds to `profile.log` when profiling is enabled.
 pub struct Timer {
     name: &'static str,
-    start: Instant,
+    /// `None` when profiling is off, so a disabled timer reads no clock.
+    start: Option<Instant>,
 }
 
 impl Timer {
@@ -48,20 +49,46 @@ impl Timer {
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
-            start: Instant::now(),
+            start: is_profile_enabled().then(Instant::now),
         }
+    }
+}
+
+/// Append one `timer=<name> elapsed_us=<n>` line for an interval measured
+/// elsewhere (a wait between two threads), when profiling is on.
+pub fn record(name: &'static str, elapsed: Duration) {
+    if is_profile_enabled() {
+        let elapsed_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        crate::debug::append_profile_line(&format!(
+            "pid={} timer={name} elapsed_us={elapsed_us}",
+            std::process::id()
+        ));
+    }
+}
+
+/// Append one `counter=<name>` line for an event with no duration (a rescan,
+/// a coalesced event), when profiling is on.
+pub fn count(name: &'static str) {
+    if is_profile_enabled() {
+        crate::debug::append_profile_line(&format!("pid={} counter={name}", std::process::id()));
+    }
+}
+
+/// Append one `gauge=<name> value=<n>` line for a level sampled at a point
+/// (queue depth, clients rung), when profiling is on.
+pub fn gauge(name: &'static str, value: usize) {
+    if is_profile_enabled() {
+        crate::debug::append_profile_line(&format!(
+            "pid={} gauge={name} value={value}",
+            std::process::id()
+        ));
     }
 }
 
 impl Drop for Timer {
     fn drop(&mut self) {
-        if is_profile_enabled() {
-            let elapsed_us = u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX);
-            crate::debug::append_profile_line(&format!(
-                "pid={} timer={} elapsed_us={elapsed_us}",
-                std::process::id(),
-                self.name
-            ));
+        if let Some(start) = self.start {
+            record(self.name, start.elapsed());
         }
     }
 }

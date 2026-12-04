@@ -181,6 +181,8 @@ impl DebounceEngine {
                     },
                 );
             }
+            // First raw event of the burst to release: the debounce latency.
+            crate::profiling::record("live_debounce", now.duration_since(entry.first_seen));
             drained.push(DebouncedEvent {
                 event: entry.pending.event,
                 repo: entry.pending.repo,

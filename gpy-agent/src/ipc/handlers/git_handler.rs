@@ -144,6 +144,7 @@ fn scan_past_changes<T>(
         && cache.changed_since_canonical(git_root, started)
     {
         rescans = rescans.saturating_add(1);
+        crate::profiling::count("git_rescan");
         started = Instant::now();
         result = scan();
     }
@@ -304,7 +305,10 @@ impl GitHandler {
 
         let job = self.git_status_job(&git_root, path_owned, max_ahead_behind);
 
-        job.wait_timeout(Duration::from_millis(100)).map_or_else(
+        let waited = crate::profiling::Timer::new("git_job_wait");
+        let fast = job.wait_timeout(Duration::from_millis(100));
+        drop(waited);
+        fast.map_or_else(
             || self.handle_git_status_timeout(&job, &git_root, &config, prev_bg, watch),
             |result| match result {
                 Ok(Some(status)) => {
@@ -410,6 +414,7 @@ impl GitHandler {
 
     fn spawn_git_status_job(job_spec: GitStatusJob) {
         let job = move || {
+            let _run = crate::profiling::Timer::new("git_job_run");
             let config = job_spec.render.config_manager.get();
             // Whether the latest scan started with nothing watching the repository.
             let mut unwatched = false;

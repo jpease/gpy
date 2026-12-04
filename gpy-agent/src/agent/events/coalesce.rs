@@ -84,6 +84,7 @@ pub(super) fn run_coalesced<F: FnMut(bool)>(
 ) {
     let Some(mut slot) = coordinator.try_start(repo) else {
         // Another thread owns this repo and will service our pending change.
+        crate::profiling::count("live_coalesced");
         return;
     };
 
@@ -103,6 +104,7 @@ pub(super) fn run_coalesced<F: FnMut(bool)>(
             break;
         }
         follow_ups = follow_ups.saturating_add(1);
+        crate::profiling::count("live_follow_up");
         scan(true);
     }
 }

@@ -553,6 +553,25 @@ jq '.budgets' benchmarks/perf-budgets.json
 
 Profiling off costs one branch per phase: no clock read, no allocation. `.github/workflows/prompt-overhead-ab.yml` measures the cost of both settings on Linux and macOS runners: `scripts/prompt_overhead_ab.py` times the base revision's `gpy`, this revision's with profiling off and with it on, round robin, in an agent-free non-repository directory, an agent-free repository (in-process git scan) and a repository with a warm agent, and prints the paired difference against base to the job summary. It is advisory. It runs on a pull request that changes the script or workflow, and by dispatch for any other revision.
 
+## Agent live-update timers
+
+Start the agent with `GPY_PROFILE=1` and it appends the live-update path's timings to the same `profile.log` as `timer=<name> elapsed_us=<n>`, `counter=<name>` and `gauge=<name> value=<n>` lines (all tagged with the agent's `pid=`). Off, each costs one branch. Stages, in order for one file change:
+
+| Line | Measures |
+|---|---|
+| `timer=live_debounce` | first raw event of a burst to its release by the debouncer (not the OS-to-`notify` latency before it) |
+| `timer=live_event` | the watcher callback: subscriber gate, then `handle_file_event` |
+| `counter=live_coalesced` / `live_follow_up` | an event folded into a refresh already running / an extra pass it owes |
+| `timer=live_refresh_pass` | one refresh pass: scan, cache write, notify |
+| `timer=live_scan` | the git scan of that pass (`native_get_*` lines are its inner timings) |
+| `timer=live_notify` | the notify step of a pass that changed output |
+| `timer=doorbell_broadcast`, `gauge=doorbell_rung` | one broadcast to clients (`SIGURG` loop) and how many were rung |
+| `timer=git_job_wait` | a request waiting on the single-flight git job |
+| `timer=git_job_run` | the single-flight git job, rescans included; `counter=git_rescan` per rescan |
+| `timer=blocking_queue`, `gauge=blocking_inflight` | a detached job's wait in the `spawn_blocking` queue, and detached jobs outstanding at submit |
+
+Debounce to ring is `live_debounce` plus `live_event`; a gap between `live_event` and the sum of its parts is lock or queue wait. Not measured: the shell's wake from `SIGURG` to repaint, CPU, thread-pool and subprocess saturation, and a request ID joining a prompt to agent work (an IPC change).
+
 ## Profiling `gpy prompt` startup
 
 Startup (spawn, exec, dynamic loading, runtime init) is most of a prompt's wall time, so profile it before changing anything. On macOS:
