@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+
 ### Added
 - `GPY_PROFILE=1` makes `gpy prompt` write one line per prompt to `profile.log` in the cache directory with the time of each phase (config, theme, git cache read, agent wait, in-process git scan, script segments, render), the git cache outcome and `startup_us`, the time from the shell launching `gpy` until it starts work, split into `spawn_us` (until `main` starts: fork, exec, dynamic loading) and `args_us` (argument parsing until the prompt work starts). See `docs/user/environment-variables.md`.
 
@@ -32,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Warnings logged before the agent's first run (for example by `gpy prompt`) reach `agent.log`: the log's directory is now created, private to you, when it is missing.
 - A Starship import with a configured `git_branch` or `git_status` and no `format`, or `format = "$all"`, keeps the git state (rebase, merge) in the git segment, as Starship draws it.
 - With `GPY_COLOR_DEPTH=none` the Bash and Zsh prompt no longer keeps empty `\[\]` and `%{%}` markers where a colour-only sequence was dropped.
-### Fixed
 - With `language.detection_mode = "content"` or `"hybrid"`, the first prompt in a repository no longer walks it a second time about 30 seconds later when nothing changed. The first detection now records the git status it saw, so the first status refresh finds it current. One extra walk per repository per agent start is gone (0.06 s of CPU at 19,000 files).
 
 ## [0.13.0] - 2026-12-01
@@ -1292,7 +1293,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
 [0.12.2]: https://github.com/jpease/gpy/releases/tag/v0.12.2
 [0.12.1]: https://github.com/jpease/gpy/releases/tag/v0.12.1
