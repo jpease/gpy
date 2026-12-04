@@ -171,9 +171,12 @@ __gpy_g_prod() {
             trap '' INT PIPE
             trap - TERM
             "$__gpy_g_sleep" "$t"
+            # The t record goes first: once the script dies its producer
+            # writes the r record, and an r that reaches the reader before
+            # the t reports a timed-out script as exit (#163).
+            printf '\036%s t\036' "$tok"
             kill -TERM -"$c"
             kill -CONT -"$c"
-            printf '\036%s t\036' "$tok"
             "$__gpy_g_sleep" "$__gpy_g_grace"
             __gpy_g_kill_group "$c"
         } </dev/null 2>/dev/null &
