@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `GPY_PROFILE=1` makes `gpy prompt` write one line per prompt to `profile.log` in the cache directory with the time of each phase (config, theme, git cache read, agent wait, in-process git scan, script segments, render), the git cache outcome and `startup_us`, the time from the shell launching `gpy` until it starts work. See `docs/user/environment-variables.md`.
+- `GPY_PROFILE=1` makes `gpy prompt` write one line per prompt to `profile.log` in the cache directory with the time of each phase (config, theme, git cache read, agent wait, in-process git scan, script segments, render), the git cache outcome and `startup_us`, the time from the shell launching `gpy` until it starts work, split into `spawn_us` (until `main` starts: fork, exec, dynamic loading) and `args_us` (argument parsing until the prompt work starts). See `docs/user/environment-variables.md`.
+
+- `just profile-prompt` (macOS) builds `gpy` with line tables, samples many `gpy prompt` runs with `samply` and writes a flamegraph; see `docs/dev/performance/benchmarking.md`.
 
 ### Changed
 - `gpy` starts about 0.8 ms faster on macOS (`gpy prompt` 4.3 → 3.5 ms, `gpy --version` 3.6 → 2.9 ms on one machine): `sysinfo` is built without its default features, so the CLI no longer links IOKit and CoreFoundation, which dyld loaded at every start. CI now fails a macOS build of `gpy` that links anything but libSystem.

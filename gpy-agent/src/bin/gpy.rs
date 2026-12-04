@@ -691,6 +691,7 @@ fn strip_hidden_for_completions(cmd: &clap::Command) -> clap::Command {
 /// Report failures as one `Error: ...` line and exit 1; clap usage errors
 /// exit 2 before this runs.
 fn main() -> ExitCode {
+    gpy_agent::profiling::stamp_process_entry();
     gpy_agent::git::native::NativeGitBackend::disable_untracked_cache_setup();
     let default_hook = std::panic::take_hook();
     gpy_agent::error::install_broken_pipe_hook(move |info| default_hook(info));

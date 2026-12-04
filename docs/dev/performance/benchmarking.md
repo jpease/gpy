@@ -549,9 +549,23 @@ jq '.budgets' benchmarks/perf-budgets.json
 
 ## Per-prompt phase timing
 
-`GPY_PROFILE=1` makes each `gpy prompt` append one line to `<cache dir>/profile.log` (`gpy-agent/src/prompt/phases.rs`). Fields are microseconds, summed by name; `compose_us` contains `git_cache_us`, `ipc_wait_us`, `oneshot_us`, `refresh_us` and `lang_*_us`. The user-visible time of a prompt is `startup_us + total_us` (plus the shell's own work and the output write), where `startup_us` is the interval from the shell wrapper's `--hook-start-us` stamp to the process entering `render` (fork, exec, dynamic loading, argument parsing). Fish stamps through `perl`, so its `startup_us` includes perl's exit.
+`GPY_PROFILE=1` makes each `gpy prompt` append one line to `<cache dir>/profile.log` (`gpy-agent/src/prompt/phases.rs`). Fields are microseconds, summed by name; `compose_us` contains `git_cache_us`, `ipc_wait_us`, `oneshot_us`, `refresh_us`, `segment_bg_us` and `lang_*_us`; `palette_us` is the palette and shell-variable setup between theme load and the compose step. The user-visible time of a prompt is `startup_us + total_us` (plus the shell's own work and the output write), where `startup_us` is the interval from the shell wrapper's `--hook-start-us` stamp to the process entering `render` (fork, exec, dynamic loading, argument parsing). It splits at the start of `main` into `spawn_us` (fork, exec, dynamic loading, runtime init: everything before our code) and `args_us` (argument parsing up to `render`). The output write after `render` is outside every phase. Fish stamps through `perl`, so its `startup_us` includes perl's exit.
 
 Profiling off costs one branch per phase: no clock read, no allocation. `.github/workflows/prompt-overhead-ab.yml` measures the cost of both settings on Linux and macOS runners: `scripts/prompt_overhead_ab.py` times the base revision's `gpy`, this revision's with profiling off and with it on, round robin, in an agent-free non-repository directory, an agent-free repository (in-process git scan) and a repository with a warm agent, and prints the paired difference against base to the job summary. It is advisory. It runs on a pull request that changes the script or workflow, and by dispatch for any other revision.
+
+## Profiling `gpy prompt` startup
+
+Startup (spawn, exec, dynamic loading, runtime init) is most of a prompt's wall time, so profile it before changing anything. On macOS:
+
+```bash
+just profile-prompt                              # new temp dir, 1500 runs
+just profile-prompt --out DIR --runs 3000 --rate 8000
+just profile-prompt --out DIR --skip-build       # reuse DIR/target's gpy
+```
+
+Needs `samply` (`cargo install samply`) and the Xcode command line tools (`atos`). `scripts/profile_prompt.py` builds `gpy` in release with line tables into `DIR/target` (the normal release build is untouched), runs `gpy prompt bash` `--runs` times under `samply record --iteration-count` in a sandbox (HOME and XDG directories under `DIR`, agent off, a directory outside any repository), symbolicates with `atos`, and writes `prompt.json.gz` (open it at <https://profiler.firefox.com>), `prompt.collapsed` (folded stacks) and `prompt-flame.svg`, then prints the frames with the most self time. Keep `DIR` outside the repository; a disk with slow writes overstates file I/O.
+
+What it cannot see: samply samples user-space CPU only, so fork, exec and dyld time are absent (the `[libsystem_kernel]` share is syscalls made by `gpy` itself). Time those with `GPY_PROFILE=1` (`spawn_us`, above), or by interleaving `gpy --version`, `gpy prompt` and a hello-world binary in a spawn A/B and comparing medians. `atos` does not demangle Rust v0 symbols, so some frame names are shortened mangled names.
 
 ## Troubleshooting
 
