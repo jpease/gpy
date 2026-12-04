@@ -157,10 +157,13 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     let theme = phases.time("theme_load", || {
         load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
     })?;
-    let palette = crate::palette::active_palette(&config);
-    let vars = ShellVars::new(crate::theme::export::prompt_shell_values(
-        &theme, &config, &palette,
-    ));
+    let (palette, vars) = phases.time("palette", || {
+        let palette = crate::palette::active_palette(&config);
+        let vars = ShellVars::new(crate::theme::export::prompt_shell_values(
+            &theme, &config, &palette,
+        ));
+        (palette, vars)
+    });
     let pwd = logical_pwd();
     let scripts = if exports.segments.is_empty() {
         None
@@ -325,7 +328,9 @@ impl Render<'_> {
             let drawn = self.segment(segment, place, &prev_bg);
             if !drawn.text.is_empty() {
                 out.push_str(&drawn.text);
-                let bg = self.segment_bg(segment, drawn.oneshot);
+                let bg = self
+                    .phases
+                    .time("segment_bg", || self.segment_bg(segment, drawn.oneshot));
                 if !bg.is_empty() {
                     prev_bg = bg;
                 }

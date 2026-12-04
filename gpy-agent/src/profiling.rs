@@ -3,7 +3,7 @@
 
 use crate::env_config::PROFILE;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 static PROFILE_ENABLED: OnceLock<bool> = OnceLock::new();
 
@@ -11,6 +11,29 @@ static PROFILE_ENABLED: OnceLock<bool> = OnceLock::new();
 #[must_use]
 pub fn is_profile_enabled() -> bool {
     *PROFILE_ENABLED.get_or_init(|| PROFILE.flag())
+}
+
+static PROCESS_ENTRY_US: OnceLock<u64> = OnceLock::new();
+
+/// Record the wall-clock time (epoch microseconds) at which `main` was
+/// entered, when profiling is on. Call it first in `main`: everything before
+/// it (fork, exec, dynamic loading, runtime init) is not ours to time, so the
+/// stamp splits `startup_us` there ([`process_entry_us`]).
+pub fn stamp_process_entry() {
+    if is_profile_enabled() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)
+            });
+        let _ = PROCESS_ENTRY_US.set(now);
+    }
+}
+
+/// The epoch microseconds [`stamp_process_entry`] recorded, if it ran with profiling on.
+#[must_use]
+pub fn process_entry_us() -> Option<u64> {
+    PROCESS_ENTRY_US.get().copied()
 }
 
 /// Scope guard: on drop, appends `name` and the elapsed microseconds to `profile.log` when profiling is enabled.

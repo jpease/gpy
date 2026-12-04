@@ -2,9 +2,11 @@
 //!
 //! One `key=value` line per prompt goes to `profile.log` in the cache root.
 //! Phases are summed by name; nested phases (`git_cache`, `ipc_wait`,
-//! `oneshot`, `refresh`, `lang_*`) are part of `compose`. `startup_us` is the
+//! `oneshot`, `refresh`, `segment_bg`, `lang_*`) are part of `compose`. `startup_us` is the
 //! time from the shell wrapper's `--hook-start-us` stamp to this process
-//! entering `render` (fork, exec, dynamic loading, argument parsing);
+//! entering `render` (fork, exec, dynamic loading, argument parsing), split
+//! at `main` entry into `spawn_us` (before `main`) and `args_us` (argument
+//! parsing up to `render`);
 //! `total_us` runs from there to the end of `render`. Disabled, every call is
 //! a branch on `None`: no clock read, no allocation.
 
@@ -21,6 +23,10 @@ struct Run {
     origin: Instant,
     started_us: u64,
     startup_us: Option<u64>,
+    /// Hook stamp to `main` entry: fork, exec, dynamic loading, runtime init.
+    spawn_us: Option<u64>,
+    /// `main` entry to `render`: argument parsing and setup before the prompt.
+    args_us: Option<u64>,
     spans: RefCell<Vec<(&'static str, Duration)>>,
     tags: RefCell<Vec<(&'static str, &'static str)>>,
 }
@@ -35,6 +41,10 @@ fn micros(duration: Duration) -> u64 {
 
 impl Run {
     fn new(hook_start_us: Option<u64>) -> Self {
+        Self::with_entry(hook_start_us, crate::profiling::process_entry_us())
+    }
+
+    fn with_entry(hook_start_us: Option<u64>, entry_us: Option<u64>) -> Self {
         let started_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, micros);
@@ -42,6 +52,10 @@ impl Run {
             origin: Instant::now(),
             started_us,
             startup_us: hook_start_us.map(|hook| started_us.saturating_sub(hook)),
+            spawn_us: hook_start_us
+                .zip(entry_us)
+                .map(|(hook, entry)| entry.saturating_sub(hook)),
+            args_us: entry_us.map(|entry| started_us.saturating_sub(entry)),
             spans: RefCell::new(Vec::new()),
             tags: RefCell::new(Vec::new()),
         }
@@ -56,6 +70,12 @@ impl Run {
         ];
         if let Some(startup) = self.startup_us {
             parts.push(format!("startup_us={startup}"));
+        }
+        if let Some(spawn) = self.spawn_us {
+            parts.push(format!("spawn_us={spawn}"));
+        }
+        if let Some(args) = self.args_us {
+            parts.push(format!("args_us={args}"));
         }
         let mut summed: Vec<(&str, Duration)> = Vec::new();
         for &(name, elapsed) in self.spans.borrow().iter() {
@@ -169,6 +189,24 @@ mod tests {
         assert!(past.startup_us.is_some_and(|us| us > 1_000_000));
         let future = Run::new(Some(u64::MAX));
         assert_eq!(future.startup_us, Some(0));
+    }
+
+    #[test]
+    fn startup_splits_at_main_entry() {
+        let run = Run::with_entry(Some(1), Some(1_000));
+        let startup = run.startup_us.expect("startup");
+        assert_eq!(run.spawn_us, Some(999));
+        assert_eq!(run.args_us, Some(run.started_us - 1_000));
+        assert_eq!(
+            run.spawn_us.zip(run.args_us).map(|(a, b)| a + b),
+            Some(startup)
+        );
+        let line = run.line("bash", 1);
+        assert_eq!(field(&line, "spawn_us"), Some("999"));
+        assert!(field(&line, "args_us").is_some());
+
+        let unstamped = Run::with_entry(Some(1), None);
+        assert_eq!((unstamped.spawn_us, unstamped.args_us), (None, None));
     }
 
     #[test]

@@ -132,6 +132,11 @@ perf-canary *args:
 bench-compare *args:
     ./benchmarks/compare-starship/run.sh {{args}}
 
+# Flamegraph of `gpy prompt` user-space startup (macOS; samply + atos; docs/dev/performance/benchmarking.md)
+[group('bench')]
+profile-prompt *args:
+    python3 ./{{scripts_dir}}/profile_prompt.py {{args}}
+
 # Time `gpy-agent oneshot git` on pinned real repositories (benchmarks/real-repos/README.md)
 [group('bench')]
 bench-repos *args:
