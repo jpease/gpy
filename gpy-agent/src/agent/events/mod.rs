@@ -314,10 +314,13 @@ pub(super) fn refresh_and_notify_if_changed(
     config: &Config,
     paths_hint: Option<&[PathBuf]>,
 ) -> bool {
+    let _pass = crate::profiling::Timer::new("live_refresh_pass");
     // Ignore TTL: an expired entry must not count as "changed".
     let previous = ctx.cache.get_any_canonical(git_root);
 
+    let scan = crate::profiling::Timer::new("live_scan");
     let refresh = refresh_repo_status(ctx, git_root, config, paths_hint);
+    drop(scan);
 
     let should_notify = match refresh.cache_write {
         CacheWriteOutcome::Written => true,
@@ -334,6 +337,7 @@ pub(super) fn refresh_and_notify_if_changed(
             "Status changed for {}, notifying clients via SIGURG",
             git_root.display()
         );
+        let _ring = crate::profiling::Timer::new("live_notify");
         ctx.registry.notify_repaint(Some(git_root));
     } else {
         debug_log!(

@@ -87,10 +87,40 @@ pub(crate) fn spawn_detached<F>(job: F)
 where
     F: FnOnce() + Send + 'static,
 {
+    let wrapped = instrument_detached(job);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn_blocking(job);
+        handle.spawn_blocking(wrapped);
     } else {
-        std::thread::spawn(job);
+        std::thread::spawn(wrapped);
+    }
+}
+
+/// Detached jobs submitted and not yet finished, for the `blocking_inflight` gauge.
+static DETACHED_INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// With `GPY_PROFILE` on, wrap `job` to record the `blocking_queue` wait
+/// (submit to start, the `spawn_blocking` queue) and the in-flight count at
+/// submit; otherwise return it unchanged.
+fn instrument_detached<F>(job: F) -> impl FnOnce() + Send + 'static
+where
+    F: FnOnce() + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    let submitted = crate::profiling::is_profile_enabled().then(|| {
+        let inflight = DETACHED_INFLIGHT
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        crate::profiling::gauge("blocking_inflight", inflight);
+        std::time::Instant::now()
+    });
+    move || {
+        if let Some(at) = submitted {
+            crate::profiling::record("blocking_queue", at.elapsed());
+        }
+        job();
+        if submitted.is_some() {
+            DETACHED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

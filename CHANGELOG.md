@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `just profile-prompt` (macOS) builds `gpy` with line tables, samples many `gpy prompt` runs with `samply` and writes a flamegraph; see `docs/dev/performance/benchmarking.md`.
 
+- With `GPY_PROFILE=1` the agent also writes the live-update path's timings to `profile.log` (debounce, event handling, scan, notify, doorbell broadcast, single-flight wait, `spawn_blocking` queue wait); see `docs/dev/performance/benchmarking.md`.
+
 ### Changed
 - `gpy` starts about 0.8 ms faster on macOS (`gpy prompt` 4.3 → 3.5 ms, `gpy --version` 3.6 → 2.9 ms on one machine): `sysinfo` is built without its default features, so the CLI no longer links IOKit and CoreFoundation, which dyld loaded at every start. CI now fails a macOS build of `gpy` that links anything but libSystem.
 - `gpy prompt` no longer rewrites its per-shell state file when nothing in it changed, and records the last command's duration there only when a script segment is enabled (the only reader). Before, every prompt truncated and rewrote the file.

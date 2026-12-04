@@ -36,6 +36,7 @@ pub(in crate::agent) fn create_watcher(
         // switching between repos does not re-arm the whole tree each time.
         .teardown_grace(crate::watcher::multi_repo::DEFAULT_TEARDOWN_GRACE)
         .callback(Box::new(move |event: DebouncedEvent| {
+            let _t = crate::profiling::Timer::new("live_event");
             note_worktree_change(&ctx_for_callback, &event);
             note_reported_change(&ctx_for_callback, &event);
             if git_event_lacks_subscriber(&ctx_for_callback, &event) {
