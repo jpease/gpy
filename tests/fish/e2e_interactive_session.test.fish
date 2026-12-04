@@ -442,6 +442,29 @@ function __s5_record --argument-names step regex stamp a off_a b off_b
     end
 end
 
+# What the first Scenario 5 change left behind, for a failed "dirty marker"
+# wait (#157: one ubuntu failure with no repaint at all; the next change
+# repainted in ~150 ms, so the cause is a lost or unarmed event, not slowness).
+# Tells a test-side race (the edit landed before the watch was armed, or never
+# dirtied the repository) from an agent-side one (watch armed, no scan after
+# the edit).
+function __s5_diagnose --argument-names repo status_before
+    echo "--- #157 diagnostics ---" >&2
+    echo "agent status before the edit:" >&2
+    string split \n -- $status_before | string replace -r '^' '  ' >&2
+    echo "agent status now:" >&2
+    gpy-agent status 2>&1 | string replace -r '^' '  ' >&2
+    echo "git status --porcelain:" >&2
+    git -C $repo status --porcelain 2>&1 | string replace -r '^' '  ' >&2
+    echo "agent debug log, watch and git lines (last 60):" >&2
+    grep -iE 'watch|git|scan|notify|event' $__gpy_test_debug_log 2>/dev/null | tail -n 60 | string replace -r '^' '  ' >&2
+    for dir in $__sessions
+        echo "--- transcript tail ($dir) ---" >&2
+        tail -c 1500 $dir/transcript | strip_escapes >&2
+        echo >&2
+    end
+end
+
 function scenario_cross_dir_idle_repaint --argument-names repo
     print_test_header "Scenario 5: idle-to-idle repaint across subdirectories"
 
@@ -468,6 +491,7 @@ function scenario_cross_dir_idle_repaint --argument-names repo
     end
 
     # No keystroke from here on: every change comes from this test process.
+    set -l status_before (gpy-agent status 2>&1 | string collect)
     set -l stamp (python3 $__pty now)
     set -l off_a (session_size $a)
     set -l off_b (session_size $b)
@@ -477,6 +501,7 @@ function scenario_cross_dir_idle_repaint --argument-names repo
         __s5_record dirty "✱1" $stamp $a $off_a $b $off_b
     else
         fail "both idle sessions show the dirty marker" "no ✱1 render in both within 15 s"
+        __s5_diagnose $repo "$status_before"
     end
 
     set stamp (python3 $__pty now)
