@@ -94,14 +94,14 @@ option_if_let_else = "warn"
 clap = { version = "4.6", features = ["derive", "string"] }
 clap_complete = "4.6"
 
-tokio = { version = "1.53", features = ["full"] }
+tokio = { version = "1.54", features = ["full"] }
 
 thiserror = "2.0"
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
-toml = "1.1"
+toml = "1.2"
 toml_edit = "0.25"
 
 # Stable content hashes of released builtin themes: `gpy setup` retires user
@@ -123,9 +123,20 @@ crossterm = "0.29"
 libc = "0.2"
 fork = "0.12"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
-nix = { version = "0.32", features = ["signal", "process", "fs", "user", "socket", "resource"] }
+nix = { version = "0.32", features = [
+  "signal",
+  "process",
+  "fs",
+  "user",
+  "socket",
+  "resource",
+] }
 # Local time for the Fish clock `gpy prompt fish` draws (#1247).
-jiff = { version = "1.0.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "1.1.0", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+] }
 # Process start time, so a recycled PID is never signaled; the crate forbids
 # unsafe and macOS has no /proc.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
@@ -215,7 +226,7 @@ harness = false
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"  # Fail fast; see docs/dev/adr/adr-0008-fail-fast-on-panic.md
+panic = "abort"   # Fail fast; see docs/dev/adr/adr-0008-fail-fast-on-panic.md
 strip = false
 
 [profile.fast]
