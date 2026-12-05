@@ -179,7 +179,10 @@ in-process benchmarks for that reason.
 `fish_prompt`, Bash `PS1` and Zsh `PROMPT` renders, plugin script segments
 through the real adapters, and the live `gpy-agent` daemon. It complements the
 Rust micro-benchmarks in `scripts/bench.sh` and is run automatically as part of
-`just bench-ci`.
+`just bench-ci`. `scripts/ci-bench.sh --integrity` runs every scenario once with
+the least work and enforces no budget; the PR gate's `Performance budgets` job
+runs it, so a change that breaks the benchmark fails the PR instead of the
+release. A broken measurement is still a hard failure.
 
 ### What it measures
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end prompt-latency, script-segment and agent-memory benchmark (real fish_prompt, bash PS1 and zsh PROMPT renders + live daemon).
-# Usage: ./scripts/ci-bench.sh [--ci]   # --ci (or CI=true): budget overages fail
+# Usage: ./scripts/ci-bench.sh [--ci|--integrity]   # --ci (or CI=true): budget overages fail; --integrity: minimal run, budgets not enforced
 #
 # A broken measurement (non-zero exit, empty output, unparseable timing, zero
 # RSS, unresponsive daemon) is a hard failure in every mode. A missing jq,
@@ -23,17 +23,28 @@ BENCH_CACHE="$BENCH_TMP/cache"
 BENCH_SOCKET="$BENCH_TMP/gpy-test-cibench.sock"
 INSTANT_CACHE_DIR="$BENCH_CACHE/gpy/instant-prompts"
 LARGE_REPO="$BENCH_TMP/large-repo"
-WARMUP_RUNS="${GPY_BENCH_WARMUP:-3}"
-TIMED_RUNS="${GPY_BENCH_RUNS:-8}"
+# --integrity: every scenario runs once with the least work that still
+# exercises it (the harness, the segment listings, the preflights, the budget
+# plumbing), and a budget overage only warns. A broken measurement is still a
+# hard failure and missing tools still fail, as with --ci.
+INTEGRITY=false
+CI_MODE=false
+if [[ " ${*:-} " == *" --integrity "* ]]; then
+  INTEGRITY=true
+  CI_MODE=true
+  D_WARMUP=1 D_RUNS=3 D_RENDER_ITERS=5 D_LONG_ITERS=5 D_G_ROUNDS=1 D_G_PER_ROUND=1 D_G_ITERS=3
+else
+  D_WARMUP=3 D_RUNS=8 D_RENDER_ITERS=100 D_LONG_ITERS=40 D_G_ROUNDS=5 D_G_PER_ROUND=3 D_G_ITERS=20
+  if [[ " ${*:-} " == *" --ci "* ]] || [[ "${CI:-}" == "true" ]]; then
+    CI_MODE=true
+  fi
+fi
+WARMUP_RUNS="${GPY_BENCH_WARMUP:-$D_WARMUP}"
+TIMED_RUNS="${GPY_BENCH_RUNS:-$D_RUNS}"
 # Renders per timed run; latency is total / renders. macOS `date` lacks %N, so
 # amortizing a loop is the portable way to get per-render timing.
-RENDER_ITERS="${GPY_BENCH_RENDER_ITERS:-100}"
-LONG_RUN_ITERS="${GPY_BENCH_LONG_ITERS:-40}"
-
-CI_MODE=false
-if [[ " ${*:-} " == *" --ci "* ]] || [[ "${CI:-}" == "true" ]]; then
-  CI_MODE=true
-fi
+RENDER_ITERS="${GPY_BENCH_RENDER_ITERS:-$D_RENDER_ITERS}"
+LONG_RUN_ITERS="${GPY_BENCH_LONG_ITERS:-$D_LONG_ITERS}"
 
 
 # Hard failures (broken measurement) are always fatal; budget failures only in CI.
@@ -43,6 +54,11 @@ REPORT_ROWS=()
 
 record_hard() { HARD_FAILURES=$((HARD_FAILURES + 1)); bench_fail "$1"; }
 record_budget() {
+  # --integrity measures too little, on a shared runner, to judge a budget.
+  if [[ "$INTEGRITY" == true ]]; then
+    bench_warn "$1 (not enforced with --integrity)"
+    return 0
+  fi
   BUDGET_FAILURES=$((BUDGET_FAILURES + 1))
   if [[ "$CI_MODE" == true ]]; then
     bench_fail "$1"
@@ -402,9 +418,9 @@ scenario_memory() {
 # variant is paired with its shell's `base` in the same round; the budget
 # check uses the median of those paired differences. Load1 is recorded per
 # round. Round 0 is a warmup and is discarded.
-G_ROUNDS="${GPY_BENCH_G_ROUNDS:-5}"
-G_PER_ROUND="${GPY_BENCH_G_PER_ROUND:-3}"
-G_ITERS="${GPY_BENCH_G_ITERS:-20}"
+G_ROUNDS="${GPY_BENCH_G_ROUNDS:-$D_G_ROUNDS}"
+G_PER_ROUND="${GPY_BENCH_G_PER_ROUND:-$D_G_PER_ROUND}"
+G_ITERS="${GPY_BENCH_G_ITERS:-$D_G_ITERS}"
 # Canary self-check: seconds the per-command script sleeps (e.g. 0.05). Must
 # stay under its 500 ms timeout, so the run is slow, not cut off.
 G_DELAY="${GPY_BENCH_G_DELAY:-}"

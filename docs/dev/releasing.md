@@ -109,7 +109,8 @@ Everything below runs on `main`, with a clean tree.
    Only `new-allows` is not repeated: it diffs a PR against its base, and a
    tagged commit has no such diff. `perf` runs `just bench-ci` (the
    micro-benchmark and end-to-end budgets) on every release, proven or not,
-   because no PR job runs the end-to-end budgets. `release-gate` fails the run
+   because the PR gate runs the end-to-end benchmark only as an integrity check
+   (`ci-bench.sh --integrity`, no budgets). `release-gate` fails the run
    unless `validate` and `perf` succeeded and each gate job succeeded or was
    skipped as proven; `build` needs it. Tag format, version consistency, the
    on-main check, build, packaging and smoke runs never skip. A dry run
