@@ -102,6 +102,16 @@ jobs:
       - name: Absolute performance budgets
         run: ./scripts/bench.sh --ci
 
+      # ci-bench.sh otherwise runs only in release.yml, so a change that breaks
+      # it (a renamed `gpy segments` column, say) shows up after the tag is
+      # pushed (#168). --integrity runs every scenario with the least work and
+      # enforces no budget; a broken measurement or listing still fails.
+      - name: Install shells for the benchmark integrity run
+        uses: ./.github/actions/install-shells
+
+      - name: Benchmark integrity (ci-bench.sh --integrity)
+        run: ./scripts/ci-bench.sh --integrity
+
       # Advisory: the canary does not measure its own noise floor.
       - name: Base-vs-head canary
         continue-on-error: true
