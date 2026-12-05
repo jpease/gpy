@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="rust:1.100.0-bookworm"
+IMAGE="rust:1.100.1-bookworm"
 
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     echo "test-old-git: docker is not available (install it or start the daemon)" >&2

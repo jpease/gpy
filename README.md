@@ -79,7 +79,7 @@ exec "$SHELL"
 
 ### From source
 
-> Needs Rust 1.99+. See [Building from Source](docs/INSTALL.md#building-from-source).
+> Needs Rust 1.100+. See [Building from Source](docs/INSTALL.md#building-from-source).
 
 ```bash
 git clone https://github.com/jpease/gpy.git

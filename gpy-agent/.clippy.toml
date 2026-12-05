@@ -20,7 +20,7 @@ allow-dbg-in-tests = true
 allow-print-in-tests = true
 
 # Keep equal to Cargo.toml rust-version; a stale value disables newer lints.
-msrv = "1.99"
+msrv = "1.100"
 
 # The library has no semver guarantee, so lints may suggest signature changes.
 avoid-breaking-exported-api = false
