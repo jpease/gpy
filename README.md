@@ -97,7 +97,6 @@ gpy status                                # agent status and diagnostics
 gpy doctor                                # health checks
 gpy theme list
 gpy theme use <name>                      # switch theme
-gpy config wizard                         # interactive theme, palette and segment setup
 gpy theme import ~/.config/starship.toml --name my-prompt
 gpy palette import scheme.yaml
 ```

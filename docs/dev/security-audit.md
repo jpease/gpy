@@ -36,22 +36,18 @@ Re-run this audit on the earliest of:
 
 ## Duplicate dependencies
 
-`cargo tree --duplicates` shows 15 crates with more than one version in
-`gpy-agent/Cargo.lock`. `gpy-agent/deny.toml`'s `[bans] skip` and the table in
-`gpy-agent/src/lib.rs` cover three of them, the ones `cargo deny check bans` needs a
-skip for. The other 12 (bit-set, bit-vec, cfg_aliases, hashbrown, itertools, nix,
-r-efi, rand, rand_core, syn, thiserror, thiserror-impl) pass `cargo deny check bans`
-without a skip, mostly because the second copy is used only in tests or benches
-(proptest, criterion, portable-pty) or arrives through an optional `ratatui` backend
-(`ratatui-termwiz`) this crate never turns on, and cargo-deny's bans graph does not
-count those edges. `bitflags` and `getrandom` have the same shape but stay in `skip`
-because they are still duplicated in `Cargo.lock`.
+`cargo tree --duplicates --target all` shows six crates with more than one version
+in `gpy-agent/Cargo.lock` (crates listed twice at one version, such as `serde`
+and `indexmap`, differ only in features). `gpy-agent/deny.toml`'s `[bans] skip`
+covers `bitflags`, the one `cargo deny check bans` needs a skip for. The other
+five (cfg_aliases, nix, syn, thiserror, thiserror-impl) pass `cargo deny check
+bans` without a skip, because the second copy is used only in tests or benches
+(portable-pty, zerocopy via criterion) and cargo-deny's bans graph does not count
+those edges.
 
 | crate | versions | why |
 |---|---|---|
-| bitflags | 1.3.2, 2.13.1 | 1.3.2 used only for the Unix PTY tests (portable-pty 0.9.0); 2.13.1 under crossterm, notify, nix and the ratatui workspace |
-| getrandom | 0.3.4, 0.4.3 | both used only in tests: 0.3.4 under rand_core 0.9.5, via proptest; 0.4.3 under tempfile, via insta, proptest and rusty-fork |
-| windows-sys | 0.60.2, 0.61.2 | 0.60.2 under notify; 0.61.2 under rustix, mio, socket2, clap's anstream/anstyle-wincon, and ignore/walkdir's winapi-util |
+| bitflags | 1.3.2, 2.13.2 | 1.3.2 used only for the Unix PTY tests (portable-pty 0.9.0); 2.13.2 under notify, nix and exacl |
 
 Impact is a slightly larger binary. No advisory is caused by duplication.
 

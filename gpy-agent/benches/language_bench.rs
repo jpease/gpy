@@ -274,7 +274,7 @@ fn bench_language_detect_realistic(c: &mut Criterion) {
         });
     });
 
-    // The path the agent, the one-shot fallback and the wizard call: content
+    // The path the agent and the one-shot fallback call: content
     // mode inside a git-marked directory, so the walk really runs. The marker
     // is a bare `.git` directory because `find_worktree_root` only checks that
     // it exists. Budget: benchmarks/perf-budgets.json (`language_detection_bounded`, a ratio to `lang_detect_5k`).

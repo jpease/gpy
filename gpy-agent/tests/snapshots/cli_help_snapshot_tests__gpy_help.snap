@@ -30,7 +30,7 @@ Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Getting started: `gpy setup`, then `gpy doctor`. Customize: `gpy config wizard`.
+Getting started: `gpy setup`, then `gpy doctor`. Customize: `gpy theme use`, `gpy palette use`, `gpy enable`.
 
 Exit status: 0 success; 1 failure (one `Error:` line on stderr); 2 usage error.
 status: 0 running (or busy); 3 not running; 4 not answering or unknown.

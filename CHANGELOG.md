@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fewer dependencies: the agent daemonizes through `nix` instead of the `fork` crate, the released-theme hashes `gpy setup` checks use an in-tree SHA-256 instead of `sha2` (8 crates), and process start times (for spotting a recycled shell PID) come from `/proc` on Linux and `proc_pidinfo` on macOS instead of `sysinfo`, about 100× faster per lookup. `gpy uninstall` asks `ps` whether a leftover 0.8-era supervisor PID is still that supervisor.
 - The idle agent uses about 1 MB less memory (9.4 → 8.4 MB RSS on a 16-core Mac): its async runtime runs two worker threads instead of one per core, and each file watcher's event queue grows as events arrive instead of reserving room for 4096 up front.
 
+### Removed
+- **Breaking:** `gpy config wizard`, the interactive full-screen configuration editor, is gone, and with it the `ratatui` and `crossterm` dependencies. Pick a theme, palette and segments with `gpy theme use <name>`, `gpy palette use <name>` and `gpy enable`/`gpy disable <segment>`; change styles by editing an overlay from `gpy theme new <name>` or `gpy theme save` (`docs/user/theme-customization.md`). Theme files the wizard wrote keep loading, and `gpy theme rebase` still slims a full copy it left.
+
 ## [0.14.0] - 2026-12-04
 
 ### Added

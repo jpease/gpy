@@ -2,7 +2,7 @@
 
 # Theme Customization
 
-How to change the way your GPY prompt looks, from the interactive wizard to hand-editing a theme file.
+How to change the way your GPY prompt looks, from switching themes and palettes to hand-editing a theme file.
 
 ---
 
@@ -20,37 +20,22 @@ How to change the way your GPY prompt looks, from the interactive wizard to hand
 
 Theme precedence is user (`~/.config/gpy/themes/`) > plugin > builtin (`default`, `text`, `starship`).
 
-- **[Recommended: an overlay](#recommended-an-overlay)** — run the wizard or `gpy theme new <name>`, which write an overlay, and edit that overlay:
-  - [1. Easiest: the interactive wizard](#1-easiest-the-interactive-wizard) — no file editing at all.
-  - [4. Light hand-editing](#4-light-hand-editing) — extend an existing theme, tweak a few fields.
+- **[Recommended: an overlay](#recommended-an-overlay)** — run `gpy theme new <name>` (or `gpy theme save`), which writes an overlay, and edit that overlay:
+  - [1. Light hand-editing](#1-light-hand-editing) — extend an existing theme, tweak a few fields.
 - **[Other ways](#other-ways)** — alternatives for specific needs:
-  - [3. Palettes as the color layer](#3-palettes-as-the-color-layer) — for colour only.
-  - [2. Quick swaps via CLI](#2-quick-swaps-via-cli) — `theme use --force` for layout.
+  - [2. Palettes as the color layer](#2-palettes-as-the-color-layer) — for colour only.
+  - [3. Quick swaps via CLI](#3-quick-swaps-via-cli) — `theme use --force` for layout.
   - [Already using Starship?](#already-using-starship) — `theme import` for Starship users.
   - [Your copy of a builtin theme after an upgrade](#your-copy-of-a-builtin-theme-after-an-upgrade) — `--full` copies for a frozen theme.
-- **[5. Going further](#5-going-further)** — the full schema and copy-paste recipes.
+- **[4. Going further](#4-going-further)** — the full schema and copy-paste recipes.
 
 ---
 
 ## Recommended: an overlay
 
-The recommended path for customising a prompt is to run the interactive wizard or `gpy theme new <name>`, which write an overlay file (`~/.config/gpy/themes/<name>.toml` extending a base theme), and edit that overlay. Overlays keep only your overrides in the file while inheriting fixes and additions from the base theme when GPY upgrades.
+The recommended path for customising a prompt is to run `gpy theme new <name>` (or `gpy theme save`), which writes an overlay file (`~/.config/gpy/themes/<name>.toml` extending a base theme), and edit that overlay. Overlays keep only your overrides in the file while inheriting fixes and additions from the base theme when GPY upgrades.
 
-### 1. Easiest: the interactive wizard
-
-```bash
-gpy config wizard
-```
-
-A full-screen TUI with three pickers — Theme, Palette, Segments — plus a live preview of the resulting prompt that updates as you move the cursor. Nothing is written to disk until you save.
-
-`Tab` moves between the three pickers, the arrow keys move the cursor, `Space`/`Enter` selects or toggles, `s` saves and `q` quits. Highlighting the `clock`, `duration`, `language`, `directory` or `git` segment enables keys for its options, and `?` lists every key that applies. The full key map is in the [CLI Reference](cli-reference.md#gpy-config-wizard).
-
-This is the fastest way to try combinations — pick a theme, cycle palettes over it, toggle segments on/off, and watch the preview — before touching any TOML.
-
----
-
-### 4. Light hand-editing
+### 1. Light hand-editing
 
 Once you want something a built-in theme/palette combination can't give you — one different icon, one segment recolored — start a theme of your own that builds on an existing one instead of authoring one from scratch.
 
@@ -72,7 +57,7 @@ extends = "starship"
 
 Add only the keys you want to change; everything else comes from the base, including later fixes to it when you upgrade GPY. Tables merge key by key, so `[segments.clock]` with one `time_format` line keeps every other clock key of the base. To remove a key of the base, list it in `unset` (`unset = ["segments.character.format"]`). If the base is a plugin theme, the output names the plugin: removing or disabling it leaves your theme unable to load.
 
-To customize a theme under its own name, `gpy theme save` with that theme active writes a self-named overlay (`starship.toml` with `extends = "starship"`), which still receives the builtin's updates; `gpy config wizard` does the same for the options it edits. (For frozen copies that do not inherit from a base, see [Frozen copies (`--full`)](#your-copy-of-a-builtin-theme-after-an-upgrade) under Other ways.)
+To customize a theme under its own name, `gpy theme save` with that theme active writes a self-named overlay (`starship.toml` with `extends = "starship"`), which still receives the builtin's updates;. (For frozen copies that do not inherit from a base, see [Frozen copies (`--full`)](#your-copy-of-a-builtin-theme-after-an-upgrade) under Other ways.)
 
 Open the file in your editor:
 
@@ -178,7 +163,7 @@ Other ways to customize the prompt, in order of when to reach for them:
 3. **`theme import` for Starship users**: use `theme import` when migrating from Starship to convert an existing `starship.toml` into a matching GPY theme and palette.
 4. **`--full` copies for a frozen theme**: use a full copy (`--full`) when you want a completely independent, frozen theme that will not receive upstream updates when GPY is upgraded.
 
-### 3. Palettes as the color layer
+### 2. Palettes as the color layer
 
 Use a palette when you want to change colours without altering prompt structure or segment templates.
 
@@ -236,9 +221,9 @@ If the derived name would be unsafe (e.g. contains path separators), the import 
 
 ---
 
-### 2. Quick swaps via CLI
+### 3. Quick swaps via CLI
 
-Use `theme use --force` when you want to adopt a built-in theme's recommended segment layout, directory display, and palette in one step. If you already know which built-in theme or palette you want, skip the wizard and set it directly. Both commands update `config.toml` and reload the running agent.
+Use `theme use --force` when you want to adopt a built-in theme's recommended segment layout, directory display, and palette in one step. If you already know which built-in theme or palette you want, set it directly. Both commands update `config.toml` and reload the running agent.
 
 ```bash
 # Themes
@@ -290,7 +275,7 @@ gpy theme save mytheme --full
 
 `--full` writes the whole theme: the base's file verbatim when the base is a full theme, or the merged result when it is an overlay.
 
-A **full** file `~/.config/gpy/themes/<name>.toml` (one without `extends`) with the name of a builtin theme (`default`, `text`, `starship`) completely replaces the builtin, so it keeps its old keys while the builtin moves on. Older GPY versions wrote such copies from `gpy config wizard`, `gpy theme new` and `gpy theme save`; today these write overlays (above), which hold only your changes and pick up the builtin's updates. A stale copy can fail to load after an upgrade (the 0.7 release moved `show_always`/`trim_at` and the `format` keys of `username` and `hostname` out of the theme). These commands deal with it, none of which overwrites a copy without a backup:
+A **full** file `~/.config/gpy/themes/<name>.toml` (one without `extends`) with the name of a builtin theme (`default`, `text`, `starship`) completely replaces the builtin, so it keeps its old keys while the builtin moves on. GPY 0.14 and earlier wrote such copies from `gpy config wizard` (since removed), `gpy theme new` and `gpy theme save`; today these write overlays (above), which hold only your changes and pick up the builtin's updates. A stale copy can fail to load after an upgrade (the 0.7 release moved `show_always`/`trim_at` and the `format` keys of `username` and `hostname` out of the theme). These commands deal with it, none of which overwrites a copy without a backup:
 
 ```bash
 gpy theme diff starship     # '-' = only in the builtin, '+' = only in your copy
@@ -321,7 +306,7 @@ Every key a theme accepts under `[ui]`. These are theme keys, not `config.toml` 
 
 ---
 
-## 5. Going further
+## 4. Going further
 
 To design a theme from scratch, style every git state bucket, or theme a plugin segment, use these:
 
@@ -337,5 +322,5 @@ For what every `config.toml` key does (as opposed to theme-file fields), see [Co
 - [Migrating from Starship](migrating-from-starship.md) — switching from Starship: what carries over, config layout differences, and common pitfalls.
 - [Configuration Reference](configuration-reference.md) — every `config.toml` key, type, default, and range.
 - [Configuration Examples](configuration-examples.md) — task-oriented cookbook of copy-paste config/theme snippets.
-- [CLI Reference](cli-reference.md) — complete `gpy` command reference, including `gpy theme`/`gpy palette` subcommands and `gpy config wizard`.
+- [CLI Reference](cli-reference.md) — complete `gpy` command reference, including `gpy theme`/`gpy palette` subcommands.
 - [Create a Theme](../dev/create-theme.md) — the full theme-file schema for authoring a theme from scratch.

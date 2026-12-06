@@ -112,9 +112,6 @@ notify = { version = "9.0", features = ["macos_fsevent"] }
 # .gitignore matching for the watcher and the language-detection walk.
 ignore = "0.4"
 
-ratatui = "0.30"
-crossterm = "0.29"
-
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
@@ -144,7 +141,7 @@ jiff = { version = "1.1.0", default-features = false, features = [
 exacl = "0.13"
 
 [target."cfg(unix)".dev-dependencies]
-# PTY-backed `init` and wizard tests.
+# PTY-backed `init` tests.
 portable-pty = "0.9"
 
 [features]

@@ -31,7 +31,7 @@ struct Cli {
 /// The top-level `after_help`: a getting-started pointer above the exit-status summary.
 fn gpy_after_help() -> String {
     format!(
-        "Getting started: `gpy setup`, then `gpy doctor`. Customize: `gpy config wizard`.\n\n{}",
+        "Getting started: `gpy setup`, then `gpy doctor`. Customize: `gpy theme use`, `gpy palette use`, `gpy enable`.\n\n{}",
         commands::exit_codes::GPY_SUMMARY_HELP
     )
 }
@@ -414,8 +414,6 @@ enum ConfigAction {
     },
     /// Open the config file in your editor
     Open,
-    /// Launch the interactive configuration wizard (theme, palette, segments, live preview)
-    Wizard,
 }
 
 /// Output format for `gpy debug paths`.
@@ -539,7 +537,6 @@ fn run_config(action: ConfigAction) -> Result<()> {
         ConfigAction::Get { key } => commands::config::get(&key),
         ConfigAction::Set { key, value } => commands::config::set(&key, &value),
         ConfigAction::Open => commands::config::open(),
-        ConfigAction::Wizard => commands::wizard::run(),
     }
 }
 
