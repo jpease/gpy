@@ -1,7 +1,7 @@
 //! The colour-depth downgrade must match the shared vectors
 //! (`tests/fixtures/color_depth_vectors.tsv`): a 24-bit colour as the encoder
 //! writes it, fitted to each depth by `downgrade_sgr`, the one implementation
-//! `gpy prompt`, `gpy-agent oneshot` and the wizard's preview share.
+//! `gpy prompt` and `gpy-agent oneshot` share.
 
 use gpy_agent::formatter::{ColorDepth, PromptDialect, downgrade_sgr};
 use gpy_agent::template::{Color, Span, SpanKind, Style};

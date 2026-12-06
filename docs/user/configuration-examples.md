@@ -161,4 +161,4 @@ text_color = "black"
 - [Configuration Reference](configuration-reference.md) — every `config.toml` key, type, default, and valid range.
 - [Advanced Configuration](advanced-configuration.md) — environment variables, performance tuning, security settings, and troubleshooting.
 - [Create a Theme](../dev/create-theme.md) — the full theme-file schema, including the git segment's 6-bucket color-state model.
-- [Theme Customization](theme-customization.md) — wizard, palettes, and hand-editing a theme.
+- [Theme Customization](theme-customization.md) — palettes and hand-editing a theme.

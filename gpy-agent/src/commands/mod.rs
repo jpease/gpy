@@ -82,5 +82,3 @@ pub mod uninstall;
 pub mod utils;
 /// Shared resolve/validate/report plumbing for theme and palette validation.
 pub mod validation;
-/// Interactive configuration wizard (`gpy config wizard`).
-pub mod wizard;

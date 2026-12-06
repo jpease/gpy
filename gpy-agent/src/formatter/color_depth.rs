@@ -3,8 +3,7 @@
 //! The encoder always writes 24-bit colour, so the agent's instant cache and
 //! its replies never depend on the terminal that started it (#1265). What
 //! prints to a terminal fits its whole output to that terminal once, with
-//! [`downgrade_sgr`]: `gpy prompt` and `gpy-agent oneshot`. The wizard's
-//! preview fits its colours with the same maths. The conversions match
+//! [`downgrade_sgr`]: `gpy prompt` and `gpy-agent oneshot`. The conversions match
 //! `tests/fixtures/color_depth_vectors.tsv`.
 
 use super::style_encoder::{push_separator, push_u8};

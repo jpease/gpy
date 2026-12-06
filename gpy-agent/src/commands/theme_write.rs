@@ -5,7 +5,7 @@
 //! they write the effective theme as a full file instead: the base's raw
 //! source when it is a full theme, the merged result when it is an overlay.
 //!
-//! Every write, here and by `gpy config wizard`, is first loaded as the file
+//! Every write here is first loaded as the file
 //! it will become ([`check_write`]); when that fails nothing is written.
 
 use super::output;

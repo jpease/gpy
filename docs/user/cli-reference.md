@@ -58,7 +58,6 @@ gpy config list [filter]     # List config keys, optionally by prefix
 gpy config get <key>         # Get a config value
 gpy config set <key> <value> # Set a config value
 gpy config open              # Open the config file in your editor
-gpy config wizard            # Launch the interactive configuration wizard
 
 # Diagnostics
 gpy doctor                   # Run health checks
@@ -652,7 +651,7 @@ gpy theme migrate starship
 
 Rewrite a modified full copy of a theme as an overlay: a file with `extends = "<base>"` that holds only the keys you changed, so it receives every later fix to the keys it does not set.
 
-The copy and the base are compared by their effective values, not their text, so a copy written by the wizard of an older GPY (every default spelled out, language keys as nested tables) compares like a hand-written one. A key whose value is only the default its segment applies anyway (for example `show_seconds = false`) counts as unset. Each key your file sets is dropped when it equals the base and kept otherwise, in your file's spelling and with its comments. Keys GPY ignores are dropped and listed.
+The copy and the base are compared by their effective values, not their text, so a copy written by the configuration wizard of GPY 0.14 and earlier (every default spelled out, language keys as nested tables) compares like a hand-written one. A key whose value is only the default its segment applies anyway (for example `show_seconds = false`) counts as unset. Each key your file sets is dropped when it equals the base and kept otherwise, in your file's spelling and with its comments. Keys GPY ignores are dropped and listed.
 
 Keys the base has but your copy lacks are inherited from the base afterwards, because the copy cannot tell a key added upstream (which you should now receive) from one you deleted. They are listed at the highest level that is missing (a whole `[segments.hostname]` table, or `segments.clock.open`, not each key inside). `--unset-missing` writes one `unset` entry for each of them instead, for keys you removed on purpose. Without it, `rebase` never writes `unset`.
 
@@ -882,7 +881,7 @@ Disabled clock segment
 
 List all available segments and their current status.
 
-Shows which segments the prompt will actually render (`x`) and which it won't ( ). A segment shows `x` when it is listed in `ui.enabled_segments`. `gpy config wizard` starts its segment checkboxes from the same rule.
+Shows which segments the prompt will actually render (`x`) and which it won't ( ). A segment shows `x` when it is listed in `ui.enabled_segments`.
 
 Each row also names the segment's owner: `gpy-core` for the built-in segments, or the plugin id with `(bundled)` or `(user)` for a plugin's segments. `default` marks a segment that a fresh config enables (`ui.enabled_segments` by default).
 
@@ -1071,83 +1070,6 @@ Created config: /home/user/.config/gpy/config.toml
 
 ---
 
-#### `gpy config wizard`
-
-Launch an interactive TUI for picking a theme, palette, and enabled segments, with a live preview of the resulting prompt rendered as you navigate.
-
-Keys (inside the wizard, `?` lists the ones that apply to the current view):
-
-| Key | When | Action |
-|---|---|---|
-| `Tab` | browsing, filtering | next section |
-| `Shift+Tab` | browsing, filtering | previous section |
-| `Up` / `Left` | browsing, filtering | previous item |
-| `Down` / `Right` | browsing, filtering | next item |
-| `Space` / `Enter` | browsing, filtering | select/toggle |
-| `/` | browsing | filter all sections |
-| `?` | browsing | help |
-| `s` | browsing | save and exit |
-| `q` / `Esc` | browsing | quit |
-| `[` | browsing, `directory` highlighted | previous display style |
-| `]` | browsing, `directory` highlighted | next display style |
-| `[` / `]` | browsing, `language` highlighted | switch icon/text display |
-| `v` | browsing, `language` highlighted | show/hide versions |
-| `[` / `]` | browsing, `clock` highlighted | switch 12h/24h time |
-| `:` | browsing, `clock` highlighted | show/hide seconds |
-| `m` | browsing, `duration` highlighted | show/hide milliseconds |
-| `b` | browsing, `git` highlighted | show/hide branch |
-| `a` | browsing, `git` highlighted | show/hide ahead/behind |
-| `t` | browsing, `git` highlighted | show/hide stash |
-| `Esc` | filtering | clear and leave filter |
-| `Backspace` | filtering | delete last filter character |
-| `Up` | help open | scroll up |
-| `Down` | help open | scroll down |
-| `?` / `Esc` | help open | close help |
-| `y` / `Y` | discard prompt | discard changes and quit |
-
-`Ctrl+C` quits like `q` (asks to discard when there are unsaved changes; at the prompt it discards). Other `Ctrl`/`Alt` chords are ignored. SIGINT, SIGTERM and SIGHUP exit without saving and restore the terminal. `Space`/`Enter` selects the highlighted theme or palette, or toggles the highlighted segment. The filter narrows all three sections at once; while filtering, any other character is added to the filter. Quitting with unsaved changes asks `Discard changes and quit? [y/N]`; any key other than `y`/`Y` returns to the wizard. The `language` and `directory` options are saved to `config.toml`; the `clock`, `duration` and `git` options are saved to the selected theme's file in `~/.config/gpy/themes/`.
-
-Only theme options whose value you changed are written; an option toggled back to where it started writes nothing. For a builtin or plugin theme, the wizard writes a self-named overlay holding just those keys (for example `starship.toml` with `extends = "starship"` and `[segments.clock]` `show_seconds = true`), so the theme keeps receiving updates. In an existing overlay it sets each changed key, or removes it when it now equals the theme the overlay extends, and drops an `unset` entry for exactly that key; comments are kept. In a full theme file it sets the changed keys in place and suggests `gpy theme rebase`. The file is loaded before it is written; if it would not load, nothing is saved.
-
-Saving validates before anything is written and writes only the settings you changed in the wizard. A git error or timeout drops only the git part of the preview (`git.timeout_seconds` applies), and the language preview follows theme and `show_versions` changes. Changes are only written on save; quitting without saving leaves the existing configuration and theme files untouched.
-
-After the wizard leaves the full-screen view, `s` prints `Saved theme edits to <path>` (when a theme file was written) and `Saved configuration to <path>` on the normal screen, followed by an `Agent not reloaded` warning only when a running agent rejected the config or did not answer. Quitting without saving prints nothing.
-
-Selecting a user theme that fails to load keeps the wizard open: the selection stays on the previous theme and the Detail panel shows `Cannot select theme "<name>": <reason>` (naming the file) until the next key press. A configured theme that fails to load at startup still aborts the wizard.
-
-**Example:**
-```bash
-gpy config wizard
-```
-
-**Output (illustrative):**
-```text
-┌ Theme ───────────────────────────────────┐┌ Detail ──────────────────────────┐
-│[x] default                               ││default                           │
-│( ) starship                              ││                                  │
-└──────────────────────────────────────────┘│Currently selected.               │
-┌ Palette ─────────────────────────────────┐│Selected value: default           │
-│[x] default                               ││Matches the startup config.       │
-│( ) nord                                  ││                                  │
-│( ) catppuccin-mocha                      ││                                  │
-└──────────────────────────────────────────┘│                                  │
-┌ Segments ([Space/Enter] to toggle) ──────┐│                                  │
-│[x] directory                             ││                                  │
-│[x] git                                   ││                                  │
-│[x] language                              ││                                  │
-│( ) duration                              ││                                  │
-│[x] status                                ││                                  │
-└──────────────────────────────────────────┘└──────────────────────────────────┘
-┌ Preview ─────────────────────────────────────────────────────────────────────┐
-│~/code/gpy on main via rust 1.80.0 ✔                                          │
-│❯                                                                             │
-└──────────────────────────────────────────────────────────────────────────────┘
-[?] help  [s] save and exit  [q/Esc] quit
-```
-
-The highlighted row is shown in reverse video; the Detail panel describes it. On narrow terminals Detail stacks below the lists. The Preview draws up to three detected languages, as the prompt does.
-
----
 
 ### Diagnostics
 

@@ -3,7 +3,7 @@
 //!
 //! The copy and the base are compared as normalised typed values,
 //! `N(Table::try_from(theme))` (see [`normalised_table`]), never as raw text:
-//! a wizard copy holds every serde default and nested language tables, the
+//! a copy written by the old `gpy config wizard` holds every serde default and nested language tables, the
 //! builtins write few keys and flat language keys. Each key the copy's file
 //! sets is dropped when its normalised value equals the base's and kept in the
 //! file's own spelling, with its comments, otherwise. Paths where the two

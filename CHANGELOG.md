@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-06
+
 ### Changed
 - The minimum supported Rust version is 1.100 (was 1.99), and the toolchain pin is Rust 1.100.1.
 - `gpy prompt` parses only its own arguments instead of the whole CLI, saving about 0.05 ms and 300 KiB of peak memory per prompt; any argument error still prints the full CLI's message.
-- Fewer dependencies: the agent daemonizes through `nix` instead of the `fork` crate, the released-theme hashes `gpy setup` checks use an in-tree SHA-256 instead of `sha2` (8 crates), and process start times (for spotting a recycled shell PID) come from `/proc` on Linux and `proc_pidinfo` on macOS instead of `sysinfo`, about 100× faster per lookup. `gpy uninstall` asks `ps` whether a leftover 0.8-era supervisor PID is still that supervisor.
+- Fewer dependencies (#172, #173, #174): `fork`, `sha2` and `sysinfo` are replaced by in-tree code; process start times (spotting a recycled shell PID) are read about 100× faster. `gpy uninstall` asks `ps` whether a leftover 0.8-era supervisor PID is still that supervisor.
 - The idle agent uses about 1 MB less memory (9.4 → 8.4 MB RSS on a 16-core Mac): its async runtime runs two worker threads instead of one per core, and each file watcher's event queue grows as events arrive instead of reserving room for 4096 up front.
+
+### Removed
+- **Breaking:** `gpy config wizard`, the interactive full-screen configuration editor, is gone, and with it the `ratatui` and `crossterm` dependencies. Pick a theme, palette and segments with `gpy theme use <name>`, `gpy palette use <name>` and `gpy enable`/`gpy disable <segment>`; change styles by editing an overlay from `gpy theme new <name>` or `gpy theme save` (`docs/user/theme-customization.md`). Theme files the wizard wrote keep loading, and `gpy theme rebase` still slims a full copy it left.
 
 ## [0.14.0] - 2026-12-04
 
@@ -1299,7 +1304,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
 [0.12.2]: https://github.com/jpease/gpy/releases/tag/v0.12.2

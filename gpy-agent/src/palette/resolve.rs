@@ -33,7 +33,7 @@ pub fn active_palette(config: &Config) -> Palette {
     palette_by_name(config.ui.palette.as_str())
 }
 
-/// Build a [`Palette`] for an arbitrary `name` (e.g. wizard preview); the
+/// Build a [`Palette`] for an arbitrary `name`; the
 /// builtin default palette on load failure (warned).
 #[must_use]
 pub fn palette_by_name(name: &str) -> Palette {
