@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Language detection no longer depends on `gengo-language` (#171): its matcher tables are generated into the source tree (`scripts/gen-language-table.py`), which drops `gengo-language`, `glob`, `regex`, `serde_yaml` and the unmaintained `unsafe-libyaml` from the build. Detection results are unchanged.
+
 ## [0.15.0] - 2026-12-06
 
 ### Changed
