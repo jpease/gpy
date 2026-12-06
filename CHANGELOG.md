@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The minimum supported Rust version is 1.100 (was 1.99), and the toolchain pin is Rust 1.100.1.
 - `gpy prompt` parses only its own arguments instead of the whole CLI, saving about 0.05 ms and 300 KiB of peak memory per prompt; any argument error still prints the full CLI's message.
 - Fewer dependencies: the agent daemonizes through `nix` instead of the `fork` crate, the released-theme hashes `gpy setup` checks use an in-tree SHA-256 instead of `sha2` (8 crates), and process start times (for spotting a recycled shell PID) come from `/proc` on Linux and `proc_pidinfo` on macOS instead of `sysinfo`, about 100× faster per lookup. `gpy uninstall` asks `ps` whether a leftover 0.8-era supervisor PID is still that supervisor.
+- The idle agent uses about 1 MB less memory (9.4 → 8.4 MB RSS on a 16-core Mac): its async runtime runs two worker threads instead of one per core, and each file watcher's event queue grows as events arrive instead of reserving room for 4096 up front.
 
 ## [0.14.0] - 2026-12-04
 

@@ -23,6 +23,9 @@ const START_LOCK_WAIT_MAX: Duration = Duration::from_secs(10);
 /// `spawn_blocking` scan must not hang exit.
 const RUNTIME_SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(5);
 
+/// Async worker threads in the daemon's runtime.
+const AGENT_WORKER_THREADS: usize = 2;
+
 /// Take the exclusive per-socket start lock (`<socket>.lock`), held across
 /// check → evict → fork → bind. The forked daemon inherits the lock and drops
 /// it once bound; the wait is bounded so a hung daemon cannot block later
@@ -335,7 +338,13 @@ fn enter_daemon() -> Result<tokio::runtime::Runtime> {
         )));
     }
 
-    tokio::runtime::Runtime::new()
+    // Two workers, not one per core: the workers only move IPC bytes and
+    // timers, while git scans and other slow work run on the blocking pool.
+    // Each idle worker costs ~20 KB of memory.
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(AGENT_WORKER_THREADS)
+        .enable_all()
+        .build()
         .map_err(|e| Error::agent(format!("cannot create the async runtime: {e}")))
 }
 
