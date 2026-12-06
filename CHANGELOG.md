@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The minimum supported Rust version is 1.100 (was 1.99), and the toolchain pin is Rust 1.100.1.
+- `gpy prompt` parses only its own arguments instead of the whole CLI, saving about 0.05 ms and 300 KiB of peak memory per prompt; any argument error still prints the full CLI's message.
+- Two dependencies fewer: the agent daemonizes through `nix` instead of the `fork` crate, and the released-theme hashes `gpy setup` checks use an in-tree SHA-256 instead of `sha2` (8 crates).
 
 ## [0.14.0] - 2026-12-04
 
