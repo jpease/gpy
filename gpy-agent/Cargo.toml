@@ -104,10 +104,6 @@ serde_json = "1.0"
 toml = "1.2"
 toml_edit = "0.25"
 
-# Stable content hashes of released builtin themes: `gpy setup` retires user
-# copies with no edits. RustCrypto, MIT OR Apache-2.0.
-sha2 = "0.11"
-
 # Matcher tables only; `gengo` itself is not used because `Gengo::analyze`
 # reads every file in the tree (too slow for the prompt) and pulls in gix.
 gengo-language = "0.15"
@@ -121,8 +117,8 @@ crossterm = "0.29"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
-fork = "0.12"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
+# `feature`: `sysconf(CLK_TCK)` for Linux process start times.
 nix = { version = "0.32", features = [
   "signal",
   "process",
@@ -130,6 +126,7 @@ nix = { version = "0.32", features = [
   "user",
   "socket",
   "resource",
+  "feature",
 ] }
 # Local time for the Fish clock `gpy prompt fish` draws (#1247).
 jiff = { version = "1.1.0", default-features = false, features = [
@@ -137,9 +134,6 @@ jiff = { version = "1.1.0", default-features = false, features = [
   "tz-system",
   "tzdb-zoneinfo",
 ] }
-# Process start time, so a recycled PID is never signaled; the crate forbids
-# unsafe and macOS has no /proc.
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # No Windows dependencies: Windows builds the CLI only; IPC is Unix-socket only.
 

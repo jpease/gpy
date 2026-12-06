@@ -373,66 +373,101 @@ fn stop_supervisor(runtime: &Path) {
     drop(fs::remove_file(&pidfile));
 }
 
+/// One PID as `ps` sees it.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum PsView {
+    /// `ps` could not run or answer.
+    Unavailable,
+    /// No such process, or a zombie: it has exited, and only its parent has
+    /// yet to collect it.
+    Gone,
+    /// Running, with this command line.
+    Running(String),
+}
+
+/// Longest one `ps` call may take.
+#[cfg(unix)]
+const PS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `pid`'s state and full command line from `/bin/ps`.
+#[cfg(unix)]
+fn ps_view(pid: i32) -> PsView {
+    let mut command = std::process::Command::new("/bin/ps");
+    command
+        .args([
+            "-ww",
+            "-o",
+            "stat=",
+            "-o",
+            "command=",
+            "-p",
+            &pid.to_string(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    crate::process::spawn_in_own_process_group(&mut command);
+    let Ok(output) = command
+        .spawn()
+        .map_err(crate::process::WaitError::Io)
+        .and_then(|child| crate::process::wait_with_timeout(child, PS_TIMEOUT))
+    else {
+        return PsView::Unavailable;
+    };
+    parse_ps_line(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// [`PsView`] from `ps -o stat= -o command=` output: empty for no process.
+#[cfg(unix)]
+fn parse_ps_line(stdout: &str) -> PsView {
+    let line = stdout.trim();
+    if line.is_empty() || line.starts_with('Z') {
+        return PsView::Gone;
+    }
+    let command = line
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, command)| command.trim_start());
+    PsView::Running(command.to_owned())
+}
+
 /// SIGTERM `pid` (SIGKILL after two seconds) when it runs the supervisor loop.
 #[cfg(unix)]
 fn stop_if_supervisor(raw_pid: i32, pidfile: &Path) {
     use nix::sys::signal::{Signal, kill};
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
-    let Ok(unsigned) = u32::try_from(raw_pid) else {
-        return;
+    let is_supervisor = match ps_view(raw_pid) {
+        // Without `ps` the PID cannot be confirmed as ours.
+        PsView::Unavailable => {
+            output::plain(format_args!(
+                "Could not read the process table; leaving PID {raw_pid} in {} alone",
+                pidfile.display()
+            ));
+            return;
+        }
+        PsView::Gone => return,
+        PsView::Running(command) => command.contains(SUPERVISOR_MARKER),
     };
-    let pid = Pid::from_u32(unsigned);
-    // Without the process table the PID cannot be confirmed as ours.
-    let Ok(mut system) = System::new() else {
+    if !is_supervisor {
         output::plain(format_args!(
-            "Could not read the process table; leaving PID {raw_pid} in {} alone",
+            "PID {raw_pid} in {} is not a GPY supervisor; leaving it alone",
             pidfile.display()
         ));
         return;
-    };
-    // The command line is not collected unless asked for.
-    let refresh = |sys: &mut System| {
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-        );
-    };
-    // A zombie has exited; only its parent has yet to collect it.
-    let running = |sys: &System| {
-        sys.process(pid)
-            .is_some_and(|process| process.status() != ProcessStatus::Zombie)
-    };
-
-    refresh(&mut system);
-    let is_supervisor = system.process(pid).is_some_and(|process| {
-        process
-            .cmd()
-            .iter()
-            .any(|arg| arg.to_string_lossy().contains(SUPERVISOR_MARKER))
-    });
-    if !is_supervisor {
-        if running(&system) {
-            output::plain(format_args!(
-                "PID {raw_pid} in {} is not a GPY supervisor; leaving it alone",
-                pidfile.display()
-            ));
-        }
-        return;
     }
+    // A confirmed supervisor counts as running until `ps` says it is gone.
+    let running = || ps_view(raw_pid) != PsView::Gone;
     let target = nix::unistd::Pid::from_raw(raw_pid);
     if kill(target, Signal::SIGTERM).is_err() {
         return;
     }
     for _ in 0_u8..20_u8 {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        refresh(&mut system);
-        if !running(&system) {
+        if !running() {
             break;
         }
     }
-    if running(&system) {
+    if running() {
         kill(target, Signal::SIGKILL).ok();
     }
     output::plain(format_args!("Stopped supervisor process {raw_pid}"));
@@ -656,5 +691,21 @@ fn remove_config(config_dir: &Path, purge: bool, tally: &mut Tally) {
                 super::utils::shell_quote(config_dir)
             ));
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{PsView, parse_ps_line};
+
+    #[test]
+    fn ps_output_maps_to_process_state() {
+        assert_eq!(parse_ps_line(""), PsView::Gone, "no such process");
+        assert_eq!(parse_ps_line("Z+   (sh)\n"), PsView::Gone, "zombie");
+        assert_eq!(
+            parse_ps_line("Ss   sh -c sleep 60; : __gpy_agent_supervisor_loop\n"),
+            PsView::Running("sh -c sleep 60; : __gpy_agent_supervisor_loop".to_owned())
+        );
+        assert_eq!(parse_ps_line("S\n"), PsView::Running(String::new()));
     }
 }

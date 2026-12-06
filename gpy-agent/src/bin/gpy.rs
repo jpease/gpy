@@ -7,6 +7,13 @@ use clap::{CommandFactory, Parser, Subcommand};
 use gpy_agent::{Result, VERSION, commands};
 use std::process::ExitCode;
 
+// Under `gpy/`: a file directly in `src/bin/` would become its own binary.
+#[cfg(unix)]
+#[path = "gpy/prompt_cli.rs"]
+mod prompt_cli;
+#[cfg(unix)]
+use prompt_cli::PromptCmd;
+
 /// Manage the GPY prompt for Bash, Fish and Zsh
 #[derive(Parser, Debug)]
 #[command(
@@ -55,38 +62,7 @@ enum Commands {
     /// is exiting: unregister it and print nothing.
     #[cfg(unix)]
     #[command(hide = true)]
-    Prompt {
-        /// Shell to render for
-        #[arg(value_enum)]
-        shell: gpy_agent::prompt::Dialect,
-        /// Exit status of the last command
-        #[arg(long, allow_negative_numbers = true, default_value_t = 0)]
-        status: i32,
-        /// Duration of the command that just ran, in milliseconds (omit when
-        /// none ran)
-        #[arg(long)]
-        duration_ms: Option<u64>,
-        /// PID of the shell (names its session and refresh-throttle stamps)
-        #[arg(long)]
-        pid: u32,
-        /// A token that changes with every command the shell ran
-        #[arg(long, default_value = "")]
-        cmd: String,
-        /// A token the shell integration draws once when it loads: another
-        /// one at the same PID is a new shell (`exec`, a recycled PID)
-        #[arg(long, default_value = "")]
-        instance: String,
-        /// The shell's version, for its registration with the agent
-        #[arg(long, default_value = "")]
-        shell_version: String,
-        /// Epoch microseconds just before the shell ran `gpy`; read only
-        /// under `GPY_PROFILE`, to time this process's startup
-        #[arg(long)]
-        hook_start_us: Option<u64>,
-        /// The shell is exiting: unregister it and print nothing
-        #[arg(long)]
-        exit: bool,
-    },
+    Prompt(PromptCmd),
 
     /// Manage themes
     Theme {
@@ -581,26 +557,6 @@ fn run_debug(action: DebugAction) -> Result<()> {
     }
 }
 
-/// `gpy prompt <shell>`: print the prompt.
-///
-/// # Errors
-/// Propagates theme loading and stdout failures.
-#[cfg(unix)]
-fn run_prompt(
-    dialect: gpy_agent::prompt::Dialect,
-    args: gpy_agent::prompt::PromptArgs,
-    shell_version: &str,
-) -> Result<ExitCode> {
-    let rendered = gpy_agent::prompt::render(dialect, args, shell_version)?;
-    let mut out = rendered.prompt;
-    if dialect != gpy_agent::prompt::Dialect::Bash {
-        out.push('\u{1f}');
-        out.push_str(&rendered.tail);
-    }
-    std::io::Write::write_all(&mut std::io::stdout().lock(), out.as_bytes())?;
-    Ok(ExitCode::SUCCESS)
-}
-
 /// `gpy setup`, or only the icon re-detection with `--redetect-icons`.
 ///
 /// # Errors
@@ -695,6 +651,10 @@ fn main() -> ExitCode {
     gpy_agent::git::native::NativeGitBackend::disable_untracked_cache_setup();
     let default_hook = std::panic::take_hook();
     gpy_agent::error::install_broken_pipe_hook(move |info| default_hook(info));
+    #[cfg(unix)]
+    if let Some(prompt) = prompt_cli::parse_fast() {
+        return gpy_agent::error::report(prompt_cli::run(prompt));
+    }
     let cli = Cli::parse();
 
     gpy_agent::error::report(run(cli.command))
@@ -721,31 +681,7 @@ fn run(command: Commands) -> Result<ExitCode> {
         Commands::Config { action } => run_config(action)?,
         Commands::Doctor { verbose } => commands::doctor::run(verbose)?,
         #[cfg(unix)]
-        Commands::Prompt {
-            shell,
-            status,
-            duration_ms,
-            pid,
-            cmd,
-            instance,
-            shell_version,
-            hook_start_us,
-            exit,
-        } => {
-            if exit {
-                gpy_agent::prompt::exit(pid);
-                return Ok(ExitCode::SUCCESS);
-            }
-            let args = gpy_agent::prompt::PromptArgs {
-                status,
-                duration_ms,
-                pid,
-                cmd,
-                instance,
-                hook_start_us,
-            };
-            return run_prompt(shell, args, &shell_version);
-        }
+        Commands::Prompt(prompt) => return prompt_cli::run(prompt),
         Commands::Debug { action } => run_debug(action)?,
         Commands::Setup {
             refresh_stale: true,

@@ -8,8 +8,8 @@
 
 use super::manager::BUILTIN_THEMES;
 use super::released_hashes::RELEASED_THEME_HASHES;
+use super::sha256;
 use super::user_copy::move_aside;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
@@ -43,7 +43,7 @@ pub enum Outcome {
 #[must_use]
 pub fn matches_release(name: &str, bytes: &[u8]) -> bool {
     let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in sha256::digest(bytes) {
         // Writing to a String cannot fail.
         let _ = write!(digest, "{byte:02x}");
     }

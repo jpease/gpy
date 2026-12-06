@@ -5,7 +5,9 @@
 //! and carry no semver guarantee; the versioned contracts are the IPC schemas
 //! (`schemas/`) and the CLI.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: the few libc calls with no safe wrapper (`fork(2)`,
+// `proc_pidinfo(2)`) each carry a reasoned `allow`.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![expect(clippy::print_stderr, reason = "error reporting to stderr")]
 
