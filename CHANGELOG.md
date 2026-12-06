@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - YYYY-MM-DD
+
 ### Changed
 - The minimum supported Rust version is 1.100 (was 1.99), and the toolchain pin is Rust 1.100.1.
 - `gpy prompt` parses only its own arguments instead of the whole CLI, saving about 0.05 ms and 300 KiB of peak memory per prompt; any argument error still prints the full CLI's message.
@@ -1302,7 +1304,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
 [0.12.2]: https://github.com/jpease/gpy/releases/tag/v0.12.2
