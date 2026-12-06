@@ -10,6 +10,7 @@ mod parse;
 mod poll;
 mod released_hashes;
 pub mod retire;
+mod sha256;
 pub mod user_copy;
 pub mod warnings;
 
