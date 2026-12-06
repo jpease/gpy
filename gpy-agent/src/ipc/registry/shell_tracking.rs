@@ -35,6 +35,8 @@ use std::time::SystemTime;
 #[cfg(unix)]
 use super::ClientDirectory;
 #[cfg(unix)]
+use super::start_time::ProcessTable;
+#[cfg(unix)]
 use crate::debug_log;
 #[cfg(unix)]
 use nix::sys::signal::{Signal, kill};
@@ -115,72 +117,6 @@ pub(super) fn ring_doorbell(pid: u32) -> nix::Result<()> {
     kill(Pid::from_raw(pid_i32), DOORBELL)
 }
 
-/// A `sysinfo::System` made on first use. Creating one can fail (sysinfo
-/// 0.40), and then it stays unmade and is tried again on the next use: every
-/// start time is unknown meanwhile, which callers treat as uncertain.
-#[cfg(unix)]
-#[derive(Default)]
-pub(super) struct ProcessTable(Option<sysinfo::System>);
-
-#[cfg(unix)]
-impl ProcessTable {
-    fn system(&mut self) -> Option<&mut sysinfo::System> {
-        if self.0.is_none() {
-            self.0 = sysinfo::System::new().ok();
-        }
-        self.0.as_mut()
-    }
-
-    /// Whether `pid` has an entry, made or kept by a refresh.
-    #[cfg(test)]
-    pub(super) fn holds(&self, pid: u32) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|sys| sys.process(sysinfo::Pid::from_u32(pid)).is_some())
-    }
-}
-
-/// Start time (epoch seconds) of the process occupying `pid`, if determinable.
-/// Refreshes only that PID's base entry: no memory, CPU, disk, exe or task
-/// reads, which a plain `refresh_processes` adds.
-#[cfg(unix)]
-pub(super) fn process_start_time_secs(table: &mut ProcessTable, pid: u32) -> Option<u64> {
-    let sys = table.system()?;
-    let sys_pid = sysinfo::Pid::from_u32(pid);
-    sys.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[sys_pid]),
-        true,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-    sys.process(sys_pid).map(sysinfo::Process::start_time)
-}
-
-/// Drop from `table` every process `keep` rejects once it has exited. A
-/// long-lived `System` otherwise holds an entry (and on Linux an open
-/// `/proc/<pid>/stat`) for every PID it was ever asked about.
-#[cfg(unix)]
-pub(super) fn evict_exited_processes(table: &mut ProcessTable, keep: impl Fn(u32) -> bool) {
-    // Nothing was ever recorded in a table not yet made.
-    let Some(sys) = table.0.as_mut() else {
-        return;
-    };
-    let candidates: Vec<sysinfo::Pid> = sys
-        .processes()
-        .keys()
-        .filter(|pid| !keep(pid.as_u32()))
-        .copied()
-        .collect();
-    if candidates.is_empty() {
-        return;
-    }
-    // Refreshing with `remove_dead_processes` removes exactly the dead ones.
-    sys.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&candidates),
-        true,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-}
-
 /// Max re-nudges per tracked shell PID per agent lifetime, so a shell that can
 /// never register is not repainted every minute forever. One or two rounds
 /// normally clear a shell's 60s circuit-breaker backoff.
@@ -197,13 +133,13 @@ pub(crate) struct ShellRenudger {
 }
 
 /// Start times of tracked shells already verified against their tracking
-/// file, read through one long-lived `System`.
+/// file, read through one long-lived [`ProcessTable`].
 ///
-/// On Linux sysinfo derives a start time from the boot time it read when the
-/// `System` was created, and that boot time moves with the wall clock. Two
-/// reads through one `System` therefore agree across a clock step, while a
-/// fresh read compared with a tracking file's mtime makes every older shell
-/// look recycled after a forward step.
+/// On Linux a start time is derived from the boot time the table read first,
+/// and that boot time moves with the wall clock. Two reads through one table
+/// therefore agree across a clock step, while a fresh read compared with a
+/// tracking file's mtime makes every older shell look recycled after a
+/// forward step.
 #[cfg(unix)]
 #[derive(Default)]
 struct TrackedShellIdentities {
@@ -230,7 +166,7 @@ impl TrackedShellIdentities {
         let Some(written) = tracked_mtime else {
             return true;
         };
-        let Some(started) = process_start_time_secs(&mut self.sys, pid) else {
+        let Some(started) = self.sys.start_time_secs(pid) else {
             return true;
         };
         if let Some(&seen) = self.verified.get(&pid) {
@@ -240,7 +176,9 @@ impl TrackedShellIdentities {
             self.verified.remove(&pid);
             return false;
         }
-        let same = process_start_time_secs(&mut self.fresh, pid)
+        let same = self
+            .fresh
+            .start_time_secs(pid)
             .is_none_or(|now_scale| !started_after_tracking(now_scale, written));
         if same {
             self.verified.insert(pid, started);
@@ -253,7 +191,6 @@ impl TrackedShellIdentities {
     fn end_scan(&mut self, tracked: &std::collections::HashSet<u32>) {
         self.fresh = ProcessTable::default();
         self.verified.retain(|pid, _| tracked.contains(pid));
-        evict_exited_processes(&mut self.sys, |pid| tracked.contains(&pid));
     }
 }
 
@@ -375,13 +312,14 @@ fn tracked_shell_liveness() -> impl Fn(u32, Option<SystemTime>) -> bool {
         let Some(written) = tracked_mtime else {
             return true;
         };
-        process_start_time_secs(&mut sys.borrow_mut(), pid)
+        sys.borrow_mut()
+            .start_time_secs(pid)
             .is_none_or(|started| !started_after_tracking(started, written))
     }
 }
 
 /// Whether a process started after a tracking file written at `modified`, with
-/// one second of slack for sysinfo's whole-second start time.
+/// one second of slack for the whole-second start time.
 #[cfg(unix)]
 fn started_after_tracking(started_secs: u64, modified: SystemTime) -> bool {
     modified

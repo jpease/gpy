@@ -361,34 +361,6 @@ fn register_canonicalizes_symlinked_cwd() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// A cleanly unregistered shell leaves the shared `System` once it exits.
-#[test]
-#[cfg(unix)]
-fn prune_evicts_exited_unregistered_processes_from_sysinfo() {
-    let directory = ClientDirectory::new();
-    let mut child = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .expect("spawn stand-in shell");
-    let pid = child.id();
-
-    directory.register(pid, None);
-    assert!(
-        directory.sysinfo.lock_or_recover().holds(pid),
-        "registration records the process"
-    );
-    directory.unregister(pid);
-    let _ = child.kill();
-    let _ = child.wait();
-
-    let _ = directory.prune_dead_clients();
-
-    assert!(
-        !directory.sysinfo.lock_or_recover().holds(pid),
-        "an exited, unregistered process must not stay in the shared System"
-    );
-}
-
 /// A start time that matched within `IDENTITY_TRUST` is trusted without a
 /// lookup: a client recorded with an impossible start time is still rung.
 #[test]

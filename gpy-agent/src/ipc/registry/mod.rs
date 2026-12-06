@@ -19,16 +19,18 @@ use nix::sys::signal::kill;
 use nix::unistd::Pid;
 
 mod shell_tracking;
+#[cfg(unix)]
+mod start_time;
 
 pub(crate) use shell_tracking::ShellFlag;
-#[cfg(unix)]
-use shell_tracking::{
-    ProcessTable, evict_exited_processes, process_start_time_secs, ring_doorbell, write_shell_flag,
-};
 #[cfg(unix)]
 pub(crate) use shell_tracking::{
     ShellRenudger, announce_start_in, default_shell_dir, renudge_unregistered_shells,
 };
+#[cfg(unix)]
+use shell_tracking::{ring_doorbell, write_shell_flag};
+#[cfg(unix)]
+use start_time::ProcessTable;
 
 /// How long a start-time match stays trusted without another lookup. The
 /// kernel hands PIDs out in sequence, so a PID is reused only after every
@@ -70,9 +72,10 @@ pub struct ClientDirectory {
         )
     )]
     shell_dir: Option<PathBuf>,
-    // Reused per sysinfo guidance; recreating `System` per call re-walks process tables.
+    /// One table for every registration, so recorded and current start
+    /// times share one boot-time scale (see [`ProcessTable`]).
     #[cfg(unix)]
-    sysinfo: Mutex<ProcessTable>,
+    start_times: Mutex<ProcessTable>,
     /// Rings one shell: [`ring_doorbell`]; tests count rings instead.
     #[cfg(unix)]
     doorbell: Doorbell,
@@ -118,7 +121,7 @@ impl ClientDirectory {
             inner: Mutex::new(HashMap::new()),
             shell_dir: None,
             #[cfg(unix)]
-            sysinfo: Mutex::new(ProcessTable::default()),
+            start_times: Mutex::new(ProcessTable::default()),
             #[cfg(unix)]
             doorbell: Box::new(ring_doorbell),
         }
@@ -152,8 +155,7 @@ impl ClientDirectory {
     /// Start time of the process occupying `pid`, if determinable.
     #[cfg(unix)]
     fn process_start_time(&self, pid: u32) -> Option<u64> {
-        let mut sys = self.sysinfo.lock_or_recover();
-        process_start_time_secs(&mut sys, pid)
+        self.start_times.lock_or_recover().start_time_secs(pid)
     }
 
     #[cfg(not(unix))]
@@ -275,22 +277,7 @@ impl ClientDirectory {
             );
         }
 
-        #[cfg(unix)]
-        self.evict_unregistered_processes();
-
         dead_pids
-    }
-
-    /// Drop exited processes that are no longer registered from the shared
-    /// `System`: an unregistered PID is never looked up again, so nothing
-    /// else would ever evict its entry.
-    #[cfg(unix)]
-    fn evict_unregistered_processes(&self) {
-        let registered: std::collections::HashSet<u32> =
-            self.inner.lock_or_recover().keys().copied().collect();
-        evict_exited_processes(&mut self.sysinfo.lock_or_recover(), |pid| {
-            registered.contains(&pid)
-        });
     }
 
     /// Ring the repaint doorbell for all clients, or those whose cwd is related
