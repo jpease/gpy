@@ -121,7 +121,6 @@ crossterm = "0.29"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
-fork = "0.12"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
 nix = { version = "0.32", features = [
   "signal",

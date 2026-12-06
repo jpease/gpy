@@ -9,8 +9,9 @@ use crate::Result;
 use crate::deadline::Deadline;
 use crate::paths::SocketPath;
 use crate::{agent::Agent, debug_log};
-use fork::Fork;
+use nix::errno::Errno;
 use nix::sys::signal::kill;
+use nix::unistd::ForkResult;
 use nix::unistd::Pid;
 use std::path::Path;
 use std::time::Duration;
@@ -171,12 +172,14 @@ fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Resu
     let (mut reader, writer) = std::io::pipe()
         .map_err(|e| Error::agent(format!("cannot create the startup pipe: {e}")))?;
 
-    match fork::fork() {
-        Ok(Fork::Parent(intermediate_pid)) => {
+    match fork_process() {
+        Ok(ForkResult::Parent {
+            child: intermediate_pid,
+        }) => {
             drop(writer);
             let mut pid_bytes = [0_u8; 4];
             let read = reader.read_exact(&mut pid_bytes);
-            let _ = fork::waitpid(intermediate_pid);
+            reap(intermediate_pid);
             read.map_err(|e| Error::agent(format!("the daemon did not start: {e}")))?;
             let agent_pid = i32::from_ne_bytes(pid_bytes);
             // Built after the fork, in the parent only: no runtime may exist
@@ -191,7 +194,7 @@ fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Resu
             u32::try_from(agent_pid)
                 .map_err(|e| Error::agent(format!("cannot fork the daemon: {e}")))
         }
-        Ok(Fork::Child) => {
+        Ok(ForkResult::Child) => {
             drop(reader);
             fork_daemon_from_intermediate();
             exit_daemon(
@@ -225,14 +228,51 @@ fn exit_daemon(result: Result<()>) -> ! {
 /// could unlock the inherited start lock.
 #[expect(clippy::exit, reason = "intermediate must not return into caller code")]
 fn fork_daemon_from_intermediate() {
-    if fork::setsid().is_err() || fork::redirect_stdio().is_err() {
+    if nix::unistd::setsid().is_err() || detach_stdio().is_err() {
         std::process::exit(1);
     }
-    match fork::fork() {
-        Ok(Fork::Parent(_)) => std::process::exit(0),
-        Ok(Fork::Child) => {}
+    match fork_process() {
+        Ok(ForkResult::Parent { .. }) => std::process::exit(0),
+        Ok(ForkResult::Child) => {}
         Err(_) => std::process::exit(1),
     }
+}
+
+/// `fork(2)`. Callers fork before any thread or runtime exists (see
+/// [`fork_agent`] and [`AgentClient`]'s note on forking).
+///
+/// # Errors
+/// The `fork` errno.
+#[allow(
+    unsafe_code,
+    reason = "fork(2) has no safe wrapper; the process is single-threaded here"
+)]
+fn fork_process() -> nix::Result<ForkResult> {
+    // SAFETY: `start` forks before creating any thread, runtime or client
+    // (the client is dropped before the fork), so the child is the only
+    // thread and no lock can be held by a thread that no longer exists.
+    unsafe { nix::unistd::fork() }
+}
+
+/// Wait for `pid` to exit, retrying on `EINTR`; other errors are ignored,
+/// as the intermediate exits at once and has nothing to report.
+fn reap(pid: Pid) {
+    while nix::sys::wait::waitpid(pid, None) == Err(Errno::EINTR) {}
+}
+
+/// Point stdin, stdout and stderr at `/dev/null`.
+///
+/// # Errors
+/// If `/dev/null` cannot be opened or a `dup2` fails.
+fn detach_stdio() -> std::io::Result<()> {
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    nix::unistd::dup2_stdin(&null)?;
+    nix::unistd::dup2_stdout(&null)?;
+    nix::unistd::dup2_stderr(&null)?;
+    Ok(())
 }
 
 /// Daemon: send `start` our PID, the first thing on the startup pipe.
@@ -288,7 +328,7 @@ fn run_daemon(startup: StartupHandoff, socket: SocketPath) -> Result<()> {
 /// Returns an error if `chdir` or runtime construction fails.
 fn enter_daemon() -> Result<tokio::runtime::Runtime> {
     // Every path input is absolute by now; don't keep the launch dir busy.
-    if let Err(e) = fork::chdir() {
+    if let Err(e) = nix::unistd::chdir("/") {
         crate::warn_log!("agent", "Failed to chdir to /: {e}");
         return Err(Error::agent(format!(
             "cannot leave the launch directory: {e}"

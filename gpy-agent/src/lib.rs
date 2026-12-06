@@ -5,7 +5,9 @@
 //! and carry no semver guarantee; the versioned contracts are the IPC schemas
 //! (`schemas/`) and the CLI.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: `fork(2)` in `agent::lifecycle::start` is the one
+// reasoned `allow`.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![expect(clippy::print_stderr, reason = "error reporting to stderr")]
 
