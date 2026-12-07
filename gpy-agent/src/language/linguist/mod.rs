@@ -1,8 +1,7 @@
 //! Linguist-derived matchers: exact file names, path globs, extensions,
 //! shebang interpreters and content heuristics over the generated
-//! [`table`]. A port of `gengo-language` 0.15.1's lookup logic, so detection
-//! results are unchanged; refresh the table with
-//! `scripts/gen-language-table.py`.
+//! [`table`]. A port of `gengo-language` 0.15.1's lookup logic; refresh the
+//! table with `scripts/gen-language-table.py`.
 
 mod table;
 
@@ -33,7 +32,8 @@ impl Language {
     }
 
     /// Languages a path alone names: exact file name, else path glob, else
-    /// extension. A path's suffixes such as `.bak` must be stripped first.
+    /// extension. `path` is relative to the directory being scanned, and its
+    /// suffixes such as `.bak` must be stripped first.
     pub(crate) fn from_path(path: &Path) -> Cow<'static, [Self]> {
         let by_filename = path
             .file_name()
@@ -53,8 +53,8 @@ impl Language {
         )
     }
 
-    /// Languages whose glob matches the whole of `path` (as given, so a
-    /// pattern like `Dockerfile.*` matches only a bare relative path).
+    /// Languages whose glob matches the whole of `path`: `Dockerfile.*`
+    /// matches at the top of the scanned directory, not below it.
     fn from_glob(path: &Path) -> Vec<Self> {
         let Some(text) = path.to_str() else {
             return Vec::new();
@@ -87,11 +87,13 @@ impl Language {
             _ => {}
         }
 
-        let text = std::str::from_utf8(contents).unwrap_or_default();
+        // Lossy: `contents` is cut at a byte count, so it may end inside a
+        // character, and a legacy-encoded byte must not hide the rest.
+        let text = String::from_utf8_lossy(contents);
         let by_heuristics: Vec<Self> = languages
             .iter()
             .copied()
-            .filter(|language| matches_heuristics(*language, text))
+            .filter(|language| matches_heuristics(*language, &text))
             .collect();
         match by_heuristics.as_slice() {
             [] => highest_priority(languages),
@@ -305,5 +307,20 @@ mod tests {
         assert_eq!(pick("#include <vector>\n"), Some("C++"));
         assert_eq!(pick("int x;\n"), Some("C"), "priority 75 breaks the tie");
         assert_eq!(pick("#!/usr/bin/env python3\n"), Some("Python"));
+    }
+
+    #[test]
+    fn heuristics_read_content_that_is_not_utf8() {
+        let header = Language::from_path(Path::new("x.h"));
+        let pick = |contents: &[u8]| Language::pick(&header, contents).map(Language::name);
+        assert_eq!(
+            pick(b"// \xa9 2026\n#include <vector>\n"),
+            Some("C++"),
+            "a Latin-1 byte before the match"
+        );
+        let whole = "#include <vector>\n// é".as_bytes();
+        let halved = whole.get(..whole.len().saturating_sub(1)).expect("prefix");
+        assert!(std::str::from_utf8(halved).is_err());
+        assert_eq!(pick(halved), Some("C++"), "character cut in half");
     }
 }

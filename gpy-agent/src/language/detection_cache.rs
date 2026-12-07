@@ -116,6 +116,7 @@ impl DetectionCache {
     }
 
     /// Store `results` for `path` without a refresh signature.
+    #[cfg(test)]
     pub fn set(&self, path: &Path, results: Vec<DetectedLanguage>) {
         let seen = self.stamp(path);
         self.set_detected(path, results, None, seen);
