@@ -8,8 +8,8 @@
 # 4.3 -> 3.5 ms), which each prompt and tab completion pays. `gpy` is meant to
 # link none (`-dead_strip_dylibs` in .cargo/config.toml, fat LTO in the
 # release-dist profile); `gpy-agent` keeps the frameworks its watcher uses and
-# is not checked. A dependency that names a framework `gpy` calls (sysinfo's
-# default features did) brings it back, which only this check sees.
+# is not checked. A dependency whose enabled features name a framework `gpy`
+# calls brings it back, which only this check sees.
 #
 #   scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
 #

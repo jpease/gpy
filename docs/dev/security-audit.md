@@ -6,6 +6,7 @@ The register of GPY's dependency advisories and duplicate crate versions.
 `[bans] skip` list is still duplicated in `Cargo.lock`.
 
 **Audited:** 2026-10-13 against `gpy-agent/Cargo.lock` (320 crate dependencies)
+**Dependency tables last updated:** 2026-12-06 against a lockfile of 209 packages, without a full re-audit
 **Next review:** 2027-03-01
 **Tools:** `cargo audit` 0.22.2, `cargo deny` 0.20.2
 
@@ -37,13 +38,17 @@ Re-run this audit on the earliest of:
 
 ## Duplicate dependencies
 
-`cargo tree --duplicates --target all` shows six crates with more than one version
+`cargo tree --duplicates --target all` shows seven crates with more than one version
 in `gpy-agent/Cargo.lock` (crates listed twice at one version, such as `serde`
-and `indexmap`, differ only in features). All six (bitflags, cfg_aliases, nix,
-syn, thiserror, thiserror-impl) pass `cargo deny check bans` without a skip,
-because the second copy is used only in tests or benches (portable-pty, zerocopy
-via criterion) and cargo-deny's bans graph does not count those edges, so
-`gpy-agent/deny.toml`'s `[bans] skip` list is empty.
+and `indexmap`, differ only in features). All seven (bitflags, cfg_aliases, nix,
+object, syn, thiserror, thiserror-impl) pass `cargo deny check bans` without a
+skip, so `gpy-agent/deny.toml`'s `[bans] skip` list is empty. For six, the
+second copy is used only in tests or benches (portable-pty, zerocopy via
+criterion) and cargo-deny's bans graph does not count those edges. Neither
+`object` version is in a default build: 0.39.1 comes through the
+dev-dependency insta (pest, pest_stack_guard, psm, ar_archive_writer), and
+0.40.0 through backtrace under dhat, the optional dependency of the
+development-only `heap-profile` feature.
 
 | crate | versions | why |
 |---|---|---|

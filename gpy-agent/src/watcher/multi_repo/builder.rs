@@ -51,7 +51,7 @@ impl MultiRepoWatcherBuilder {
     /// Keep a repository armed for `grace` after its last client leaves
     /// (default: zero, tear down at once). With a grace, call
     /// [`MultiRepoWatcher::release_idle_repos`] periodically; see
-    /// [`DEFAULT_TEARDOWN_GRACE`].
+    /// [`super::DEFAULT_TEARDOWN_GRACE`].
     #[must_use]
     pub const fn teardown_grace(mut self, grace: Duration) -> Self {
         self.teardown_grace = grace;

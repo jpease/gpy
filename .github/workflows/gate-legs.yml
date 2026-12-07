@@ -61,8 +61,8 @@ jobs:
         run: just check-rust
 
       # dyld loads every linked framework at exec, so one a dependency pulls
-      # in costs every `gpy` start (sysinfo's defaults added ~0.8 ms). Only a
-      # fat-LTO build drops dead references, hence release-dist.
+      # in costs every `gpy` start (IOKit and CoreFoundation alone: ~0.8 ms).
+      # Only a fat-LTO build drops dead references, hence release-dist.
       - name: Check gpy links only libSystem (macOS)
         if: runner.os == 'macOS'
         run: |

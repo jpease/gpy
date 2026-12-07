@@ -82,7 +82,7 @@ fi
 if grep -qF 'Agent git query: Answered' "$WORK/doctor.log"; then
     pass "gpy doctor's git query is answered"
 else
-    fail "gpy doctor's git query is not answered: $(grep -A2 'agent git query' "$WORK/doctor.log")"
+    fail "gpy doctor's git query is not answered: $(grep -A2 'Agent git query' "$WORK/doctor.log")"
 fi
 cd "$WORK"
 # A change in the work tree sends the watcher and the registered client's
