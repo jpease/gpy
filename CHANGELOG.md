@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The GPY vs Starship benchmark pins Starship 1.28.0 (was 1.27.0); the published measurements still name the version they ran against.
 - Language detection no longer depends on `gengo-language` (#171): its matcher tables are generated into the source tree (`scripts/gen-language-table.py`), which drops `gengo-language`, `glob`, `regex`, `serde_yaml` and the unmaintained `unsafe-libyaml` from the build. Detection results are unchanged.
+- The agent allocates less while redrawing prompts after file changes (#186): template evaluation writes spans straight into the output and the watcher's path checks no longer build a component list per event. Under the `just profile-agent --mode heap` load, bytes allocated per prompt fell from about 51 KB to about 22 KB. Rendered prompts are unchanged.
+- The clippy gate (`just lint`, `quality-check.sh`, `just check-platforms`) now runs its all-targets pass with `--all-features`, so the development-only `heap-profile` code is compiled on every pull request (#187).
 
 ## [0.15.0] - 2026-12-06
 

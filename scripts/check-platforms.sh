@@ -79,7 +79,7 @@ run() {
     echo "==> $*"
     "$@" || failed+=("$*")
 }
-run cargo clippy --all-targets
+run cargo clippy --all-targets --all-features
 run cargo clippy --lib --bins
 win=(cargo check --target x86_64-pc-windows-gnu)
 run "${win[@]}" --lib

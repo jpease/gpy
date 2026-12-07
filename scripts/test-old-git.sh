@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Run the untracked-cache guard tests (git::native::untracked_guard_tests) against Debian's older git
-# in the pinned Rust container. Newer git (2.56) no longer replays a stale
-# untracked-cache listing, so on a developer machine with it the untracked-cache
-# guard's repair test skips; here it must run (CI=1 turns a skip into a failure).
+# in the pinned Rust container, so the guard's repair test is also exercised
+# on a git older than the one on a developer machine or a CI runner (CI=1
+# turns a skip into a failure).
 #
 # One module only: cargo test shares process-global statics across tests, which
 # the nextest runs used elsewhere isolate.

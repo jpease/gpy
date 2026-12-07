@@ -307,11 +307,12 @@ run_shell_checks() {
 }
 
 # Every Clippy gate (here, `just lint`, the CI Rust leg) runs this, from
-# gpy-agent/. Lint levels live in Cargo.toml. All targets first, with the
-# `test-support` surface the self dev-dependency enables for test and bench
-# builds; then the library and binaries as they ship, without it.
+# gpy-agent/. Lint levels live in Cargo.toml. All targets first, with every
+# feature: the `test-support` surface the self dev-dependency enables for test
+# and bench builds, and the development-only `heap-profile` code nothing else
+# compiles. Then the library and binaries as they ship, with neither.
 run_clippy() {
-    cargo clippy --all-targets && cargo clippy --lib --bins
+    cargo clippy --all-targets --all-features && cargo clippy --lib --bins
 }
 
 # Run from gpy-agent/. $1: extra nextest flags.

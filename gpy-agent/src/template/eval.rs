@@ -182,14 +182,16 @@ fn eval_nodes(
     out: &mut Vec<Span>,
 ) -> Result<bool> {
     let mut any_nonempty = false;
-    // First pass buffers each child so a whitespace-only literal can collapse
-    // when both neighboring groups are empty.
-    let mut per_node: Vec<Vec<Span>> = Vec::with_capacity(nodes.len());
+    // Where a whitespace-only literal that follows an empty group starts in
+    // `out`: it collapses when the node after it is an empty group too.
+    let mut collapsible: Option<usize> = None;
+    let mut previous_empty_group = false;
+    // Spans go straight into `out`; a node's output is `out[start..]`.
     for node in nodes {
-        let mut buf: Vec<Span> = Vec::new();
+        let start = out.len();
         match node {
             Node::Literal(text) => {
-                push_text(&mut buf, &sanitize_literal(text), inherited, SpanKind::Text);
+                push_text(out, &sanitize_literal(text), inherited, SpanKind::Text);
             }
             Node::Var(name) => {
                 if let Some(value) = ctx.resolver.resolve(name) {
@@ -201,7 +203,7 @@ fn eval_nodes(
                     // Control-char-only values strip to empty, so they count as absent.
                     let text = sanitize_control_chars(&value);
                     any_nonempty |= !text.is_empty();
-                    push_text(&mut buf, &text, inherited, kind);
+                    push_text(out, &text, inherited, kind);
                 }
             }
             Node::Styled {
@@ -211,43 +213,31 @@ fn eval_nodes(
                 let resolved_spec = substitute_vars(style_spec, ctx);
                 let parsed = parse_style(&resolved_spec)?;
                 let style = ctx.resolve_style(&parsed)?;
-                any_nonempty |= eval_nodes(children, &style, ctx, &mut buf)?;
+                any_nonempty |= eval_nodes(children, &style, ctx, out)?;
             }
             Node::Conditional(children) => {
                 // One walk: keep the output only when a variable in it resolved
                 // non-empty. A hidden group's errors stay hidden with it.
-                match eval_nodes(children, inherited, ctx, &mut buf) {
+                match eval_nodes(children, inherited, ctx, out) {
                     Ok(true) => any_nonempty = true,
                     Err(error) if any_var_nonempty(children, ctx) => return Err(error),
-                    Ok(false) | Err(_) => buf.clear(),
+                    Ok(false) | Err(_) => out.truncate(start),
                 }
             }
         }
-        per_node.push(buf);
-    }
 
-    // Only empty group nodes (`Styled`/`Conditional`) count as neighbors.
-    let is_empty_group = |node: &Node, buf: &[Span]| {
-        matches!(node, Node::Styled { .. } | Node::Conditional(_)) && buf.is_empty()
-    };
-
-    let mut previous_empty_group = false;
-    let mut pending = nodes.iter().zip(per_node).peekable();
-    while let Some((node, buf)) = pending.next() {
+        // Only empty group nodes (`Styled`/`Conditional`) count as neighbors.
+        let empty_group =
+            matches!(node, Node::Styled { .. } | Node::Conditional(_)) && out.len() == start;
+        if empty_group && let Some(literal_start) = collapsible {
+            out.truncate(literal_start);
+        }
         let is_whitespace_literal = matches!(
             node,
             Node::Literal(text) if !text.is_empty() && text.chars().all(char::is_whitespace)
         );
-        let sandwiched = is_whitespace_literal
-            && previous_empty_group
-            && pending
-                .peek()
-                .is_some_and(|(next, next_buf)| is_empty_group(next, next_buf));
-        previous_empty_group = is_empty_group(node, &buf);
-        if sandwiched {
-            continue;
-        }
-        out.extend(buf);
+        collapsible = (previous_empty_group && is_whitespace_literal).then_some(start);
+        previous_empty_group = empty_group;
     }
     Ok(any_nonempty)
 }

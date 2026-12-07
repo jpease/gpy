@@ -4,7 +4,6 @@ use super::filesystem;
 use crate::env_config::WATCH_WORKTREE;
 use crate::sync_ext::{MutexExt, RwLockExt};
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -425,18 +424,10 @@ pub(super) fn is_common_gitdir_significant_relative(relative: &Path) -> bool {
 /// modules_root)`. Only submodules produce this shape; nested repos and linked
 /// worktrees (`.git/worktrees`) cannot, so the parent fan-out stays structural.
 pub(super) fn split_at_git_dir_modules(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let components: Vec<_> = path.components().collect();
-    let git_index = components.windows(2).position(|window| {
-        window
-            .first()
-            .is_some_and(|component| component.as_os_str() == OsStr::new(".git"))
-            && window
-                .get(1)
-                .is_some_and(|component| component.as_os_str() == OsStr::new("modules"))
-    })?;
-    let super_root: PathBuf = components.iter().take(git_index).collect();
-    let modules_root: PathBuf = components
-        .iter()
+    let git_index = super::component_run_position(path, ".git", &["modules"])?;
+    let super_root: PathBuf = path.components().take(git_index).collect();
+    let modules_root: PathBuf = path
+        .components()
         .take(git_index.saturating_add(2))
         .collect();
     Some((super_root, modules_root))

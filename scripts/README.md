@@ -33,8 +33,8 @@ It checks:
   agent, each Bash/Zsh file in its own XDG root. The run fails if a suite
   changes this repository's HEAD or worktrees.
 - **Rust:** `cargo fmt`, clippy (policy in `gpy-agent/Cargo.toml` `[lints]`;
-  `cargo clippy --all-targets` then `cargo clippy --lib --bins`, the second
-  without the `test-support` feature that test and bench builds enable),
+  `cargo clippy --all-targets --all-features` then `cargo clippy --lib --bins`,
+  the second without the `test-support` and `heap-profile` features),
   nextest, doc tests, `cargo audit`, `cargo deny`, `cargo machete` and a release
   build (always with `--rust-only`; with the full gate only under CI or
   `GPY_GATE_RELEASE=1`).
@@ -70,7 +70,7 @@ Exit status is 0 when every check passed, 1 otherwise.
 | `check-privacy-patterns.sh` | No workstation paths, private identifiers or hardcoded sockets in tracked files. The user allowlist matches a whole path component, so a dotted user such as `me.smith` is not the example user `me`. A failing `git grep` (exit above 1) fails the check instead of reading as clean. |
 | `check-doc-links.sh` | Every repository-relative Markdown link resolves. |
 | `check-platforms.sh [--worktree \| <rev>]` | Compile `<rev>` (default `HEAD`; `--worktree` adds uncommitted changes) in a Docker container: Linux `cargo clippy` (the same two passes as `just lint`) and Windows (mingw) `cargo check` for `--lib`, `--locked`, `--profile test --tests`. Exit 1 on a failure, 2 when Docker is unreachable. `just check-platforms`. |
-| `test-old-git.sh` | Run `cargo test --lib git::native::untracked_guard_tests` in the pinned `rust:<toolchain>-bookworm` container (git 2.39) with `CI=1`. Git 2.56 no longer replays a stale untracked listing, so on a machine with it the untracked-cache repair test skips; this runs it for real. Exit 2 when Docker is unreachable. `just test-old-git`. |
+| `test-old-git.sh` | Run `cargo test --lib git::native::untracked_guard_tests` in the pinned `rust:<toolchain>-bookworm` container (git 2.39) with `CI=1`, so the untracked-cache repair test also runs against an older git than the host's. Exit 2 when Docker is unreachable. `just test-old-git`. |
 | `check-new-allows.py [--staged \| <base-rev>]` | Fail when a change adds an `allow` attribute without `reason = "..."`; existing allows are not checked. Run at pre-commit (`--staged`) and by the `new-allows` job in `pr-gate.yml`. |
 | `check-file-size.py [--update \| --init]` | Fail when a tracked Rust file (top-level inline test modules excluded) exceeds 800 lines, or a file listed in `file-size-allowlist.txt` grew or shrank without its entry being lowered (`--update`). Test files (`tests/` targets, `tests.rs`, `*_tests.rs`) are held to the same cap; those over it are listed in `file-size-allowlist.txt` until split, and no new test may be added to a listed file. Run by the `file-size` hook and `quality-check.sh`. |
 | `cleanup-test-agents.sh [--dry-run]` | Reap agents and sockets left by killed Rust test runs. The test root is per user, so it stops only agents whose executable is under this checkout (or `CARGO_TARGET_DIR`) and removes only sockets no process holds; another checkout's live run is left alone. A test agent is recognised by `GPY_AGENT_SOCKET_PATH` in its environment, since sandbox daemons carry no `--socket` argument; `--dry-run` only lists. |

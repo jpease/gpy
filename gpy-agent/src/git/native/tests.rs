@@ -82,6 +82,8 @@ pub(super) fn init_test_repo() -> (TempDir, PathBuf) {
     run(&["config", "user.name", "Test User"]);
     run(&["config", "user.email", "test@example.com"]);
     run(&["config", "commit.gpgsign", "false"]);
+    // A global `core.fsmonitor` changes how git validates its untracked cache.
+    run(&["config", "core.fsmonitor", "false"]);
     fs::write(path.join("file.txt"), "content\n").expect("write file.txt");
     run(&["add", "."]);
     run(&["commit", "-m", "init"]);
