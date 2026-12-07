@@ -94,7 +94,15 @@ option_if_let_else = "warn"
 clap = { version = "4.6", features = ["derive", "string"] }
 clap_complete = "4.6"
 
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.54", features = [
+  "rt-multi-thread",
+  "macros",
+  "net",
+  "signal",
+  "time",
+  "sync",
+  "io-util",
+] }
 
 thiserror = "2.0"
 
