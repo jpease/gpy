@@ -464,24 +464,29 @@ fn table_lines<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> Vec<S
 const REMEDIATION_STYLE: &str = "\x1b[1;36m";
 const STYLE_RESET: &str = "\x1b[0m";
 
-/// `message` indented `depth` levels. When `styled`, every line that starts
-/// with `Remediation:` (after its own leading whitespace) is wrapped in
-/// [`REMEDIATION_STYLE`], reset before the newline.
+/// Every line of `message` indented `depth` levels, keeping the indent it
+/// has within the message; a blank line stays blank and trailing newlines
+/// are dropped. When `styled`, every line that starts with `Remediation:`
+/// (after its leading whitespace) is wrapped in [`REMEDIATION_STYLE`], reset
+/// before the newline.
 fn render_detail(depth: usize, message: &str, styled: bool) -> String {
-    let body = message
+    let pad = indent(depth);
+    message
+        .trim_end_matches('\n')
         .split('\n')
         .map(|line| {
             let text = line.trim_start();
-            if styled && text.starts_with("Remediation:") {
+            if text.is_empty() {
+                String::new()
+            } else if styled && text.starts_with("Remediation:") {
                 let lead = line.strip_suffix(text).unwrap_or_default();
-                format!("{lead}{REMEDIATION_STYLE}{text}{STYLE_RESET}")
+                format!("{pad}{lead}{REMEDIATION_STYLE}{text}{STYLE_RESET}")
             } else {
-                line.to_owned()
+                format!("{pad}{line}")
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    format!("{}{body}", indent(depth))
+        .join("\n")
 }
 
 /// Print `message` behind the marker for `status`, indented `depth` levels.
@@ -554,6 +559,15 @@ mod tests {
         assert_eq!(
             render_detail(0, "Error: e\n  Remediation: do it\n  tail", true),
             "Error: e\n  \x1b[1;36mRemediation: do it\x1b[0m\n  tail"
+        );
+    }
+
+    /// A TOML parse error spans several lines and ends with a newline.
+    #[test]
+    fn every_line_of_a_message_is_indented_under_its_check() {
+        assert_eq!(
+            render_detail(2, "Diagnostic: bad\n  |\n\n2 | theme =\n", false),
+            "      Diagnostic: bad\n        |\n\n      2 | theme ="
         );
     }
 }
