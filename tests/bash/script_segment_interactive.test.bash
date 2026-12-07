@@ -77,6 +77,10 @@ EOF
 runs() {
     wc -l <"$T/runs" | tr -d ' '
 }
+# Whether the script has started more than $1 times.
+runs_past() {
+    (($(runs) > $1))
+}
 survivors() {
     ps -axo command= | grep -c "[s]leep $MARK"
 }
@@ -133,10 +137,14 @@ for sh in "${shells[@]}"; do
     step 'sleep 0 & echo BANG=[$!]\r' 'G-OK'
     bang="$(shell_e2e_transcript 0 | grep -oE 'BANG=\[[0-9]+\]' | tail -n 1)"
     : >"$T/slow"
+    started="$(runs)"
     off="$(shell_e2e_size)"
     shell_e2e_send 'true\r'
-    # Give the script time to start before the interrupt.
-    sleep 0.1
+    # The interrupt must find the script running: one that lands while the
+    # shell is still on its way to the prompt cuts nothing, and the script
+    # then runs to its deadline.
+    shell_e2e_poll 5 runs_past "$started" ||
+        fail "$ver: the script did not start for the interrupt"
     ctrl_c
     # From the echoed ^C to the next prompt, both stamped by the pty driver.
     # Uncut, the run would end at its 500 ms deadline, about 400 ms later.
