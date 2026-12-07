@@ -129,6 +129,9 @@ notify = { version = "9.0", features = ["macos_fsevent"] }
 # .gitignore matching for the watcher and the language-detection walk.
 ignore = "0.4"
 
+# Heap profiling of the daemon; compiled only with `--features heap-profile`.
+dhat = { version = "0.3", optional = true }
+
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 # `socket`: `gpy prompt` connects to the agent without blocking (#1257).
@@ -167,6 +170,10 @@ portable-pty = "0.9"
 # so no command passes `--features`; `--lib`, release and `cargo doc` builds
 # never compile it.
 test-support = []
+# Development builds only: every allocation goes through DHAT's allocator and
+# the daemon writes `dhat-heap-<pid>.json` to the cache root when it stops
+# (`just profile-agent --mode heap`). Never part of a shipped binary.
+heap-profile = ["dep:dhat"]
 
 [dev-dependencies]
 gpy-agent = { path = ".", features = ["test-support"] }

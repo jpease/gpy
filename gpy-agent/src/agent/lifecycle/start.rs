@@ -303,6 +303,9 @@ fn announce_daemon(
 /// # Errors
 /// Returns an error if `chdir`, runtime construction, or the agent fails.
 fn run_daemon(startup: StartupHandoff, socket: SocketPath) -> Result<()> {
+    // Declared first, so the profile is written after the runtime is gone.
+    #[cfg(feature = "heap-profile")]
+    let _heap_profile = crate::heap_profile::start();
     let rt = match enter_daemon() {
         Ok(rt) => rt,
         Err(e) => {

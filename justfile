@@ -137,6 +137,11 @@ bench-compare *args:
 profile-prompt *args:
     python3 ./{{scripts_dir}}/profile_prompt.py {{args}}
 
+# CPU flamegraph (idle or under load) or heap profile of the running agent (macOS; samply + atos; docs/dev/performance/benchmarking.md)
+[group('bench')]
+profile-agent *args:
+    python3 ./{{scripts_dir}}/profile_agent.py {{args}}
+
 # Time `gpy-agent oneshot git` on pinned real repositories (benchmarks/real-repos/README.md)
 [group('bench')]
 bench-repos *args:

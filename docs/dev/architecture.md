@@ -677,6 +677,7 @@ The gates enforce `max` plus the 15% `measurement_variance_percent`, so a 1.5 ms
 ### Memory Footprint
 
 - Agent resident memory budget (`scripts/ci-bench.sh`): `memory_usage` 15 MB target, 50 MB max at startup; `memory_long_running` 20 MB target, 50 MB max peak under sustained load
+- Agent idle CPU budget (`scripts/ci-bench.sh`): `agent_idle_cpu` 0.1% of one core target, 1% max, with one live shell in a quiet watched repository
 - Every path-keyed cache is bounded by entry count, and git file detail by a byte budget (below)
 
 ### Caching Strategy
