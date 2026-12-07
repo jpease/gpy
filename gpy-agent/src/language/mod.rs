@@ -11,6 +11,7 @@ mod linguist;
 pub mod metadata;
 mod probe_memo;
 mod project_root;
+mod rustup_guard;
 pub mod venv;
 pub mod version;
 
