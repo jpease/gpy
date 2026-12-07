@@ -58,6 +58,12 @@ if shell_e2e_poll 5 flag_written; then
     pass "the restarted agent left a .reregister flag for the shell"
 else
     fail "no .reregister flag for $client_pid after the restart"
+    # The log tail printed at the end starts long after the restart.
+    echo "--- $shells_dir ---"
+    ls -la "$shells_dir"
+    echo "--- agent log since the restart ---"
+    tail -n "+$((log_lines_before_restart + 1))" "$GPY_DEBUG_LOG" |
+        grep -v 'Clock\|Connection accepted\|Waiting for connection' | head -n 40
 fi
 off_restart="$(shell_e2e_size)"
 shell_e2e_send '\r'

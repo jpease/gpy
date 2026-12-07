@@ -118,6 +118,25 @@ function session_stop_all
     set -g __sessions
 end
 
+# Call after sending `exit` to every session: the agent must drop them all.
+# A client left behind fails the scenario that left it (it would otherwise
+# surface as a wrong count in a later one). The pty driver writes `exit` once
+# the shell is gone, which tells a lost unregister from a shell still running.
+function expect_no_clients --argument-names scenario
+    poll_until 5 __clients_are 0; and return 0
+    fail "$scenario: exit unregistered every session" "still "(registered_clients)" client(s)"
+    for dir in $__sessions
+        if test -e $dir/exit
+            echo "--- "(path basename $dir)": the shell exited"
+        else
+            echo "--- "(path basename $dir)": the shell is still running; transcript tail:"
+            transcript_after $dir 0 | tail -5
+        end
+    end
+    echo "--- agent log, client lines:"
+    string match -- '*[client]*' <$GPY_DEBUG_LOG | tail -12
+end
+
 function registered_clients
     gpy-agent status 2>/dev/null | string match -r 'registered_clients: (\d+)' | tail -1
 end
@@ -261,7 +280,7 @@ function scenario_two_shells --argument-names repo
 
     session_send $a 'exit\r'
     session_send $b 'exit\r'
-    poll_until 5 __clients_are 0
+    expect_no_clients "Scenario 2"
     session_stop_all
     return 0
 end
@@ -344,7 +363,7 @@ function scenario_config_reload --argument-names repo
     end
 
     session_send $a 'exit\r'
-    poll_until 5 __clients_are 0
+    expect_no_clients "Scenario 3"
     session_stop_all
     return 0
 end
@@ -406,7 +425,7 @@ function scenario_exec_survives_notifications --argument-names repo
 
     git -C $repo checkout -q -- tracked.txt
     session_send $a 'exit\r'
-    poll_until 5 __clients_are 0
+    expect_no_clients "Scenario 4"
     session_stop_all
     return 0
 end
@@ -603,7 +622,7 @@ function scenario_cross_dir_idle_repaint --argument-names repo
     git -C $repo checkout -q main
     session_send $a 'exit\r'
     session_send $b 'exit\r'
-    poll_until 5 __clients_are 0
+    expect_no_clients "Scenario 5"
     session_stop_all
     return 0
 end
