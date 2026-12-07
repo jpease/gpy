@@ -254,7 +254,7 @@ fn detected_languages_for(
             let detected = detect_languages(ctx, root);
             let signature = ctx
                 .cache
-                .get(root)
+                .get_any(root)
                 .map(|status| git_status_signature(&status));
             ctx.language_cache
                 .set_detected(root, detected.clone(), signature, seen);
@@ -382,6 +382,22 @@ pub(super) fn refresh_and_notify_coalesced(
         passes_unchanged = Some(passes_unchanged.unwrap_or(true) && unchanged);
     });
     passes_unchanged.unwrap_or(false)
+}
+
+/// One reconcile scan of `git_root`, coalesced with watcher-dispatched scans
+/// of it. The pace hears whether it found anything new, and backs the
+/// repository off (to every `max_stride`-th tick at most) only when it did
+/// not and no change was reported while it ran.
+pub(super) fn reconcile_scan(
+    ctx: &AgentContext,
+    git_root: &Path,
+    config: &Config,
+    max_stride: u32,
+) {
+    let reports_before = ctx.reconcile_pace.reports(git_root);
+    let unchanged = refresh_and_notify_coalesced(ctx, git_root, config, None);
+    ctx.reconcile_pace
+        .scanned(git_root, unchanged, reports_before, max_stride);
 }
 
 /// Whether a status transition warrants notifying clients.

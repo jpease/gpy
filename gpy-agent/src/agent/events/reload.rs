@@ -32,8 +32,8 @@ pub(in crate::agent) fn create_watcher(
     MultiRepoWatcher::builder()
         .registry(Arc::clone(&ctx.watch_registry))
         .config(watcher_config)
-        // Keep a repo armed briefly after its last client leaves, so a shell
-        // switching between repos does not re-arm the whole tree each time.
+        // Zero grace: a repo is released as soon as its last client leaves,
+        // since Git events for a repo no client is in are dropped.
         .teardown_grace(crate::watcher::multi_repo::DEFAULT_TEARDOWN_GRACE)
         .callback(Box::new(move |event: DebouncedEvent| {
             let _t = crate::profiling::Timer::new("live_event");
