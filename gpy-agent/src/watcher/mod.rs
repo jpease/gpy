@@ -181,21 +181,32 @@ pub fn should_trigger_update(path: &Path, registry: &WatchRegistry) -> Option<Pe
     Some(PendingEvent { event, repo })
 }
 
+/// Index of the first component of `path` that is `head` and is immediately
+/// followed by `tail`. Component-based so it works with Windows separators;
+/// walks the components in place, since this runs for every file event.
+fn component_run_position(path: &Path, head: &str, tail: &[&str]) -> Option<usize> {
+    let mut components = path.components();
+    let mut index = 0_usize;
+    while let Some(component) = components.next() {
+        if component.as_os_str() == OsStr::new(head) {
+            let mut following = components.clone();
+            if tail.iter().all(|expected| {
+                following
+                    .next()
+                    .is_some_and(|next| next.as_os_str() == OsStr::new(*expected))
+            }) {
+                return Some(index);
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
 /// Whether `path` has a `.git` component immediately followed by
-/// `subdir_components`. Component-based so it works with Windows separators.
+/// `subdir_components`.
 fn path_contains_git_subdir(path: &Path, subdir_components: &[&str]) -> bool {
-    let components: Vec<_> = path.components().collect();
-    let window_len = subdir_components.len().saturating_add(1);
-    components.windows(window_len).any(|window| {
-        window
-            .first()
-            .is_some_and(|head| head.as_os_str() == OsStr::new(".git"))
-            && window.get(1..).is_some_and(|rest| {
-                rest.iter()
-                    .zip(subdir_components)
-                    .all(|(component, expected)| component.as_os_str() == OsStr::new(*expected))
-            })
-    })
+    component_run_position(path, ".git", subdir_components).is_some()
 }
 
 /// `.git` subdirectories whose events never change repository state. `.git/info/`
@@ -246,15 +257,7 @@ fn path_has_git_component(path: &Path) -> bool {
 
 /// Whether `path` has consecutive components `first` then `second`.
 fn path_has_consecutive_components(path: &Path, first: &str, second: &str) -> bool {
-    let components: Vec<_> = path.components().collect();
-    components.windows(2).any(|window| {
-        window
-            .first()
-            .is_some_and(|component| component.as_os_str() == OsStr::new(first))
-            && window
-                .get(1)
-                .is_some_and(|component| component.as_os_str() == OsStr::new(second))
-    })
+    component_run_position(path, first, &[second]).is_some()
 }
 
 /// Whether `path` ends with components `first` then `second`.
