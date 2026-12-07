@@ -483,6 +483,12 @@ fn sort_by_confidence(languages: &mut [DetectedLanguage]) {
 /// one project (`$HOME`, a monorepo root) and costs more than the language
 /// answer is worth. Files that git ignores or the linguist exclusions drop
 /// are never visited, so they do not count. 20 000 covers large single projects.
+///
+/// The verdict is not remembered: every detection of an over-budget tree
+/// walks up to the budget again before it falls back (measured on 0.15.0 at
+/// about 120 ms of wall time and 0.45 s of CPU). The agent pays that off the
+/// prompt path, at most once per refresh interval; the one-shot fallback pays
+/// it on every prompt.
 const CONTENT_SCAN_FILE_BUDGET: usize = 20_000;
 
 /// Convert a detector's language name to our standardized name; unknown names

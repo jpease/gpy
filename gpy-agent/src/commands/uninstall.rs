@@ -415,12 +415,21 @@ fn ps_view(pid: i32) -> PsView {
     else {
         return PsView::Unavailable;
     };
-    parse_ps_line(&String::from_utf8_lossy(&output.stdout))
+    ps_state(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &output.stderr,
+    )
 }
 
-/// [`PsView`] from `ps -o stat= -o command=` output: empty for no process.
+/// [`PsView`] from one `ps -o stat= -o command= -p <pid>` run. A `ps` that
+/// does not take these options (`BusyBox`) fails with no output, exactly as
+/// one asked about a PID that is gone, except that it complains on stderr.
 #[cfg(unix)]
-fn parse_ps_line(stdout: &str) -> PsView {
+fn ps_state(succeeded: bool, stdout: &str, stderr: &[u8]) -> PsView {
+    if !succeeded && !stderr.trim_ascii().is_empty() {
+        return PsView::Unavailable;
+    }
     let line = stdout.trim();
     if line.is_empty() || line.starts_with('Z') {
         return PsView::Gone;
@@ -696,16 +705,30 @@ fn remove_config(config_dir: &Path, purge: bool, tally: &mut Tally) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{PsView, parse_ps_line};
+    use super::{PsView, ps_state};
 
     #[test]
     fn ps_output_maps_to_process_state() {
-        assert_eq!(parse_ps_line(""), PsView::Gone, "no such process");
-        assert_eq!(parse_ps_line("Z+   (sh)\n"), PsView::Gone, "zombie");
+        assert_eq!(ps_state(false, "", b""), PsView::Gone, "no such process");
+        assert_eq!(ps_state(true, "Z+   (sh)\n", b""), PsView::Gone, "zombie");
         assert_eq!(
-            parse_ps_line("Ss   sh -c sleep 60; : __gpy_agent_supervisor_loop\n"),
+            ps_state(
+                true,
+                "Ss   sh -c sleep 60; : __gpy_agent_supervisor_loop\n",
+                b""
+            ),
             PsView::Running("sh -c sleep 60; : __gpy_agent_supervisor_loop".to_owned())
         );
-        assert_eq!(parse_ps_line("S\n"), PsView::Running(String::new()));
+        assert_eq!(ps_state(true, "S\n", b""), PsView::Running(String::new()));
+    }
+
+    /// `BusyBox` `ps` has no `-ww` or `-p`: it prints its usage and exits 1,
+    /// for a running PID too, which must not read as "gone".
+    #[test]
+    fn ps_that_rejects_the_options_is_unavailable() {
+        assert_eq!(
+            ps_state(false, "", b"/bin/ps: unrecognized option: w\n"),
+            PsView::Unavailable
+        );
     }
 }

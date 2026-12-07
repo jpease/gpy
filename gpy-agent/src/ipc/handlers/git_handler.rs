@@ -80,6 +80,8 @@ pub struct GitHandler {
     failures: Arc<FailureCache>,
     /// Tells whether change events keep a repository's cached status current.
     watcher: Option<WatcherSlot>,
+    /// Told the `HEAD` commit each full scan saw; see [`Self::with_language_cache`].
+    language_cache: Option<crate::language::DetectionCache>,
 }
 
 type SharedGitStatusResult = Result<Option<git::RepositoryStatus>, String>;
@@ -93,6 +95,7 @@ struct GitStatusJob {
     render: RenderDeps,
     /// Whether each scan starts with the repository unwatched; see [`watch_state`].
     watcher: Option<WatcherSlot>,
+    language_cache: Option<crate::language::DetectionCache>,
     /// Frees the single-flight slot even if the status capture panics.
     guard: JobGuard<PathBuf, SharedGitStatusResult>,
 }
@@ -161,6 +164,7 @@ impl GitHandler {
             in_flight: SingleFlight::new(),
             failures: Arc::new(TtlMap::with_ttl(GIT_STATUS_CACHE_CAPACITY, FAILURE_TTL)),
             watcher: None,
+            language_cache: None,
         }
     }
 
@@ -172,6 +176,16 @@ impl GitHandler {
     #[must_use]
     pub fn with_watcher(mut self, watcher: WatcherSlot) -> Self {
         self.watcher = Some(watcher);
+        self
+    }
+
+    /// Report the `HEAD` commit of every full scan to `language_cache`, as
+    /// the event path's scans do. In a repository nothing watches, these
+    /// scans are the only ones, so without the report a new commit that
+    /// leaves the status summary unchanged would not make detection due.
+    #[must_use]
+    pub fn with_language_cache(mut self, language_cache: crate::language::DetectionCache) -> Self {
+        self.language_cache = Some(language_cache);
         self
     }
 
@@ -394,6 +408,7 @@ impl GitHandler {
         let failures = Arc::clone(&self.failures);
         let render = self.render.clone();
         let watcher = self.watcher.clone();
+        let language_cache = self.language_cache.clone();
         let git_root_owned = git_root.to_path_buf();
         // Fallback if the job panics before finishing.
         let fallback: SharedGitStatusResult = Err("git status job panicked".to_owned());
@@ -407,6 +422,7 @@ impl GitHandler {
                     failures,
                     render,
                     watcher,
+                    language_cache,
                     guard,
                 });
             })
@@ -434,7 +450,11 @@ impl GitHandler {
                 job_spec.failures.remove(&job_spec.git_root);
             }
             let shared_result = match result {
-                Ok(Some(crate::git::CompleteStatus { status, files, .. })) => {
+                Ok(Some(crate::git::CompleteStatus {
+                    status,
+                    files,
+                    head,
+                })) => {
                     // `git_root` is already canonical.
                     let applied = if unwatched {
                         job_spec.cache.apply_unwatched_full_scan(
@@ -452,6 +472,9 @@ impl GitHandler {
                         )
                     };
                     if let Some(published) = applied {
+                        if let Some(languages) = &job_spec.language_cache {
+                            languages.note_head(&job_spec.git_root, head.as_deref());
+                        }
                         // The request path may have served stale data; publish the
                         // fresh status. No request context, so prev_bg is None.
                         publish_and_repaint(&job_spec.render, &job_spec.git_root, &published, None);
@@ -1016,6 +1039,54 @@ mod tests {
             untracked_cache.get_canonical_unwatched(&git_root, UNWATCHED_TRUST_TTL),
             None
         );
+    }
+
+    /// In a repository nothing watches, a request's scan is the only report
+    /// of a new commit the language cache gets.
+    #[test]
+    fn request_scan_reports_head_to_the_language_cache() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let git_root = init_dirty_repo(&temp_dir);
+        let cache = Arc::new(GitStatusCache::new());
+        let languages = crate::language::DetectionCache::new();
+        let (base_handler, _registry) = make_handler_with_cache(Arc::clone(&cache));
+        let handler = base_handler.with_language_cache(languages.clone());
+        let safe_path = crate::security::SafePath::new(git_root.to_str().expect("utf8 path"))
+            .expect("safe path");
+        // Drop the cached status, then ask until a scan started after that
+        // has reported: a request may first join a scan already under way.
+        let rescan_reports = |what: &str| {
+            let before = languages.stamp(&git_root);
+            cache.invalidate_canonical(&git_root);
+            let started = std::time::Instant::now();
+            while languages.stamp(&git_root) == before {
+                assert!(started.elapsed() < STATUS_TIMEOUT, "no report of {what}");
+                drop(handler.status(&safe_path, None));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        rescan_reports("the unborn branch");
+
+        let commit = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&git_root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(["commit", "--allow-empty", "--message", "first"])
+            .output()
+            .expect("run git commit");
+        assert!(
+            commit.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        rescan_reports("the first commit");
     }
 
     /// A hit whose files exist only refreshes them (no repaint); a `prev_bg`

@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A quiet repository is no longer walked a second time for language detection when its cached git status is older than 30 seconds, which is the usual case since the reconcile scan backs off.
 - `gpy-agent start` no longer releases the start lock while a daemon it forked is still starting: after the 5-second readiness timeout a second `start` could run before the first daemon had bound its socket.
 - Under `GPY_PROFILE`: Bash and Zsh pass the hook timestamp only for the spellings the binary accepts (`1`, `true`, `yes`, `on`), a prompt whose theme fails to load still writes its `profile.log` line, and two processes rotating `profile.log` at once can no longer discard it.
+- `gpy doctor` indents every line of a multi-line diagnostic (a TOML parse error, for one) under its check, and no longer leaves a blank line after it.
+- `gpy uninstall` on a system whose `ps` is BusyBox (Alpine) no longer treats a running supervisor as already gone: it says it could not read the process table and leaves the PID alone. It cannot confirm the supervisor there, so stop it by hand.
+- In a repository the agent is not watching, a new commit that leaves the branch and counts unchanged makes language detection due at once instead of after five minutes.
 
 ## [0.15.0] - 2026-12-06
 
