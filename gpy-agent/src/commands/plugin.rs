@@ -491,7 +491,7 @@ pub fn list(verbose: bool) {
                 ]
             })
             .collect();
-        print_plugin_table(&rows);
+        output::table(["NAME", "VERSION", "ORIGIN", "STATE", "SEGMENTS"], &rows);
         output::plain("\nDetails per plugin: gpy plugin list --verbose");
     }
 
@@ -512,29 +512,6 @@ pub fn list(verbose: bool) {
         output::plain("\nRemove one with: gpy plugin remove <id>");
     } else {
         output::plain("\nInstall one with: gpy plugin install <dir>");
-    }
-}
-
-/// Print `rows` under a `NAME VERSION ORIGIN STATE SEGMENTS` header, each
-/// column but the last padded to its widest cell.
-fn print_plugin_table(rows: &[[String; 5]]) {
-    const HEADER: [&str; 5] = ["NAME", "VERSION", "ORIGIN", "STATE", "SEGMENTS"];
-    let mut widths = HEADER.map(str::len);
-    for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
-    }
-    let line = |cells: [&str; 5]| {
-        let [name, version, origin, state, segments] = cells;
-        let [w_name, w_version, w_origin, w_state, _] = widths;
-        output::detail(format_args!(
-            "{name:<w_name$}  {version:<w_version$}  {origin:<w_origin$}  {state:<w_state$}  {segments}"
-        ));
-    };
-    line(HEADER);
-    for row in rows {
-        line([&row[0], &row[1], &row[2], &row[3], &row[4]]);
     }
 }
 
@@ -595,13 +572,14 @@ fn validate_first_party_metadata(manifest: &PluginManifest) -> Result<()> {
 }
 
 fn print_first_party_validation(plugin: &crate::plugin::DiscoveredPlugin) {
+    output::step("Plugin");
     output::ok(format_args!(
-        "Valid built-in plugin: {} {} (api {})",
+        "{} {} (api {})",
         plugin.manifest.id, plugin.manifest.version, plugin.manifest.api_version
     ));
-    output::detail("source: first-party (built-in, no filesystem root)");
+    output::detail("Origin: built-in (no filesystem root)");
     output::detail(format_args!(
-        "segments: {}",
+        "Segments: {}",
         segment_list(&plugin.manifest.provided_segments)
     ));
     print_min_version(plugin.manifest.compatibility_constraints.as_ref());

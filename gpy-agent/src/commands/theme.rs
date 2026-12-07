@@ -170,7 +170,6 @@ struct ThemeResource;
 
 impl ValidatableResource for ThemeResource {
     const KIND: &'static str = "Theme";
-    const VALIDATE_CONTEXT: &'static str = "theme validate";
     const ACTIVE_LABEL: &'static str = "active config theme";
     const NAME_LABEL: &'static str = "named theme";
     const SHORT_ERROR: &'static str = "theme validation failed";

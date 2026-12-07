@@ -245,11 +245,9 @@ enabled_segments = ["clock"]
         combined.contains(NONEXISTENT_THEME_NAME) && combined.contains("not found"),
         "doctor should report the configured theme as missing. Output: {combined}"
     );
-    // Scoped to the theme's own line: the palette check legitimately prints
-    // the same "Loaded successfully" phrase for the (valid) default palette.
     assert!(
-        !combined.contains(&format!("Loaded successfully ('{NONEXISTENT_THEME_NAME}'")),
-        "doctor must not report a missing theme as loaded. Output: {combined}"
+        !combined.contains(&format!("'{NONEXISTENT_THEME_NAME}' is active")),
+        "doctor must not report a missing theme as active. Output: {combined}"
     );
     assert!(
         !output.stdout.contains("Fix the segment `format` template"),
@@ -292,11 +290,6 @@ enabled_segments = ["clock", "duration", "language", "directory", "git"]
     assert!(
         stdout.contains("ok: Config file: Valid"),
         "a valid config passes its check: {stdout}"
-    );
-
-    assert!(
-        stdout.contains("diagnostics") || stdout.contains("Config file:"),
-        "Should show diagnostics output"
     );
 }
 
@@ -397,11 +390,16 @@ this is not valid toml
     fs::write(&config_path, malformed_config).expect("Failed to write malformed config");
 
     let output = env.run_gpy(&["doctor"]).expect("Failed to run gpy doctor");
-    let combined = format!("{}{}", output.stdout, output.stderr);
+    let stdout = output.stdout;
 
+    // The failure's details sit one level under its result line.
     assert!(
-        combined.contains("config") || combined.contains("error") || combined.contains("TOML"),
-        "Should detect malformed config. Output: {combined}"
+        stdout.contains("\n   FAIL: Config file: Invalid\n      Diagnostic: "),
+        "the diagnostic follows the failed check, nested under it: {stdout}"
+    );
+    assert!(
+        stdout.contains("\n      Remediation: Fix the syntax error in "),
+        "the remediation is nested under the failed check: {stdout}"
     );
 }
 

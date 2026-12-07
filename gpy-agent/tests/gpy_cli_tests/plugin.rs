@@ -75,7 +75,12 @@ fn plugin_list_details_need_verbose() {
     let verbose = env
         .run_gpy(&["plugin", "list", "--verbose"])
         .expect("Failed to run gpy plugin list --verbose");
-    assert!(verbose.stdout.contains("api: v1"), "{verbose:?}");
+    assert!(
+        verbose
+            .stdout
+            .contains("\n- scripty 0.1.0 [user] (ready)\n   api: v1\n"),
+        "each plugin's header starts a block, its details indented under it: {verbose:?}"
+    );
     assert!(verbose.stdout.contains("entry: script"), "{verbose:?}");
 }
 

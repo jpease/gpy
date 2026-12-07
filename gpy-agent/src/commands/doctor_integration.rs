@@ -82,12 +82,12 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
     healthy
 }
 
-/// Warn when the `gpy-agent` the shell scripts run (the first one in `PATH`)
-/// is missing or is not the binary `used`, whose `--version` output is
-/// `used_version`. Only ever warns.
+/// Report, under the open check, when the `gpy-agent` the shell scripts run
+/// (the first one in `PATH`) is missing or is not the binary `used`, whose
+/// `--version` output is `used_version`. Only ever warns.
 pub(super) fn check_path_agent(used: &Path, used_version: &[u8]) {
     let Some(on_path) = find_in_path("gpy-agent") else {
-        output::warn("No gpy-agent in PATH, which is where the shell scripts look for it");
+        output::finding("No gpy-agent in PATH, which is where the shell scripts look for it");
         output::detail(
             "Remediation: put the directory holding gpy-agent on your PATH, or the shells fall back to slower paths.",
         );
@@ -101,7 +101,7 @@ pub(super) fn check_path_agent(used: &Path, used_version: &[u8]) {
         Ok(probe) if probe.status.success() => {
             let theirs = String::from_utf8_lossy(&probe.stdout).trim().to_owned();
             if theirs != ours {
-                output::warn(format_args!(
+                output::finding(format_args!(
                     "The gpy-agent your shells run ({}) reports '{theirs}', but gpy uses {} ('{ours}')",
                     on_path.display(),
                     used.display()
@@ -112,7 +112,7 @@ pub(super) fn check_path_agent(used: &Path, used_version: &[u8]) {
             }
         }
         _ => {
-            output::warn(format_args!(
+            output::finding(format_args!(
                 "The gpy-agent your shells run ({}) fails `--version`",
                 on_path.display()
             ));

@@ -243,32 +243,19 @@ pub fn list(filter: Option<&str>) {
         .into_iter()
         .map(|(key, description)| (key, "read-write", description));
 
-    let entries: Vec<_> = core
+    let rows: Vec<[String; 3]> = core
         .filter(|(key, _, _)| filter.is_none_or(|prefix| key.starts_with(prefix)))
         .chain(icons_family)
         .chain(plugin.filter(|(key, _, _)| filter.is_none_or(|prefix| key.starts_with(prefix))))
+        .map(|(key, access, description)| [key, access.to_owned(), description])
         .collect();
 
-    if !entries.is_empty() {
-        let key_width = entries
-            .iter()
-            .map(|(key, _, _)| key.chars().count())
-            .max()
-            .unwrap_or_default()
-            .max("KEY".len());
-        output::detail(format_args!(
-            "{:<key_width$}  {:<ACCESS_WIDTH$}  DESCRIPTION",
-            "KEY", "ACCESS"
-        ));
-        for (key, access, description) in &entries {
-            output::detail(format_args!(
-                "{key:<key_width$}  {access:<ACCESS_WIDTH$}  {description}"
-            ));
-        }
+    if !rows.is_empty() {
+        output::table(["KEY", "ACCESS", "DESCRIPTION"], &rows);
         output::blank();
     }
 
-    match (entries.len(), filter) {
+    match (rows.len(), filter) {
         (0, Some(prefix)) => output::plain(format_args!(
             "No config keys found matching filter: {prefix}"
         )),
@@ -277,9 +264,6 @@ pub fn list(filter: Option<&str>) {
         (count, _) => output::plain(format_args!("Total: {count} keys")),
     }
 }
-
-/// Width of the `read-write`/`read-only` column, so the descriptions line up.
-const ACCESS_WIDTH: usize = "read-write".len();
 
 /// Launch `$VISUAL`, `$EDITOR`, or the platform opener on `config_path`.
 /// Returns the opener's program name when the platform opener ran (it returns

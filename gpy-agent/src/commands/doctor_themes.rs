@@ -65,11 +65,17 @@ fn check_override(name: &str, path: &Path, kind: Kind, active_theme: Option<&str
     };
     match load {
         Err(err) => {
-            let fix = match kind {
-                Kind::FullCopy => format!("gpy theme migrate {name}"),
-                Kind::Overlay => format!("gpy theme validate {name}"),
+            let (fix, note) = match kind {
+                Kind::FullCopy => (
+                    format!("gpy theme migrate {name}"),
+                    "rewrites keys removed by breaking changes",
+                ),
+                Kind::Overlay => (
+                    format!("gpy theme validate {name}"),
+                    "shows what breaks the overlay",
+                ),
             };
-            print_load_error(&err.to_string(), &fix, verbose);
+            print_load_error(&err.to_string(), &fix, note, verbose);
             output::warn_fix(
                 format_args!("{}, {state}, fails to load", kind.label()),
                 &fix,
@@ -106,9 +112,9 @@ fn print_fix(command: &str, note: &str) {
 }
 
 /// A theme load error under its result line. Without `verbose`, the cause and
-/// the fix; with it, also what was expected, the remediation and the recovery
-/// options as a list.
-fn print_load_error(text: &str, fix: &str, verbose: bool) {
+/// the fix with a `note` on what it does; with it, also what was expected,
+/// the remediation and the recovery options as a list.
+fn print_load_error(text: &str, fix: &str, note: &str, verbose: bool) {
     let diagnostic = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("Diagnostic:"))
@@ -119,7 +125,7 @@ fn print_load_error(text: &str, fix: &str, verbose: bool) {
         .map_or((diagnostic, None), |(head, values)| (head, Some(values)));
     output::detail(cause);
     if !verbose {
-        print_fix(fix, "rewrites keys removed by breaking changes");
+        print_fix(fix, note);
         output::detail(output::style(
             Style::Dim,
             "`gpy doctor --verbose` shows the full diagnostic and recovery options",
