@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Hardening after Starship 1.28.0's advisories (#180, #181, #182): the agent no longer runs the `rustc` version probe in a directory whose `rust-toolchain(.toml)` names a local toolchain `path` (rustup would run that directory's `rustc`), and its git commands set `GIT_NO_LAZY_FETCH=1` so a repository's promisor remote cannot run a program to fetch a missing object. A test now pins that ESC/BEL/C1 characters in a directory name never reach `gpy prompt` output.
+
 ### Changed
+- The GPY vs Starship benchmark pins Starship 1.28.0 (was 1.27.0); the published measurements still name the version they ran against.
 - Language detection no longer depends on `gengo-language` (#171): its matcher tables are generated into the source tree (`scripts/gen-language-table.py`), which drops `gengo-language`, `glob`, `regex`, `serde_yaml` and the unmaintained `unsafe-libyaml` from the build. Detection results are unchanged.
 
 ## [0.15.0] - 2026-12-06

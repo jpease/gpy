@@ -130,7 +130,7 @@ check_environment_noise() {
   local noisy=0
 
   if command -v tmutil >/dev/null 2>&1; then
-    if tmutil status 2>/dev/null | grep -q 'Running = 1'; then
+    if grep -q 'Running = 1' <<<"$(tmutil status 2>/dev/null)"; then
       warn "Time Machine is active; filesystem-heavy results may be noisy"
       noisy=1
     fi

@@ -151,7 +151,7 @@ for sh in "${SHELLS[@]}"; do
     echo "echo held-$sh-one" >&"$fd"
     echo "echo held-$sh-two" >&"$fd"
     # shellcheck disable=SC2329 # called through poll
-    answered() { plain "$log" "${held_off[$sh]}" | grep -q "^held-$sh-two"; }
+    answered() { grep -q "^held-$sh-two" <<<"$(plain "$log" "${held_off[$sh]}")"; }
     if ! kill -0 "${held_pid[$sh]}" 2>/dev/null || ! poll 15 answered; then
         fail "the held $sh session died or stopped answering: $(plain "$log" 0 | tail -c 1500)"
         continue
@@ -161,7 +161,7 @@ for sh in "${SHELLS[@]}"; do
     bad="$(errors_in "$log" "${held_off[$sh]}")"
     if [[ -n "$bad" ]]; then
         fail "the held $sh session shows error text after the upgrade: $bad"
-    elif plain "$log" "${held_off[$sh]}" | sed -n '/^held-'"$sh"'-two/,$p' | grep -q repo; then
+    elif grep -q repo <<<"$(plain "$log" "${held_off[$sh]}" | sed -n '/^held-'"$sh"'-two/,$p')"; then
         pass "the held $sh session still runs commands and draws prompts naming the repository, with no error text"
     else
         fail "the held $sh session drew no prompt naming the repository after the upgrade: $(plain "$log" 0 | tail -c 1500)"

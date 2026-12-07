@@ -684,8 +684,12 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     }
     // A repository-local `core.fsmonitor` names a command that `status`,
     // `ls-files` and `update-index` would run; `-c` outranks every config scope.
+    // A promisor remote's `uploadpack` or transport helper would run on a lazy
+    // fetch of a missing object, so reading one must fail instead (Starship
+    // GHSA-pm3v-fg6w-qmc6).
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .envs(envs.iter().copied())
         .args(["-c", "core.fsmonitor=false"])
         .arg("-C")

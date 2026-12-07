@@ -48,6 +48,13 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
         return Ok(None);
     };
 
+    // rustup runs a toolchain directory the repository names; do not probe it.
+    if detector.language_name() == "rust"
+        && cwd.is_some_and(crate::language::rustup_guard::toolchain_file_names_a_path)
+    {
+        return Ok(None);
+    }
+
     // Skip mise when it previously failed here. A mise that times out or
     // cannot be spawned falls through to the direct command, and is not
     // recorded as a negative: only a completed, failed `mise exec` is.

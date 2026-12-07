@@ -53,6 +53,57 @@ fn agent_git_commands_never_run_the_repository_fsmonitor_hook() {
     assert!(marker.exists(), "plain git status should run the hook");
 }
 
+/// A repository that declares a promisor remote must not make the agent run
+/// that remote's `uploadpack` program to fetch a missing object.
+#[test]
+fn agent_git_commands_never_lazy_fetch_from_a_promisor_remote() {
+    let (dir, repo) = init_test_repo();
+    let marker = repo.join(".git").join("uploadpack-ran");
+    let program = repo.join(".git").join("uploadpack.sh");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+    )
+    .expect("write program");
+    let mut perms = fs::metadata(&program).expect("stat program").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&program, perms).expect("chmod program");
+    git(&repo, &["config", "extensions.partialClone", "origin"]);
+    git(&repo, &["config", "remote.origin.promisor", "true"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.url",
+            dir.path().to_str().expect("utf8"),
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            program.to_str().expect("utf8"),
+        ],
+    );
+
+    // A blob the repository does not hold: only a lazy fetch could supply it.
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert!(run_git_quiet_env_until(&repo, &["cat-file", "-p", missing], &[], deadline).is_err());
+    assert!(
+        !marker.exists(),
+        "the agent ran the promisor remote's program"
+    );
+
+    // Control: plain git lazy-fetches, so the check above is meaningful.
+    let _ = Command::new("git")
+        .args(["cat-file", "-p", missing])
+        .current_dir(&repo)
+        .output();
+    assert!(marker.exists(), "plain git should run the promisor program");
+}
+
 /// A relative `core.excludesFile` is taken against the repository root, an
 /// absolute one as written.
 #[test]
