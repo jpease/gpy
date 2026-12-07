@@ -40,21 +40,22 @@ REPO = Path(__file__).resolve().parent.parent
 LOAD_BASE = 0x100000000  # default arm64 macOS executable load address
 
 
-def build(out: Path) -> Path:
+def build(out: Path, bins: tuple = ("gpy",), features: str = "", target: str = "target") -> Path:
+    """Build `bins` in release with line tables; the directory that holds them."""
     env = dict(os.environ)
     env.pop("CI", None)
     env.update(
-        CARGO_TARGET_DIR=str(out / "target"),
+        CARGO_TARGET_DIR=str(out / target),
         CARGO_PROFILE_RELEASE_DEBUG="line-tables-only",
         CARGO_PROFILE_RELEASE_STRIP="none",
     )
-    subprocess.run(
-        ["cargo", "build", "--release", "--bin", "gpy"],
-        cwd=REPO / "gpy-agent",
-        env=env,
-        check=True,
-    )
-    return out / "target" / "release" / "gpy"
+    command = ["cargo", "build", "--release"]
+    for name in bins:
+        command += ["--bin", name]
+    if features:
+        command += ["--features", features]
+    subprocess.run(command, cwd=REPO / "gpy-agent", env=env, check=True)
+    return out / target / "release"
 
 
 def record(binary: Path, out: Path, runs: int, rate: int) -> Path:
@@ -120,10 +121,23 @@ def stacks_of(thread: dict, strings: list) -> list:
     return out
 
 
-def fold(profile: dict, binary: Path) -> collections.Counter:
+def fold(profile: dict, binary: Path, whole_process: bool = False) -> collections.Counter:
+    """Folded stacks of `binary`'s samples.
+
+    By default the thread named after the binary, one count per sample (a
+    process that runs flat out and exits). With `whole_process`, every thread
+    of the process, each sample weighted by the CPU time (microseconds) its
+    thread used since the sample before, so a thread parked in the kernel
+    adds nothing.
+    """
+    own_lib = binary.name
     # Newer samply keeps strings in a shared table, older per thread.
     shared = profile.get("shared", {}).get("stringArray")
-    threads = [t for t in profile["threads"] if t["name"] == "gpy"]
+    threads = [
+        t
+        for t in profile["threads"]
+        if (t.get("processName") if whole_process else t["name"]) == own_lib
+    ]
     per_thread = [
         (t, stacks_of(t, shared if shared is not None else t["stringArray"]))
         for t in threads
@@ -134,7 +148,7 @@ def fold(profile: dict, binary: Path) -> collections.Counter:
             for _, stacks in per_thread
             for stack in stacks
             for lib, name in stack
-            if lib == "gpy" and name.startswith("0x")
+            if lib == own_lib and name.startswith("0x")
         },
         key=lambda a: int(a, 16),
     )
@@ -150,14 +164,20 @@ def fold(profile: dict, binary: Path) -> collections.Counter:
         symbols = {a: line.split(" (in ")[0].strip() for a, line in zip(addrs, resolved)}
 
     def label(lib: str, name: str) -> str:
-        if lib == "gpy":
+        if lib == own_lib:
             return symbols.get(name, name)
         return f"[{lib}]" if name.startswith("0x") else f"[{lib}] {name}"
 
     folded = collections.Counter()
-    for _, stacks in per_thread:
-        for stack in stacks:
-            folded[";".join(label(lib, name) for lib, name in stack)] += 1
+    for thread, stacks in per_thread:
+        if whole_process:
+            # The first delta is the thread's CPU time before the recording.
+            weights = [0] + [d or 0 for d in thread["samples"]["threadCPUDelta"][1:]]
+        else:
+            weights = [1] * len(stacks)
+        for stack, weight in zip(stacks, weights):
+            if weight:
+                folded[";".join(label(lib, name) for lib, name in stack)] += weight
     return folded
 
 
@@ -181,7 +201,7 @@ def short(frame: str) -> str:
     return "::".join(idents[-3:]) if idents else frame
 
 
-def flamegraph(folded: collections.Counter, runs: int, rate: int, path: Path) -> None:
+def flamegraph(folded: collections.Counter, title: str, path: Path, unit: str = "samples") -> None:
     root = {"name": "all", "value": 0, "children": {}}
     for stack, count in folded.items():
         node = root
@@ -204,13 +224,12 @@ def flamegraph(folded: collections.Counter, runs: int, rate: int, path: Path) ->
 
     total = root["value"]
     if not total:
-        sys.exit("no samples for thread 'gpy'; nothing to draw")
+        sys.exit("no samples; nothing to draw")
     layout(root, 0, 0, width / total)
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
         f'height="{(max_depth[0] + 2) * row}" font-family="monospace" font-size="11">',
-        f'<text x="4" y="12">gpy prompt (plain directory, agent off), {runs} runs, '
-        f"samply {rate} Hz, {total} samples; user-space on-CPU only</text>",
+        f'<text x="4" y="12">{html.escape(title)}, {total} {unit}; user-space on-CPU only</text>',
     ]
     for x, depth, w, name, value in rects:
         if w < 1.0:
@@ -221,7 +240,7 @@ def flamegraph(folded: collections.Counter, runs: int, rate: int, path: Path) ->
         label = html.escape(name)
         text = label[: int(w / 6.5)] if w > 40 else ""
         svg.append(
-            f"<g><title>{label} ({value} samples, {100 * value / total:.1f}%)</title>"
+            f"<g><title>{label} ({value} {unit}, {100 * value / total:.1f}%)</title>"
             f'<rect x="{x:.1f}" y="{y}" width="{w:.1f}" height="{row - 1}" '
             f'fill="hsl({hue},80%,{light}%)"/>'
             f'<text x="{x + 2:.1f}" y="{y + 12}">{text}</text></g>'
@@ -255,13 +274,14 @@ def main() -> None:
 
     out = (args.out or Path(tempfile.mkdtemp(prefix="gpy-profile-"))).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    binary = out / "target" / "release" / "gpy" if args.skip_build else build(out)
+    binary = (out / "target" / "release" if args.skip_build else build(out)) / "gpy"
     profile_path = record(binary, out, args.runs, args.rate)
     folded = fold(load_profile(profile_path), binary)
     with (out / "prompt.collapsed").open("w") as handle:
         for stack, count in folded.most_common():
             handle.write(f"{stack} {count}\n")
-    flamegraph(folded, args.runs, args.rate, out / "prompt-flame.svg")
+    title = f"gpy prompt (plain directory, agent off), {args.runs} runs, samply {args.rate} Hz"
+    flamegraph(folded, title, out / "prompt-flame.svg")
     print_self_time(folded)
     print(f"\nWrote {out}/prompt.json.gz, prompt.collapsed, prompt-flame.svg")
 
