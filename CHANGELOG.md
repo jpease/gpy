@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `just profile-agent` (macOS) profiles the running agent in a sandbox: `--mode idle` and `--mode load` attach `samply` and write a CPU-time flamegraph over every thread, and `--mode heap` builds with the new development-only `heap-profile` feature (DHAT) and ranks allocation sites by bytes held at the peak and bytes allocated in total; see `docs/dev/performance/benchmarking.md`.
+- The end-to-end benchmark (`scripts/ci-bench.sh`) measures the idle agent's CPU time with one shell in a quiet watched repository, against the new `agent_idle_cpu` budget (1% of one core).
+
 ### Security
 - Hardening after Starship 1.28.0's advisories (#180, #181, #182): the agent no longer runs the `rustc` version probe in a directory whose `rust-toolchain(.toml)` names a local toolchain `path` (rustup would run that directory's `rustc`), and its git commands set `GIT_NO_LAZY_FETCH=1` so a repository's promisor remote cannot run a program to fetch a missing object. A test now pins that ESC/BEL/C1 characters in a directory name never reach `gpy prompt` output.
 

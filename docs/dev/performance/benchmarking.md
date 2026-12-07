@@ -198,6 +198,7 @@ release. A broken measurement is still a hard failure.
 | large repository    | Cold git scan on a 1,500-file synthetic repo       | `git_status_cold`                               |
 | startup RSS         | Daemon RSS right after it becomes responsive       | `memory_usage`                                  |
 | long-running RSS    | Peak daemon RSS under sustained prompt load        | `memory_long_running`                           |
+| idle CPU            | Agent CPU time over a window with one live shell in a quiet watched repo, as a share of one core | `agent_idle_cpu` |
 
 ### Measurement safeguards
 
@@ -211,6 +212,11 @@ release. A broken measurement is still a hard failure.
   is the portable way to get per-render resolution.)
 - The memory scenario starts a live daemon, confirms its PID and that its socket
   reports `state: running`, samples RSS, then shuts it down cleanly.
+- The idle CPU scenario first checks that `gpy-agent status` reports one watched
+  repository and one registered shell, so it never measures an agent that has
+  nothing to wake for. CPU time comes from `/proc/<pid>/stat` on Linux and
+  `ps -o time=` elsewhere, both in 10 ms steps: over the default 20 s window one
+  step is 0.05%.
 - A broken measurement — non-zero exit, empty prompt output, unparseable timing,
   zero/empty RSS, or an unresponsive daemon — is a **hard failure in every mode**
   and can never be silently reported as a passing zero. Only a *valid* result
@@ -349,7 +355,8 @@ GPY_BENCH_RENDER_ITERS=20 GPY_BENCH_RUNS=3 GPY_BENCH_WARMUP=1 \
 
 Tunable knobs (all optional): `GPY_BENCH_RENDER_ITERS` (renders per timed run,
 default 100), `GPY_BENCH_RUNS` / `GPY_BENCH_WARMUP` (hyperfine runs/warmups),
-`GPY_BENCH_LONG_ITERS` (long-running RSS iterations), and for script segments
+`GPY_BENCH_LONG_ITERS` (long-running RSS iterations), `GPY_BENCH_IDLE_SECS`
+(idle CPU window, default 20), and for script segments
 `GPY_BENCH_G_ROUNDS` (5), `GPY_BENCH_G_PER_ROUND` (3), `GPY_BENCH_G_ITERS`
 (20), `GPY_BENCH_BASH3` (a Bash older than 4.4) and `GPY_BENCH_G_DELAY` (the
 canary check above). A markdown summary is written to
@@ -436,7 +443,7 @@ the script-segment budgets (`script_segments_bash`, `script_segments_zsh`,
 `script_segments_fish`, the shared `script_segments_shared` for every plugin
 segment of a prompt due at once, and `script_segment_scan`), `git_status_cold`
 on a synthetic repository, and the agent's resident memory (`memory_usage`,
-`memory_long_running`). The script-segment budgets are what plugin segments *add* to a prompt (paired differences), not a whole render.
+`memory_long_running`) and idle CPU time (`agent_idle_cpu`, `max_percent` of one core). The script-segment budgets are what plugin segments *add* to a prompt (paired differences), not a whole render.
 
 ### Updating Budgets
 
@@ -592,6 +599,23 @@ just profile-prompt --out DIR --skip-build       # reuse DIR/target's gpy
 Needs `samply` (`cargo install samply`) and the Xcode command line tools (`atos`). `scripts/profile_prompt.py` builds `gpy` in release with line tables into `DIR/target` (the normal release build is untouched), runs `gpy prompt bash` `--runs` times under `samply record --iteration-count` in a sandbox (HOME and XDG directories under `DIR`, agent off, a directory outside any repository), symbolicates with `atos`, and writes `prompt.json.gz` (open it at <https://profiler.firefox.com>), `prompt.collapsed` (folded stacks) and `prompt-flame.svg`, then prints the frames with the most self time. Keep `DIR` outside the repository; a disk with slow writes overstates file I/O.
 
 What it cannot see: samply samples user-space CPU only, so fork, exec and dyld time are absent (the `[libsystem_kernel]` share is syscalls made by `gpy` itself). Time those with `GPY_PROFILE=1` (`spawn_us`, above), or by interleaving `gpy --version`, `gpy prompt` and a hello-world binary in a spawn A/B and comparing medians. `atos` does not demangle Rust v0 symbols, so some frame names are shortened mangled names.
+
+## Profiling the agent
+
+`gpy prompt` runs flat out and exits; the agent mostly waits. `scripts/profile_agent.py` (macOS) starts an agent in a sandbox (HOME, XDG directories and a small git repository under `DIR`), registers one shell in the repository, checks that `gpy-agent status` reports one watched repository and one client, and then observes the agent for `--seconds` (default 30):
+
+```bash
+just profile-agent                          # idle: anything the agent does is waste
+just profile-agent --mode load              # a file change and a prompt, in a loop
+just profile-agent --mode heap              # the same loop, recording every allocation
+just profile-agent --mode load --out DIR --seconds 60 --skip-build
+```
+
+`idle` and `load` attach `samply` to the running agent and write `agent-<mode>.json.gz` (load it at <https://profiler.firefox.com>), `agent-<mode>.collapsed` and `agent-<mode>-flame.svg`. Each sample is weighted by the CPU time its thread used since the sample before, over every thread of the agent, so the flamegraph is in microseconds of CPU and a parked thread adds nothing. The script prints the agent's CPU time for the window and the top frames by *innermost agent frame*: a daemon's leaf frames are nearly all system calls, so the time is charged to the agent code that made the call. Attaching to a running process needs `samply setup` once (it code-signs samply); the script says so when the attach is refused.
+
+What it cannot see: the git subprocesses the agent starts are separate processes (only the cost of spawning them is in the profile; `timer=git_subprocess` above times them), and time a thread spends blocked is absent by construction. For a wait, read the `GPY_PROFILE=1` timers, or open the `.json.gz` in the Firefox Profiler, which shows every thread's wake-ups on a timeline.
+
+`heap` builds with `--features heap-profile` into `DIR/target-heap`. That feature routes every allocation through [DHAT](https://docs.rs/dhat)'s allocator (`gpy-agent/src/heap_profile.rs`), and the daemon writes `dhat-heap-<pid>.json` to its cache root when it stops; no shipped binary is built with it. The script copies the profile to `agent-heap.json` (load it in [DHAT's viewer](https://nnethercote.github.io/dh_view/dh_view.html)) and prints two rankings by the innermost frame in this crate: bytes live at the heap's peak (what the agent holds) and bytes allocated in total (what it churns through). Heap bytes are not RSS: the peak heap of an agent under this load is a few hundred KiB, and the rest of its resident memory is thread stacks, the binary and the system libraries it maps.
 
 ## Troubleshooting
 
