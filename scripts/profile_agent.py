@@ -75,6 +75,7 @@ class Sandbox:
             GPY_AGENT_SOCKET_PATH=str(self.socket),
         )
         self.pid = None
+        self.started = False
 
     def run(self, argv: list, **kwargs) -> subprocess.CompletedProcess:
         return subprocess.run(argv, env=self.env, capture_output=True, text=True, **kwargs)
@@ -104,6 +105,7 @@ class Sandbox:
         started = self.run([self.bin_dir / "gpy-agent", "start", "--socket", self.socket])
         if started.returncode != 0:
             sys.exit(f"gpy-agent start failed:\n{started.stdout}{started.stderr}")
+        self.started = True
         self.pid = int(self.status()["pid"])
         self.prompt()
         # Let the scan that prompt asked for finish before anything is measured.
@@ -113,8 +115,9 @@ class Sandbox:
             sys.exit(f"the agent is not watching one repository for one shell: {state}")
 
     def stop(self) -> None:
-        if self.pid is not None:
+        if self.started:
             self.run([self.bin_dir / "gpy-agent", "stop", "--socket", self.socket])
+            self.started = False
             self.pid = None
         shutil.rmtree(self.socket_dir, ignore_errors=True)
 
@@ -156,27 +159,37 @@ def record(samply: str, sandbox: Sandbox, mode: str, seconds: float, rate: int, 
         stderr=subprocess.STDOUT,
         text=True,
     )
-    time.sleep(1)  # attached, or exited with the reason
-    if recorder.poll() is not None:
-        output = recorder.communicate()[0]
-        hint = (
-            "\nRun `samply setup` once: it code-signs samply so it may attach to a running process."
-            if "samply setup" in output
-            else ""
-        )
-        raise RuntimeError(f"samply could not attach to the agent:\n{output.strip()}{hint}")
-    before = sandbox.cpu_ms()
-    prompts = sandbox.work(mode, seconds)
-    used = sandbox.cpu_ms() - before
-    recorder.send_signal(signal.SIGINT)
     try:
-        output = recorder.communicate(timeout=120)[0]
-    except subprocess.TimeoutExpired:
-        recorder.kill()
-        raise RuntimeError("samply did not write its profile within 120 s of being interrupted")
-    if recorder.returncode != 0 or not profile.exists():
-        raise RuntimeError(f"samply failed:\n{output[-2000:]}")
-    return used, prompts
+        time.sleep(1)  # attached, or exited with the reason
+        if recorder.poll() is not None:
+            output = recorder.communicate()[0]
+            hint = (
+                "\nRun `samply setup` once: it code-signs samply so it may attach to a running process."
+                if "samply setup" in output
+                else ""
+            )
+            raise RuntimeError(f"samply could not attach to the agent:\n{output.strip()}{hint}")
+        before = sandbox.cpu_ms()
+        prompts = sandbox.work(mode, seconds)
+        used = sandbox.cpu_ms() - before
+        recorder.send_signal(signal.SIGINT)
+        try:
+            output = recorder.communicate(timeout=120)[0]
+        except subprocess.TimeoutExpired:
+            recorder.kill()
+            raise RuntimeError("samply did not write its profile within 120 s of being interrupted")
+        if recorder.returncode != 0 or not profile.exists():
+            raise RuntimeError(f"samply failed:\n{output[-2000:]}")
+        return used, prompts
+    finally:
+        # Still running only when something above raised: do not leave it attached.
+        if recorder.poll() is None:
+            recorder.send_signal(signal.SIGINT)
+            try:
+                recorder.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                recorder.kill()
+                recorder.communicate()
 
 
 def print_cpu_by_frame(folded: collections.Counter, top: int = 15) -> None:
@@ -304,6 +317,8 @@ def main() -> None:
     parser.add_argument("--skip-build", action="store_true", help="reuse OUT's binaries")
     parser.add_argument("--samply", default="samply", help="the samply to run (default: on PATH)")
     args = parser.parse_args()
+    if args.seconds <= 0:
+        parser.error("--seconds must be greater than 0")
     if sys.platform != "darwin":
         sys.exit("profile_agent.py needs macOS (atos symbolication)")
     tools = ["cargo", "git"] + ([] if args.mode == "heap" else [args.samply, "atos"])

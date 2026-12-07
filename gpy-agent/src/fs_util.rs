@@ -156,7 +156,18 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 /// read-modify-write cycles on `path` across processes; the lock file stays in
 /// place because unlinking one races like unlinking a socket.
 pub struct PathLock {
-    lock: std::fs::File,
+    /// `None` once [`Self::close_without_unlocking`] gave the handle up.
+    lock: Option<std::fs::File>,
+}
+
+impl PathLock {
+    /// Close this handle and leave the lock to the processes that inherited
+    /// it over `fork`: it is released when one of them unlocks or the last of
+    /// them closes. Dropping instead would unlock it for all of them at once.
+    #[cfg(unix)]
+    pub fn close_without_unlocking(mut self) {
+        drop(self.lock.take());
+    }
 }
 
 impl Drop for PathLock {
@@ -164,7 +175,9 @@ impl Drop for PathLock {
         // Explicit, not just the close: Windows frees a closed handle's
         // locks only "eventually" (`LockFileEx` docs), which would stall the
         // next writer. Closing still releases it if this fails.
-        drop(self.lock.unlock());
+        if let Some(lock) = self.lock.take() {
+            drop(lock.unlock());
+        }
     }
 }
 
@@ -194,7 +207,7 @@ pub fn lock_beside(path: &Path, wait: std::time::Duration) -> std::io::Result<Pa
     let deadline = Deadline::after(wait);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(PathLock { lock: file }),
+            Ok(()) => return Ok(PathLock { lock: Some(file) }),
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(TryLockError::Error(e)) => return Err(e),
@@ -421,5 +434,31 @@ mod tests {
 
         drop(held);
         assert!(lock_beside(&path, Duration::from_secs(1)).is_ok());
+    }
+
+    /// A handle closed without unlocking leaves the lock with a descriptor
+    /// that shares it (as a forked child's does) until that one goes too.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_closed_without_unlocking_stays_with_its_heir() {
+        use super::lock_beside;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("agent.sock");
+        let taken = |wait| lock_beside(&path, Duration::from_millis(wait)).is_ok();
+
+        let held = lock_beside(&path, Duration::ZERO).unwrap();
+        let heir = held.lock.as_ref().unwrap().try_clone().unwrap();
+        held.close_without_unlocking();
+        assert!(!taken(50), "the heir still holds the lock");
+        drop(heir);
+        assert!(taken(1000), "the last holder closed");
+
+        let dropped = lock_beside(&path, Duration::from_secs(1)).unwrap();
+        let other_heir = dropped.lock.as_ref().unwrap().try_clone().unwrap();
+        drop(dropped);
+        assert!(taken(1000), "a drop unlocks for every holder");
+        drop(other_heir);
     }
 }

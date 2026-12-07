@@ -159,16 +159,16 @@ impl StartupReport {
 
 /// Fork the agent daemon and return its PID once it answers on `socket`.
 ///
-/// Explicit double fork rather than `fork::daemon()`, whose processes exit
-/// before anything can be awaited: the original waits for readiness holding
+/// An explicit double fork, so the original process outlives the daemon's
+/// startup and can wait for its readiness: the original waits holding
 /// `start_lock`; the intermediate `setsid`s and forks the daemon; the daemon
 /// pipes back its PID, `chdir`s to `/`, binds, then drops the inherited lock
 /// and closes the pipe ([`StartupHandoff`]).
 ///
 /// # Errors
 /// Returns an error if the pipe or fork fails, the daemon never reports its
-/// PID, or it fails or is not ready in time. The daemon process itself never
-/// returns: it exits after the agent stops.
+/// PID or reports an invalid one, or it fails or is not ready in time. The
+/// daemon process itself never returns: it exits after the agent stops.
 fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Result<u32> {
     use std::io::Read;
 
@@ -185,17 +185,24 @@ fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Resu
             reap(intermediate_pid);
             read.map_err(|e| Error::agent(format!("the daemon did not start: {e}")))?;
             let agent_pid = i32::from_ne_bytes(pid_bytes);
+            let reported_pid = u32::try_from(agent_pid).map_err(|e| {
+                Error::agent(format!(
+                    "the daemon reported an invalid PID ({agent_pid}): {e}"
+                ))
+            })?;
             // Built after the fork, in the parent only: no runtime may exist
             // across a fork.
             let ready = StartupReport::new(reader).and_then(|report| {
                 let client = AgentClient::new(socket)?;
                 wait_for_agent_ready(&client, agent_pid, report)
             });
-            // Held until now so a daemon that never binds cannot let another start in.
-            drop(start_lock);
+            // Closed, not unlocked: unlocking would also release the daemon's
+            // inherited copy, and a daemon that has not bound yet (a start
+            // that timed out) must not let another start in. The daemon's
+            // handoff releases the lock, or its exit.
+            start_lock.close_without_unlocking();
             ready?;
-            u32::try_from(agent_pid)
-                .map_err(|e| Error::agent(format!("cannot fork the daemon: {e}")))
+            Ok(reported_pid)
         }
         Ok(ForkResult::Child) => {
             drop(reader);
@@ -395,36 +402,4 @@ pub fn start_background_agent(
             pid,
         }
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    /// `shutdown_timeout` returns promptly despite a stuck `spawn_blocking` job.
-    #[test]
-    fn shutdown_timeout_returns_promptly_despite_stuck_blocking_task() {
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started_flag = std::sync::Arc::clone(&started);
-
-        rt.spawn_blocking(move || {
-            started_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_secs(30));
-        });
-
-        // Ensure the task started so only shutdown_timeout is measured.
-        while !started.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-
-        let deadline = std::time::Duration::from_millis(200);
-        let before = std::time::Instant::now();
-        rt.shutdown_timeout(deadline);
-        let elapsed = before.elapsed();
-
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "shutdown_timeout must not block for anywhere near the stuck task's \
-             30s sleep; took {elapsed:?}"
-        );
-    }
 }

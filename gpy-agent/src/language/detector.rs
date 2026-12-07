@@ -158,7 +158,8 @@ impl Detector {
     /// # Errors
     /// If an ambiguous path's fallback content read fails.
     pub fn detect_file(path: &Path) -> Result<Option<DetectedLanguage>> {
-        let detected = detect_language(path).map_err(|error| {
+        let directory = path.parent().unwrap_or(path);
+        let detected = detect_language(path, directory).map_err(|error| {
             crate::Error::language(format!(
                 "language detection failed for {}: {error}",
                 path.display()
@@ -311,7 +312,7 @@ fn walk_directory(
                     budget_spent.store(true, Ordering::Relaxed);
                     return ignore::WalkState::Quit;
                 }
-                if let Ok(Some(language)) = detect_language(entry.path()) {
+                if let Ok(Some(language)) = detect_language(entry.path(), path) {
                     let bytes = if include_file_sizes {
                         entry.metadata().map_or(0_u64, |metadata| metadata.len())
                     } else {
@@ -343,13 +344,16 @@ fn walk_directory(
 /// Honouring the shebang everywhere would mean reading every file, which the
 /// path-first design avoids.
 ///
+/// Path globs match from `root`, the directory being scanned, as Linguist
+/// matches them from the repository root.
+///
 /// # Errors
 /// If the fallback read fails.
-fn detect_language(path: &Path) -> std::io::Result<Option<Language>> {
+fn detect_language(path: &Path, root: &Path) -> std::io::Result<Option<Language>> {
     let stripped = strip_suffix_extensions(path);
     let probe = stripped.as_deref().unwrap_or(path);
 
-    let candidates = Language::from_path(probe);
+    let candidates = Language::from_path(probe.strip_prefix(root).unwrap_or(probe));
     if let [only_candidate] = *candidates {
         return Ok(Some(only_candidate));
     }
@@ -569,6 +573,23 @@ mod tests {
             .into_iter()
             .map(|language| language.name)
             .collect()
+    }
+
+    /// `Dockerfile.*` names Docker at the top of the scanned directory, as
+    /// Linguist's glob does from a repository root, and not below it.
+    #[test]
+    fn path_globs_match_from_the_scanned_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("deploy")).unwrap();
+        for file in ["Dockerfile.dev", "deploy/Dockerfile.prod"] {
+            std::fs::write(tmp.path().join(file), "FROM scratch\n").unwrap();
+        }
+        let detected = Detector::detect_directory(tmp.path());
+        let counts: Vec<(&str, usize)> = detected
+            .iter()
+            .map(|language| (language.name.as_str(), language.file_count))
+            .collect();
+        assert_eq!(counts, [("Docker", 1)]);
     }
 
     #[test]

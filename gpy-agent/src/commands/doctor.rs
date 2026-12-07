@@ -645,8 +645,8 @@ fn check_binaries() -> bool {
     let agent = agent_binary();
     match Command::new(&agent).arg("--version").output() {
         Ok(probe) if probe.status.success() => {
-            output::ok(format_args!("Found ({})", agent.display()));
             check_path_agent(&agent, &probe.stdout);
+            output::ok(format_args!("Found ({})", agent.display()));
             true
         }
         Ok(probe) => {

@@ -49,7 +49,7 @@ function __gpy_render() {
     [[ -n $__gpy_duration ]] && args+=(--duration-ms $__gpy_duration)
     # Under GPY_PROFILE, the clock at the moment `gpy` is launched (epoch
     # microseconds), so it can time its own startup.
-    if [[ -n ${GPY_PROFILE-} ]]; then
+    if [[ ${(L)GPY_PROFILE-} == (1|true|yes|on) ]]; then
         local -i hook_us=$(( EPOCHREALTIME * 1000000 ))
         args+=(--hook-start-us $hook_us)
     fi

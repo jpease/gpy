@@ -117,6 +117,11 @@ pub fn exit(pid: u32) {
     session::exit(&Link::new(agent_enabled(&config), pid), pid);
 }
 
+/// The configured theme, else the `default` one.
+fn load_configured_theme(config: &Config) -> Result<ThemeConfig> {
+    load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
+}
+
 /// Render the prompt for the current directory (`$PWD`). A warning shows on
 /// stderr once per shell session (the warning log records each).
 ///
@@ -154,9 +159,9 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     } else {
         session.script_duration(args.duration_ms)
     };
-    let theme = phases.time("theme_load", || {
-        load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
-    })?;
+    let theme = phases
+        .time("theme_load", || load_configured_theme(&config))
+        .inspect_err(|_| phases.finish(dialect.request_shell(), args.pid))?;
     let (palette, vars) = phases.time("palette", || {
         let palette = crate::palette::active_palette(&config);
         let vars = ShellVars::new(crate::theme::export::prompt_shell_values(

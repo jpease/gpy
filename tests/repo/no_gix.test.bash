@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/repo/gengo_gix_free.test.bash
+# tests/repo/no_gix.test.bash
 #
 # GPY does not use gix; gpy-agent/Cargo.lock must resolve no gix or gix-* package.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

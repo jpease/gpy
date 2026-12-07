@@ -15,7 +15,7 @@ use crate::sync_ext::MutexExt as _;
 use std::fmt::Display;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// Outcome a status line reports.
@@ -114,8 +114,7 @@ pub fn bullet() -> &'static str {
 /// `text` with every line after the first that starts with `- ` shown as a
 /// list item one level under `level`; the first line, and any other line, is
 /// kept as written. This is how a warning carries its items.
-#[must_use]
-pub fn itemized(text: &str, level: usize) -> String {
+fn itemized(text: &str, level: usize) -> String {
     let mut lines = text.lines();
     let mut shown = lines.next().unwrap_or_default().to_owned();
     for line in lines {
@@ -172,6 +171,11 @@ static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
 /// Whether a [`section`] is open, so its checks are indented under it.
 static SECTION_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Extra nesting for lines printed after a check completed, so they stay
+/// under its result line like the ones printed while it was open: the
+/// check's own level, and 0 once anything else starts.
+static AFTER_CHECK: AtomicUsize = AtomicUsize::new(0);
 
 /// Start collecting the warnings printed on stdout, for [`take_warnings`].
 pub fn collect_warnings() {
@@ -234,6 +238,7 @@ pub fn fix_pending(fix: impl Display) {
 
 /// Print the open check, if any, as a bare line: it was never completed.
 fn flush_pending() {
+    AFTER_CHECK.store(0, Ordering::Relaxed);
     let Some(pending) = PENDING.lock_or_recover().take() else {
         return;
     };
@@ -245,16 +250,19 @@ fn flush_pending() {
 
 /// Print `text` as the result of the open check: `<marker> <check>: <text>`,
 /// then the findings that waited. A passed check with a warning among them
-/// shows the warning marker. Without an open check, print `<marker> <text>`.
+/// shows the warning marker. Without an open check, print `<marker> <text>`,
+/// or `text` exactly as given when there is no marker: a diff or a file body
+/// has lines of its own that start with `- `.
 fn complete(status: Option<Status>, text: &str) {
     let Some(pending) = PENDING.lock_or_recover().take() else {
-        let shown = itemized(text, 0);
+        AFTER_CHECK.store(0, Ordering::Relaxed);
         match status {
-            Some(result) => println!("{} {shown}", marker(result)),
-            None => println!("{shown}"),
+            Some(result) => println!("{} {}", marker(result), itemized(text, 0)),
+            None => println!("{text}"),
         }
         return;
     };
+    AFTER_CHECK.store(pending.base, Ordering::Relaxed);
     let body = itemized(text, pending.base);
     let shown = match status {
         Some(Status::Ok) if pending.warned > 0 => Some(Status::Warn),
@@ -270,9 +278,9 @@ fn complete(status: Option<Status>, text: &str) {
     }
 }
 
-/// Print a line nested `depth` levels, or one level deeper under the open
-/// check's result line when a check is open. `warned` counts it as a warning
-/// of that check.
+/// Print a line nested `depth` levels, or one level deeper under the result
+/// line of the check that is open or was the last thing completed. `warned`
+/// counts it as a warning of the open check.
 fn emit(depth: usize, warned: bool, render: impl FnOnce(usize) -> String) {
     let mut guard = PENDING.lock_or_recover();
     if let Some(pending) = guard.as_mut() {
@@ -281,7 +289,8 @@ fn emit(depth: usize, warned: bool, render: impl FnOnce(usize) -> String) {
         pending.warned = pending.warned.saturating_add(usize::from(warned));
     } else {
         drop(guard);
-        println!("{}", render(depth));
+        let level = depth.saturating_add(AFTER_CHECK.load(Ordering::Relaxed));
+        println!("{}", render(level));
     }
 }
 
@@ -359,6 +368,7 @@ pub fn underline(title: &str) -> String {
 /// Print `title`, an `=` rule as wide as it, and a blank line.
 pub fn heading(title: impl Display) {
     SECTION_OPEN.store(false, Ordering::Relaxed);
+    AFTER_CHECK.store(0, Ordering::Relaxed);
     let text = title.to_string();
     println!("{text}\n{}\n", underline(&text));
 }
@@ -418,6 +428,38 @@ pub fn detail_at(depth: usize, message: impl Display) {
     emit(depth, false, |level| render_detail(level, &text, styled));
 }
 
+/// Print `rows` under `header` as a table, one level in: every column but
+/// the last padded to its widest cell, and no trailing whitespace.
+pub fn table<const N: usize>(header: [&str; N], rows: &[[String; N]]) {
+    for line in table_lines(header, rows) {
+        detail(line);
+    }
+}
+
+/// The lines of [`table`], header first.
+fn table_lines<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> Vec<String> {
+    let mut widths = header.map(|cell| cell.chars().count());
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |cells: &mut dyn Iterator<Item = &str>| {
+        let mut text = String::new();
+        for (cell, width) in cells.zip(widths) {
+            let _ = write!(text, "{cell:<width$}  ");
+        }
+        text.truncate(text.trim_end().len());
+        text
+    };
+    std::iter::once(line(&mut header.into_iter()))
+        .chain(
+            rows.iter()
+                .map(|row| line(&mut row.iter().map(String::as_str))),
+        )
+        .collect()
+}
+
 /// Bold cyan, so the action to take stands out from the diagnosis around it.
 const REMEDIATION_STYLE: &str = "\x1b[1;36m";
 const STYLE_RESET: &str = "\x1b[0m";
@@ -466,7 +508,19 @@ pub fn detail_status_fix(depth: usize, status: Status, message: impl Display, fi
 
 #[cfg(test)]
 mod tests {
-    use super::{INDENT, indent, render_detail, underline};
+    use super::{INDENT, indent, render_detail, table_lines, underline};
+
+    #[test]
+    fn table_pads_every_column_but_the_last_and_trims_the_line() {
+        let rows = [
+            ["naïve".to_owned(), "yes".to_owned(), "on".to_owned()],
+            ["x".to_owned(), "no".to_owned(), String::new()],
+        ];
+        assert_eq!(
+            table_lines(["NAME", "ENABLED", "DEFAULT"], &rows),
+            ["NAME   ENABLED  DEFAULT", "naïve  yes      on", "x      no"]
+        );
+    }
 
     #[test]
     fn underline_matches_title_width_in_characters() {

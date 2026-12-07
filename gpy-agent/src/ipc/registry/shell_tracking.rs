@@ -301,8 +301,9 @@ where
 }
 
 /// Production liveness for tracked shells: alive and not started more than 1 s
-/// after its tracking file was written (else the PID was recycled). Uncertain
-/// probes count as alive so a live shell is never pruned.
+/// after its tracking file was written. An unknown start time counts as
+/// alive; a later one counts as a reused PID, which a forward clock step can
+/// also produce on Linux, where the start time is derived from the boot time.
 #[cfg(unix)]
 fn tracked_shell_liveness() -> impl Fn(u32, Option<SystemTime>) -> bool {
     let sys = std::cell::RefCell::new(ProcessTable::default());

@@ -68,6 +68,29 @@ fn test_theme_diff_shows_how_a_stale_copy_differs_from_the_builtin() {
     }
 }
 
+/// A removed line keeps its `-` in column 0 whatever its own indentation.
+#[test]
+fn test_theme_diff_keeps_an_indented_removed_line_as_written() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    let element = "    \"java\",\n";
+    assert!(
+        BUILTIN_STARSHIP.contains(element),
+        "fixture lost {element:?}"
+    );
+    write_theme_file(&env, "starship", &BUILTIN_STARSHIP.replacen(element, "", 1));
+
+    let output = env
+        .run_gpy(&["theme", "diff", "starship"])
+        .expect("Failed to run gpy theme diff");
+
+    output.assert_success("gpy theme diff starship");
+    assert!(
+        output.stdout.contains("\n-    \"java\",\n"),
+        "{}",
+        output.stdout
+    );
+}
+
 #[test]
 fn test_theme_diff_reports_an_identical_copy() {
     let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");

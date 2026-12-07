@@ -254,13 +254,7 @@ fn spawn_reconcile_scan(
     let pending_for_scan = Arc::clone(pending);
     let scan_fn = move |scan_repos: Vec<PathBuf>| {
         for git_root in scan_repos {
-            let reports_before = reconcile_ctx.reconcile_pace.reports(&git_root);
-            // Coalesce with watcher-dispatched scans of the same repo.
-            let unchanged =
-                events::refresh_and_notify_coalesced(&reconcile_ctx, &git_root, &config, None);
-            reconcile_ctx
-                .reconcile_pace
-                .scanned(&git_root, unchanged, reports_before, max_stride);
+            events::reconcile_scan(&reconcile_ctx, &git_root, &config, max_stride);
         }
     };
     tokio::spawn(run_reconcile_scan(

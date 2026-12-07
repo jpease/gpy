@@ -13,19 +13,12 @@ fn config_reload_disables_and_reenables_watcher() {
         instant_cache,
     ) = setup_reload_context();
 
-    let initial_config = config_manager.get();
     let ctx = AgentContext {
         registry: client_registry,
         cache: git_cache,
-        config_manager,
         theme_manager,
         instant_cache,
-        language_cache: crate::language::DetectionCache::new(),
-        palette_cache: Arc::new(crate::palette::PaletteCache::from_config(&initial_config)),
-        dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
-        watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
-        announce_gate: Arc::new(Mutex::new(())),
-        reconcile_pace: Arc::default(),
+        ..AgentContext::for_test(config_manager)
     };
 
     let apply = |old_cfg: &Config, new_cfg: &Config| {

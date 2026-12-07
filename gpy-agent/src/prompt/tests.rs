@@ -101,9 +101,5 @@ fn no_colour_drops_the_zero_width_markers_around_a_colour_only_sequence() {
     let zsh = prompt("%{\x1b[48;2;1;2;3m%}dir").fit(ColorDepth::Mono);
     assert_eq!(zsh.prompt, "dir");
     let kept = prompt("\\[\x1b[38;2;1;2;3m\\]dir").fit(ColorDepth::Ansi16);
-    assert_eq!(
-        kept.prompt,
-        "\\[\x1b[38;5;16m\\]dir".replace("38;5;16", "30"),
-        "{kept:?}"
-    );
+    assert_eq!(kept.prompt, "\\[\x1b[30m\\]dir", "{kept:?}");
 }

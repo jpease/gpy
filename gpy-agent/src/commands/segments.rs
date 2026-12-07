@@ -4,7 +4,7 @@ use super::output;
 use super::utils::{active_config_path, read_config, reload_agent_and_notify};
 use crate::config::Config;
 use crate::config::loader::update_config;
-use crate::plugin::{BUILTIN_ORDER, BuiltinSegment, SegmentName, discover_plugins};
+use crate::plugin::{BUILTIN_ORDER, BuiltinSegment, PluginSource, SegmentName, discover_plugins};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,42 +55,29 @@ pub fn list() -> Result<()> {
 
     output::heading("Prompt segments:");
 
-    let rows: Vec<(&String, String)> = available
+    let rows: Vec<[String; 4]> = available
         .iter()
         .map(|segment| {
             let owner = if BuiltinSegment::try_from(segment.as_str()).is_ok() {
-                "builtin".to_owned()
+                PluginSource::FirstParty.scope().to_owned()
             } else {
                 plugin_owners.get(segment).cloned().unwrap_or_default()
             };
-            (segment, owner)
+            let enabled = if config.segment_enabled(segment) {
+                "yes"
+            } else {
+                "no"
+            };
+            let default = if defaults.contains(segment) { "on" } else { "" };
+            [
+                segment.clone(),
+                enabled.to_owned(),
+                owner,
+                default.to_owned(),
+            ]
         })
         .collect();
-    let width_of =
-        |header: &str, cells: &mut dyn Iterator<Item = usize>| cells.fold(header.len(), usize::max);
-    let name_width = width_of(
-        "SEGMENT",
-        &mut rows.iter().map(|(segment, _)| segment.chars().count()),
-    );
-    let owner_width = width_of(
-        "ORIGIN",
-        &mut rows.iter().map(|(_, owner)| owner.chars().count()),
-    );
-
-    output::detail(format_args!(
-        "{:<name_width$}  {:<7}  {:<owner_width$}  DEFAULT",
-        "SEGMENT", "ENABLED", "ORIGIN"
-    ));
-    for (segment, owner) in &rows {
-        let enabled = if config.segment_enabled(segment) {
-            "yes"
-        } else {
-            "no"
-        };
-        let default = if defaults.contains(segment) { "on" } else { "" };
-        let row = format!("{segment:<name_width$}  {enabled:<7}  {owner:<owner_width$}  {default}");
-        output::detail(row.trim_end());
-    }
+    output::table(["SEGMENT", "ENABLED", "ORIGIN", "DEFAULT"], &rows);
 
     Ok(())
 }
@@ -138,7 +125,7 @@ fn apply_enable(config: &mut Config, segment: &str) {
 /// built-in goes at its canonical position: immediately before the first
 /// later [`BUILTIN_ORDER`] built-in that is listed, else at the end, so the
 /// relative order of every other entry is kept. Plugin segments are appended.
-pub(crate) fn insert_enabled_segment(list: &mut Vec<String>, segment: &str) {
+fn insert_enabled_segment(list: &mut Vec<String>, segment: &str) {
     if list.iter().any(|s| s == segment) {
         return;
     }

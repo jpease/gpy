@@ -116,7 +116,6 @@ struct PaletteResource;
 
 impl ValidatableResource for PaletteResource {
     const KIND: &'static str = "Palette";
-    const VALIDATE_CONTEXT: &'static str = "palette validate";
     const ACTIVE_LABEL: &'static str = "active config palette";
     const NAME_LABEL: &'static str = "named palette";
     const SHORT_ERROR: &'static str = "palette validation failed";

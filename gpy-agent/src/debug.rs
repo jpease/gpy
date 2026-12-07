@@ -334,10 +334,20 @@ fn log_ends_with(path: &Path, suffix: &str) -> bool {
     file.read_to_end(&mut tail).is_ok() && tail == suffix.as_bytes()
 }
 
-/// Move an oversized warning log aside to `<name>.1`, replacing any older one.
+/// Move an oversized log aside to `<name>.1`, replacing any older one. Runs
+/// under the lock beside the log, taken without waiting: a process that finds
+/// it held skips the rotation, because the holder is doing it.
 fn rotate_if_oversized(path: &Path) {
-    let oversized = std::fs::metadata(path).is_ok_and(|meta| meta.len() >= WARN_LOG_MAX_BYTES);
-    if oversized {
+    let oversized = || std::fs::metadata(path).is_ok_and(|meta| meta.len() >= WARN_LOG_MAX_BYTES);
+    if !oversized() {
+        return;
+    }
+    let Ok(_lock) = crate::fs_util::lock_beside(path, std::time::Duration::ZERO) else {
+        return;
+    };
+    // Checked again under the lock: another process may have rotated since,
+    // and a second rename would replace the full `.1` with the new log.
+    if oversized() {
         let mut rotated = path.as_os_str().to_owned();
         rotated.push(".1");
         let _ = std::fs::rename(path, PathBuf::from(rotated));

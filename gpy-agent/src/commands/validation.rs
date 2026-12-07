@@ -119,8 +119,6 @@ pub struct ValidationReport {
 pub trait ValidatableResource {
     /// Human label for this resource, e.g. `"Theme"` / `"Palette"`.
     const KIND: &'static str;
-    /// Diagnostic header context, e.g. `"theme validate"`.
-    const VALIDATE_CONTEXT: &'static str;
     /// Source label for a target resolved from the active config.
     const ACTIVE_LABEL: &'static str;
     /// Source label for a target resolved as a discovered name.

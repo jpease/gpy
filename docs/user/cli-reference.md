@@ -791,7 +791,7 @@ gpy palette validate ~/.config/gpy/palettes/mine.toml
 
 **Failure output (example):**
 ```
-✗ palette validate failed
+✗ Palette: Invalid
    Reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
    Remediation:
       · Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
@@ -881,9 +881,9 @@ Disabled clock segment
 
 List all available segments and their current status.
 
-Shows which segments the prompt will actually render (`x`) and which it won't ( ). A segment shows `x` when it is listed in `ui.enabled_segments`.
+The table shows which segments the prompt will render: `ENABLED` is `yes` when the segment is listed in `ui.enabled_segments`.
 
-Each row also names the segment's owner: `gpy-core` for the built-in segments, or the plugin id with `(bundled)` or `(user)` for a plugin's segments. `default` marks a segment that a fresh config enables (`ui.enabled_segments` by default).
+`ORIGIN` names the segment's owner: `builtin` for the built-in segments, or the plugin id with `(builtin)` or `(user)` for a plugin's segments. `DEFAULT` is `on` for a segment that a fresh config enables (`ui.enabled_segments` by default).
 
 **Example:**
 ```bash
@@ -1107,7 +1107,7 @@ GPY Doctor - System Health Report
 
 [Configuration]
    ! Config file: Valid
-      ✓ Path: ~/.config/gpy/config.toml
+      Path: ~/.config/gpy/config.toml
       ! 2 unknown keys ignored
          · git.enabled
          · language.enabled

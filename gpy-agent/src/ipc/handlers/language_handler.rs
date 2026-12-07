@@ -252,7 +252,7 @@ impl LanguageHandler {
             // Stamp and signature are taken before the walk, as a refresh does.
             let seen = language_cache.stamp(&repo_root);
             let signature = git_cache
-                .get(&repo_root)
+                .get_any(&repo_root)
                 .map(|status| crate::agent::events::git_status_signature(&status));
             let detected = crate::language::detector::Detector::detect_directory_bounded(
                 &repo_root,
@@ -679,6 +679,19 @@ mod tests {
     /// instead of walking the unchanged tree a second time.
     #[test]
     fn cold_detection_records_the_cached_status_signature() {
+        assert_cold_detection_records_signature(None);
+    }
+
+    /// A quiet repository's status outlives the cache TTL between scans; its
+    /// signature is recorded all the same.
+    #[test]
+    fn cold_detection_records_the_signature_of_a_status_past_its_ttl() {
+        assert_cold_detection_records_signature(Some(Duration::from_mins(2)));
+    }
+
+    /// A cold request in a repository whose cached status had its last full
+    /// scan `status_age` ago stores that status's signature.
+    fn assert_cold_detection_records_signature(status_age: Option<Duration>) {
         use crate::git::{RepositoryState, RepositoryStatus};
         let (handler, _registry) = make_handler();
         let temp_dir = tempfile::TempDir::new().expect("temp dir");
@@ -705,6 +718,13 @@ mod tests {
         handler
             .git_cache
             .set_canonical(&root, status, std::collections::HashMap::new());
+        if let Some(age) = status_age {
+            handler.git_cache.age_entry_for_test(&root, age, age);
+            assert!(
+                handler.git_cache.get_canonical(&root).is_none(),
+                "the status must be past the TTL for this case to mean anything"
+            );
+        }
 
         detect(&handler, &root, None).expect("cold request");
 

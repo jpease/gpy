@@ -57,7 +57,7 @@ extends = "starship"
 
 Add only the keys you want to change; everything else comes from the base, including later fixes to it when you upgrade GPY. Tables merge key by key, so `[segments.clock]` with one `time_format` line keeps every other clock key of the base. To remove a key of the base, list it in `unset` (`unset = ["segments.character.format"]`). If the base is a plugin theme, the output names the plugin: removing or disabling it leaves your theme unable to load.
 
-To customize a theme under its own name, `gpy theme save` with that theme active writes a self-named overlay (`starship.toml` with `extends = "starship"`), which still receives the builtin's updates;. (For frozen copies that do not inherit from a base, see [Frozen copies (`--full`)](#your-copy-of-a-builtin-theme-after-an-upgrade) under Other ways.)
+To customize a theme under its own name, `gpy theme save` with that theme active writes a self-named overlay (`starship.toml` with `extends = "starship"`), which still receives the builtin's updates. (For frozen copies that do not inherit from a base, see [Frozen copies (`--full`)](#your-copy-of-a-builtin-theme-after-an-upgrade) under Other ways.)
 
 Open the file in your editor:
 

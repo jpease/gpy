@@ -288,10 +288,11 @@ The wire type `ipc::LanguageInfo` is also the domain type: `language/display.rs`
 ### Agent runtime
 
 - tokio multi-thread runtime (`Runtime::new()`, `agent/lifecycle/start.rs`).
-- `Agent::start_background` (`agent/mod.rs`) runs one 5-branch `tokio::select!`:
+- `Agent::start_background` (`agent/mod.rs`) runs one 6-branch `tokio::select!`:
   `server_task` (the spawned IPC server stopped), `shutdown_signal`
   (SIGINT/SIGTERM), `clock_timer` (1 s; a tick is a no-op while `agent.live_updates` is off),
-  `pruning_timer` (60 s: prune dead clients, re-nudge shells) and
+  `pruning_timer` (60 s: prune dead clients, re-nudge shells),
+  `cache_sweep_timer` (1 h: age sweep of instant-prompt files, in `spawn_blocking`) and
   `reconcile_timer` (45 s `DEFAULT_RECONCILE_INTERVAL_SECS`,
   `GPY_RECONCILE_INTERVAL_SECS` override; a tick is a no-op while `live_updates` is off;
   `events::ReconcilePace` skips ticks for quiet repositories, up to every 6th).

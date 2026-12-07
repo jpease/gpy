@@ -88,12 +88,21 @@ const H0: [u32; 8] = [
 /// Bytes per block.
 const BLOCK: usize = 64;
 
+/// Bits per block.
+const BLOCK_BITS: u64 = 512;
+
 /// The SHA-256 digest of `data`.
 pub(crate) fn digest(data: &[u8]) -> [u8; 32] {
     let mut state = H0;
+    // The message length in bits, modulo 2^64 as SHA-256 defines it.
+    let mut bit_len = 0_u64;
     let (blocks, rest) = data.as_chunks::<BLOCK>();
     for block in blocks {
         compress(&mut state, block);
+        bit_len = bit_len.wrapping_add(BLOCK_BITS);
+    }
+    for _ in rest {
+        bit_len = bit_len.wrapping_add(8);
     }
 
     // Padding: the remainder, 0x80, zeros, then the bit length big-endian in
@@ -109,9 +118,6 @@ pub(crate) fn digest(data: &[u8]) -> [u8; 32] {
     } else {
         2 * BLOCK
     };
-    let bit_len = u64::try_from(data.len())
-        .unwrap_or(u64::MAX)
-        .wrapping_mul(8);
     if let Some(padded) = tail.get_mut(..tail_len) {
         if let Some(len_bytes) = padded.rchunks_exact_mut(8).next() {
             len_bytes.copy_from_slice(&bit_len.to_be_bytes());
@@ -180,12 +186,14 @@ mod tests {
         })
     }
 
-    /// NIST FIPS 180-4 example vectors plus padding-boundary lengths
-    /// (55, 56, 63, 64 bytes: one vs two padding blocks).
+    /// NIST FIPS 180-4 example vectors plus padding-boundary lengths of
+    /// `b'a'`: 55, 56, 63, 64, 119 and 120 bytes (the remainder leaves room
+    /// for the length in its own block at 55 and 119, and needs one more
+    /// block from 56 and 120).
     #[test]
     fn matches_known_vectors() {
         let million_a = vec![b'a'; 1_000_000];
-        let cases: [(&[u8], &str); 8] = [
+        let cases: [(&[u8], &str); 11] = [
             (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
             (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
             (
@@ -205,8 +213,20 @@ mod tests {
                 "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
             ),
             (
+                &[b'a'; 63],
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
                 &[b'a'; 64],
                 "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                &[b'a'; 119],
+                "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+            ),
+            (
+                &[b'a'; 120],
+                "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
             ),
             (
                 &million_a,

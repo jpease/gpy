@@ -45,22 +45,32 @@ fn make_instant_cache() -> Arc<InstantPromptCache> {
     Arc::new(InstantPromptCache::new_for_test())
 }
 
-fn make_agent_context() -> AgentContext {
-    let config_manager = make_config_manager();
-    let initial_config = config_manager.get();
-    AgentContext {
-        registry: make_client_registry(),
-        cache: make_git_cache(),
-        config_manager,
-        theme_manager: make_theme_manager(),
-        instant_cache: make_instant_cache(),
-        language_cache: crate::language::DetectionCache::new(),
-        palette_cache: Arc::new(crate::palette::PaletteCache::from_config(&initial_config)),
-        dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
-        watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
-        announce_gate: Arc::new(Mutex::new(())),
-        reconcile_pace: Arc::default(),
+impl AgentContext {
+    /// A context over `config_manager` with fresh subsystems: no clients, an
+    /// empty git cache, the builtin default theme and a test instant cache.
+    /// A test replaces the ones it exercises.
+    pub(in crate::agent) fn for_test(
+        config_manager: Arc<crate::config::manager::ConfigManager>,
+    ) -> Self {
+        let config = config_manager.get();
+        Self {
+            registry: make_client_registry(),
+            cache: make_git_cache(),
+            config_manager,
+            theme_manager: make_theme_manager(),
+            instant_cache: make_instant_cache(),
+            language_cache: crate::language::DetectionCache::new(),
+            palette_cache: Arc::new(crate::palette::PaletteCache::from_config(&config)),
+            dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
+            watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
+            announce_gate: Arc::new(Mutex::new(())),
+            reconcile_pace: Arc::default(),
+        }
     }
+}
+
+fn make_agent_context() -> AgentContext {
+    AgentContext::for_test(make_config_manager())
 }
 
 /// Swap `ctx`'s registry for one that counts doorbell rings (this process is
@@ -212,21 +222,10 @@ fn status(untracked: u32, state: crate::git::RepositoryState) -> RepositoryStatu
 
 /// Agent context with an instant cache in `cache_dir` and the builtin theme.
 fn make_hermetic_ctx(cache_dir: &Path) -> AgentContext {
-    let config_manager = make_config_manager();
-    let initial_config = config_manager.get();
     AgentContext {
-        registry: make_client_registry(),
-        cache: make_git_cache(),
-        config_manager,
-        theme_manager: Arc::new(ThemeManager::builtin("default").expect("builtin default")),
         instant_cache: Arc::new(
             InstantPromptCache::new_in_dir(cache_dir.to_path_buf()).expect("instant cache"),
         ),
-        language_cache: crate::language::DetectionCache::new(),
-        palette_cache: Arc::new(crate::palette::PaletteCache::from_config(&initial_config)),
-        dispatch_guard: Arc::new(RepoRefreshCoordinator::default()),
-        watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
-        announce_gate: Arc::new(Mutex::new(())),
-        reconcile_pace: Arc::default(),
+        ..AgentContext::for_test(make_config_manager())
     }
 }

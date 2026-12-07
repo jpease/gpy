@@ -686,7 +686,8 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     // `ls-files` and `update-index` would run; `-c` outranks every config scope.
     // A promisor remote's `uploadpack` or transport helper would run on a lazy
     // fetch of a missing object, so reading one must fail instead (Starship
-    // GHSA-pm3v-fg6w-qmc6).
+    // GHSA-pm3v-fg6w-qmc6). Git honors the variable from 2.45 and in the
+    // 2.39.4, 2.43.4 and 2.44.1 maintenance releases; older git ignores it.
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")

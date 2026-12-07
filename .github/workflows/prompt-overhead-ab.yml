@@ -75,6 +75,7 @@ jobs:
         env:
           ROUNDS: ${{ inputs.rounds || '300' }}
         run: |
+          set -euo pipefail
           python3 scripts/prompt_overhead_ab.py \
             --base "$RUNNER_TEMP/base/gpy" \
             --head "$RUNNER_TEMP/head/gpy" \
