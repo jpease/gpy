@@ -8,44 +8,74 @@
 
 use std::path::Path;
 
-/// Toolchain files rustup reads, in the order it prefers them.
-const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
+/// Toolchain files rustup reads. With both in one directory rustup uses the
+/// legacy `rust-toolchain`, and reads it as TOML when it has several lines;
+/// either file naming a path refuses the probe, so nothing here depends on
+/// that order.
+const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+
+/// Largest toolchain file read. A real one is a few lines.
+const TOOLCHAIN_READ_CAP: usize = 64 * 1024;
 
 /// Whether `dir` or an ancestor holds a rustup toolchain file naming a path.
 ///
-/// rustup walks up to the filesystem root, so this does too. The nearest file
-/// decides, as it does for rustup. A missing or unreadable file is not a
-/// request for a path.
+/// rustup walks up to the filesystem root, so this does too, and the nearest
+/// directory holding a toolchain file decides, as it does for rustup.
 pub(crate) fn toolchain_file_names_a_path(dir: &Path) -> bool {
     dir.ancestors()
-        .find_map(|ancestor| {
-            TOOLCHAIN_FILES
-                .iter()
-                .find_map(|name| std::fs::read_to_string(ancestor.join(name)).ok())
-        })
-        .is_some_and(|text| names_a_path(&text))
+        .find_map(directory_names_a_path)
+        .unwrap_or(false)
+}
+
+/// `None` when `dir` holds no toolchain file, else whether one of them names
+/// a path. A file that is there but cannot be vouched for (not a regular
+/// file, unreadable, over the cap, not UTF-8) counts as naming one.
+fn directory_names_a_path(dir: &Path) -> Option<bool> {
+    let mut verdict = None;
+    for name in TOOLCHAIN_FILES {
+        let file = dir.join(name);
+        if std::fs::symlink_metadata(&file).is_err() {
+            continue;
+        }
+        let names_path = read_whole(&file).is_none_or(|text| names_a_path(&text));
+        verdict = Some(verdict.unwrap_or(false) || names_path);
+    }
+    verdict
+}
+
+/// The whole of a regular file no larger than [`TOOLCHAIN_READ_CAP`].
+fn read_whole(file: &Path) -> Option<String> {
+    let limit = TOOLCHAIN_READ_CAP.saturating_add(1);
+    let bytes = crate::fs_util::read_regular_file_capped(file, limit).ok()?;
+    (bytes.len() <= TOOLCHAIN_READ_CAP)
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten()
 }
 
 /// Whether one toolchain file's text selects a local path.
 fn names_a_path(text: &str) -> bool {
     let is_path = |value: &str| value.contains(['/', '\\']);
-    // The legacy format is one bare channel name.
-    let legacy = || text.lines().next().is_some_and(|line| is_path(line.trim()));
-    text.parse::<toml::Table>().map_or_else(
-        |_| legacy(),
-        |table| {
-            table
-                .get("toolchain")
-                .and_then(toml::Value::as_table)
-                .is_some_and(|toolchain| {
-                    toolchain.contains_key("path")
-                        || toolchain
-                            .get("channel")
-                            .and_then(toml::Value::as_str)
-                            .is_some_and(is_path)
-                })
-        },
-    )
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let (first, more) = (lines.next(), lines.next().is_some());
+    if !more {
+        // The legacy format: one bare channel name, which rustup takes whole.
+        return first.is_some_and(is_path);
+    }
+    // rustup reads several lines as TOML. A file this parser rejects cannot be
+    // vouched for.
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return true;
+    };
+    table
+        .get("toolchain")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|toolchain| {
+            toolchain.contains_key("path")
+                || toolchain
+                    .get("channel")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(is_path)
+        })
 }
 
 #[cfg(test)]
@@ -70,6 +100,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_rustup_reads_differently_is_judged_as_rustup_reads_it() {
+        // A comment with a URL on the first line of a TOML file names no path.
+        assert!(!names_a_path(
+            "# https://rust-lang.github.io/rustup/\n[toolchain]\nchannel = \"stable\"\n"
+        ));
+        // Several lines are TOML to rustup; one line is a channel name, whole.
+        assert!(names_a_path("toolchain = { path = \"/tmp/tc\" }\n"));
+        assert!(names_a_path("stable\n[toolchain\n"));
+    }
+
+    #[test]
     fn nearest_file_up_the_tree_decides() {
         let tmp = tempfile::tempdir().unwrap();
         let sub = tmp.path().join("a/b");
@@ -83,6 +124,32 @@ mod tests {
         assert!(toolchain_file_names_a_path(&sub));
         std::fs::write(tmp.path().join("a/rust-toolchain"), "stable\n").unwrap();
         assert!(!toolchain_file_names_a_path(&sub));
+    }
+
+    /// rustup uses the legacy file when both exist, and reads it as TOML.
+    #[test]
+    fn either_file_in_a_directory_can_name_the_path() {
+        let stable = "[toolchain]\nchannel = \"stable\"\n";
+        let path = "[toolchain]\npath = \"x\"\n";
+        for (legacy, toml) in [(path, stable), (stable, path)] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("rust-toolchain"), legacy).unwrap();
+            std::fs::write(tmp.path().join("rust-toolchain.toml"), toml).unwrap();
+            assert!(toolchain_file_names_a_path(tmp.path()));
+        }
+    }
+
+    #[test]
+    fn a_toolchain_file_that_cannot_be_read_whole_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("rust-toolchain.toml");
+        let padding = "#".repeat(super::TOOLCHAIN_READ_CAP);
+        std::fs::write(&file, format!("{padding}\n[toolchain]\npath = \"x\"\n")).unwrap();
+        assert!(toolchain_file_names_a_path(tmp.path()));
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(toolchain_file_names_a_path(tmp.path()));
     }
 
     #[test]
