@@ -266,6 +266,8 @@ def main() -> None:
     parser.add_argument("--rate", type=int, default=8000, help="samply sampling rate, Hz")
     parser.add_argument("--skip-build", action="store_true", help="reuse OUT/target's gpy")
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be at least 1")
     if sys.platform != "darwin":
         sys.exit("profile_prompt.py needs macOS (atos symbolication)")
     for tool in ("samply", "atos", "cargo"):

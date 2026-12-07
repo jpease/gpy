@@ -181,7 +181,8 @@ pub(crate) enum Source {
     },
 }
 
-/// `GPY_PROFILE`: log timed operations to stderr.
+/// `GPY_PROFILE`: append timed operations and per-prompt phase timings to
+/// `profile.log` in the cache root.
 pub(crate) const PROFILE: EnvVar = EnvVar {
     name: "GPY_PROFILE",
     kind: EnvKind::Flag { default: false },

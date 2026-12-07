@@ -39,7 +39,7 @@ pub mod fs_util;
 /// Git repository status detection.
 pub mod git;
 /// Opt-in heap profiling of the daemon.
-#[cfg(feature = "heap-profile")]
+#[cfg(all(unix, feature = "heap-profile"))]
 mod heap_profile;
 /// Importers for third-party prompt configurations (Starship).
 pub mod import;
