@@ -326,7 +326,7 @@ for asset in install-oneline.sh gpy-shell-files.tar.gz; do
     grep -qxF "dist/$asset" <<<"$release_files" || fail "release.yml does not publish $asset"
     grep -qxF "dist/$asset" <<<"$subject_files" || fail "release.yml does not attest $asset"
     grep -qxF "package-out/$asset" <<<"$payload_files" || fail "release.yml does not upload $asset in the release payload"
-    grep -E '^PUBLISHED=\(' "$PACKAGER" | grep -qwF "$asset" ||
+    grep -qwF "$asset" <<<"$(grep -E '^PUBLISHED=\(' "$PACKAGER")" ||
         fail "package-release.sh does not checksum $asset (PUBLISHED)"
 done
 

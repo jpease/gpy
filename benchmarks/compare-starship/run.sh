@@ -489,7 +489,7 @@ cpu_model() {
 power_source() {
     local f
     if [[ "$OS" == macos ]]; then
-        if pmset -g batt 2>/dev/null | grep -q 'Battery Power'; then echo battery; else echo ac; fi
+        if grep -q 'Battery Power' <<<"$(pmset -g batt 2>/dev/null)"; then echo battery; else echo ac; fi
     else
         for f in /sys/class/power_supply/BAT*/status; do
             [[ -r "$f" ]] || continue

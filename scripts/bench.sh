@@ -159,7 +159,7 @@ if [[ " $* " == *" --ci "* ]]; then
   # The bounded path the agent calls must cost one walk, not two (#1325).
   check_ratio "$BENCH_OUTPUT" "lang_bounded_5k" "lang_detect_5k" "$BOUNDED_PERCENT" "Bounded Language Detection (5k-file corpus)" || FAILURES=$((FAILURES + 1))
 
-  if echo "$BENCH_OUTPUT" | grep -q "budget exceeded"; then
+  if grep -q "budget exceeded" <<<"$BENCH_OUTPUT"; then
     echo "Error: Performance budget exceeded in benchmark output"
     FAILURES=$((FAILURES + 1))
   fi

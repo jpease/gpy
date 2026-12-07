@@ -708,7 +708,7 @@ g_check_runs() {
   case "$mode" in
     none) [[ "$distinct" -eq 1 && "$(printf '%s\n' "$pids" | head -1)" == "-" ]] ;;
     same) [[ "$(printf '%s\n' "$rest" | sort -u | grep -c .)" -eq 1 && "$(printf '%s\n' "$rest" | head -1)" != "-" ]] ;;
-    each) [[ "$distinct" -eq "$n" ]] && ! printf '%s\n' "$pids" | grep -qx -- - ;;
+    each) [[ "$distinct" -eq "$n" ]] && ! grep -qx -- - <<<"$pids" ;;
   esac || {
     record_hard "$label: expected '$mode' across the prompts, got PIDs [$(printf '%s\n' "$pids" | tr '\n' ' ')]"
     return 1

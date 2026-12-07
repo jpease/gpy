@@ -79,7 +79,7 @@ if [[ "${RUNNER_OS:-$(uname -s)}" == Windows* || "$(uname -s)" == MINGW* || "$(u
     if (( failures == 0 )); then
         check_version "$agent_exe" gpy-agent
         check_version "$cli_exe" gpy
-        if "$cli_exe" --help 2>&1 | grep -q 'Usage:'; then
+        if help_text="$("$cli_exe" --help 2>&1)" && grep -q 'Usage:' <<<"$help_text"; then
             pass "gpy --help prints usage"
         else
             fail "gpy --help printed no usage"
