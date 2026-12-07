@@ -52,9 +52,10 @@ fn names(items: &[&str]) -> BTreeSet<String> {
 
 /// A repo whose index carries the untracked cache, with `u1.txt` cached and
 /// then renamed to `u2.txt` behind an unchanged directory mtime. `None` when
-/// this git does not replay the stale listing (git 2.56 does not), so there is
-/// nothing for the guard to repair; `scripts/test-old-git.sh` runs the test
-/// against Debian's older git. Under `CI` that is a failure, not a skip.
+/// this git does not replay the stale listing, so there is nothing for the
+/// guard to repair. Git validates the cache through the fsmonitor daemon when
+/// one is on, which sees the rename, so `init_test_repo` turns it off. Under
+/// `CI` a skip is a failure.
 fn repo_with_stale_cache() -> Option<(tempfile::TempDir, PathBuf)> {
     let (dir, path) = init_test_repo();
     git(&path, &["config", "core.untrackedCache", "true"]);
@@ -77,9 +78,7 @@ fn repo_with_stale_cache() -> Option<(tempfile::TempDir, PathBuf)> {
         std::env::var_os("CI").is_none(),
         "a skipped test is a failure under CI: this git does not reproduce the stale listing"
     );
-    eprintln!(
-        "SKIP: this git does not replay a stale untracked listing; see scripts/test-old-git.sh"
-    );
+    eprintln!("SKIP: this git does not replay a stale untracked listing");
     None
 }
 
