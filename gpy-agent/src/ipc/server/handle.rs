@@ -195,7 +195,8 @@ impl EndpointHandle {
         let render = deps.render();
         let git_handler = Arc::new(
             GitHandler::new(render.clone(), Arc::clone(&deps.git_cache))
-                .with_watcher(Arc::clone(&deps.watcher_slot)),
+                .with_watcher(Arc::clone(&deps.watcher_slot))
+                .with_language_cache(deps.language_cache.clone()),
         );
         let language_handler = Arc::new(LanguageHandler::new(
             render.clone(),
