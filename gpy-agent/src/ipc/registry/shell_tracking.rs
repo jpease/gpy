@@ -272,6 +272,7 @@ where
 
         let modified = entry.metadata().and_then(|m| m.modified()).ok();
         if !is_alive(pid, modified) {
+            debug_log!("agent", "Pruning tracked shell {pid}: gone or PID reused");
             let _ = std::fs::remove_file(&path);
             for flag in [ShellFlag::Reload, ShellFlag::Reregister] {
                 let _ = std::fs::remove_file(shell_dir.join(format!("{pid}.{}", flag.suffix())));
