@@ -32,9 +32,9 @@ CI_MODE=false
 if [[ " ${*:-} " == *" --integrity "* ]]; then
   INTEGRITY=true
   CI_MODE=true
-  D_WARMUP=1 D_RUNS=3 D_RENDER_ITERS=5 D_LONG_ITERS=5 D_G_ROUNDS=1 D_G_PER_ROUND=1 D_G_ITERS=3
+  D_WARMUP=1 D_RUNS=3 D_RENDER_ITERS=5 D_LONG_ITERS=5 D_G_ROUNDS=1 D_G_PER_ROUND=1 D_G_ITERS=3 D_IDLE_SECS=3
 else
-  D_WARMUP=3 D_RUNS=8 D_RENDER_ITERS=100 D_LONG_ITERS=40 D_G_ROUNDS=5 D_G_PER_ROUND=3 D_G_ITERS=20
+  D_WARMUP=3 D_RUNS=8 D_RENDER_ITERS=100 D_LONG_ITERS=40 D_G_ROUNDS=5 D_G_PER_ROUND=3 D_G_ITERS=20 D_IDLE_SECS=20
   if [[ " ${*:-} " == *" --ci "* ]] || [[ "${CI:-}" == "true" ]]; then
     CI_MODE=true
   fi
@@ -45,6 +45,8 @@ TIMED_RUNS="${GPY_BENCH_RUNS:-$D_RUNS}"
 # amortizing a loop is the portable way to get per-render timing.
 RENDER_ITERS="${GPY_BENCH_RENDER_ITERS:-$D_RENDER_ITERS}"
 LONG_RUN_ITERS="${GPY_BENCH_LONG_ITERS:-$D_LONG_ITERS}"
+# Length of the window the idle agent's CPU time is measured over.
+IDLE_SECS="${GPY_BENCH_IDLE_SECS:-$D_IDLE_SECS}"
 
 
 # Hard failures (broken measurement) are always fatal; budget failures only in CI.
@@ -104,6 +106,7 @@ load_budgets() {
     BUDGET_GIT_COLD=.budgets.git_status_cold.max_ms \
     BUDGET_MEMORY_STARTUP=.budgets.memory_usage.max_mb \
     BUDGET_MEMORY_LONG=.budgets.memory_long_running.max_mb \
+    BUDGET_IDLE_CPU=.budgets.agent_idle_cpu.max_percent \
     BUDGET_G_BASH=.budgets.script_segments_bash.max_ms \
     BUDGET_G_ZSH=.budgets.script_segments_zsh.max_ms \
     BUDGET_G_FISH=.budgets.script_segments_fish.max_ms \
@@ -399,6 +402,72 @@ scenario_memory() {
     fi
   done
   check_memory "long-running RSS" "$BUDGET_MEMORY_LONG" "$peak"
+  stop_daemon
+}
+
+# CPU time (user + system) PID has used, in milliseconds: clock ticks from
+# /proc where it exists, else `ps -o time=` ([[DD-]HH:]MM:SS[.hh]).
+sample_cpu_ms() {
+  local pid="$1" t
+  if [[ -r "/proc/$pid/stat" ]]; then
+    # utime and stime are fields 14 and 15; the command name (field 2) may hold spaces.
+    awk -v hz="$(getconf CLK_TCK)" \
+      '{ sub(/^.*\) /, ""); printf "%d", ($12 + $13) * 1000 / hz }' "/proc/$pid/stat" 2>/dev/null
+    return
+  fi
+  t="$(ps -o time= -p "$pid" 2>/dev/null | tr -d ' ')"
+  [[ "$t" =~ ^([0-9]+-)?([0-9]+:)+[0-9]+(\.[0-9]+)?$ ]] || return 1
+  awk -v t="$t" 'BEGIN {
+    days = 0
+    if (split(t, d, "-") == 2) { days = d[1]; t = d[2] }
+    n = split(t, p, ":"); s = 0
+    for (i = 1; i <= n; i++) s = s * 60 + p[i]
+    printf "%d", (days * 86400 + s) * 1000
+  }'
+}
+
+# The agent with one live shell in a quiet watched repository and nothing to
+# do: CPU time over IDLE_SECS, as a percentage of one core. A timer or a poll
+# loop that never sleeps shows here and nowhere else.
+scenario_idle_cpu() {
+  if ! start_daemon; then
+    record_hard "idle CPU: daemon failed to start or never became responsive"
+    return
+  fi
+  local pid; pid="$(daemon_pid)"
+  # The shell the prompt registers must outlive the window, or the agent
+  # drops its registration and the repository watch with it.
+  sleep "$((IDLE_SECS + 30))" &
+  local holder=$!
+  (cd "$LARGE_REPO" && env XDG_CACHE_HOME="$BENCH_CACHE" GPY_AGENT_SOCKET_PATH="$BENCH_SOCKET" \
+    "$AGENT_DIR/target/release/gpy" prompt bash --status 0 --pid "$holder" >/dev/null 2>&1)
+  bench_info "Scenario: idle CPU (${IDLE_SECS}s window, daemon PID $pid)"
+  # Let the scan the prompt started finish before the window opens.
+  sleep 2
+  local status before after
+  status="$(XDG_CACHE_HOME="$BENCH_CACHE" "$AGENT_BIN" status --socket "$BENCH_SOCKET" 2>/dev/null)"
+  if ! grep -qx 'watched_repos: 1' <<<"$status" || ! grep -qx 'registered_clients: 1' <<<"$status"; then
+    record_hard "idle CPU: the agent is not watching one repository for one shell: $(tr '\n' ' ' <<<"$status")"
+  elif ! before="$(sample_cpu_ms "$pid")" || [[ -z "$before" ]]; then
+    record_hard "idle CPU: could not read the daemon's CPU time"
+  else
+    sleep "$IDLE_SECS"
+    if ! after="$(sample_cpu_ms "$pid")" || [[ -z "$after" ]]; then
+      record_hard "idle CPU: daemon died while idle"
+    else
+      local percent
+      percent="$(awk -v a="$after" -v b="$before" -v s="$IDLE_SECS" 'BEGIN { printf "%.2f", (a - b) / (s * 10) }')"
+      if within_budget "$percent" "$BUDGET_IDLE_CPU"; then
+        bench_pass "idle CPU: ${percent}% of one core (budget ${BUDGET_IDLE_CPU}%)"
+        REPORT_ROWS+=("| idle CPU | <${BUDGET_IDLE_CPU}% | ${percent}% | pass |")
+      else
+        record_budget "idle CPU: ${percent}% of one core exceeds budget ${BUDGET_IDLE_CPU}%"
+        REPORT_ROWS+=("| idle CPU | <${BUDGET_IDLE_CPU}% | ${percent}% | over budget |")
+      fi
+    fi
+  fi
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
   stop_daemon
 }
 
@@ -925,6 +994,7 @@ main() {
   scenario_script_segments
   scenario_large_repo
   scenario_memory
+  scenario_idle_cpu
   generate_report
   print_summary
 }

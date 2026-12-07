@@ -96,6 +96,11 @@
       "max_mb": 50.0,
       "description": "Agent peak RSS budget under sustained long-running prompt load"
     },
+    "agent_idle_cpu": {
+      "target_percent": 0.1,
+      "max_percent": 1.0,
+      "description": "Agent CPU time while idle with one shell in a quiet watched repository, as a percentage of one core"
+    },
     "config_load": {
       "target_ms": 50.0,
       "max_ms": 100.0,
