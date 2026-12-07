@@ -33,8 +33,8 @@ It checks:
   agent, each Bash/Zsh file in its own XDG root. The run fails if a suite
   changes this repository's HEAD or worktrees.
 - **Rust:** `cargo fmt`, clippy (policy in `gpy-agent/Cargo.toml` `[lints]`;
-  `cargo clippy --all-targets` then `cargo clippy --lib --bins`, the second
-  without the `test-support` feature that test and bench builds enable),
+  `cargo clippy --all-targets --all-features` then `cargo clippy --lib --bins`,
+  the second without the `test-support` and `heap-profile` features),
   nextest, doc tests, `cargo audit`, `cargo deny`, `cargo machete` and a release
   build (always with `--rust-only`; with the full gate only under CI or
   `GPY_GATE_RELEASE=1`).
