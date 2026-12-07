@@ -33,12 +33,11 @@ Re-run this audit on the earliest of:
 
 `cargo tree --duplicates --target all` shows six crates with more than one version
 in `gpy-agent/Cargo.lock` (crates listed twice at one version, such as `serde`
-and `indexmap`, differ only in features). `gpy-agent/deny.toml`'s `[bans] skip`
-covers `bitflags`, the one `cargo deny check bans` needs a skip for. The other
-five (cfg_aliases, nix, syn, thiserror, thiserror-impl) pass `cargo deny check
-bans` without a skip, because the second copy is used only in tests or benches
-(portable-pty, zerocopy via criterion) and cargo-deny's bans graph does not count
-those edges.
+and `indexmap`, differ only in features). All six (bitflags, cfg_aliases, nix,
+syn, thiserror, thiserror-impl) pass `cargo deny check bans` without a skip,
+because the second copy is used only in tests or benches (portable-pty, zerocopy
+via criterion) and cargo-deny's bans graph does not count those edges, so
+`gpy-agent/deny.toml`'s `[bans] skip` list is empty.
 
 | crate | versions | why |
 |---|---|---|
