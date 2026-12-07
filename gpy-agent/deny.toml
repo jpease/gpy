@@ -10,7 +10,10 @@ unmaintained = "all"
 
 # Waivers (register: docs/dev/security-audit.md). cargo-deny has no expiry
 # field, so re-check each entry at every audit review.
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue; fixed in 1.0.157, inside the 3-day publish cooldown until 2026-12-10; the raw_value feature is not enabled. Remove with the bump: #195" },
+    { id = "RUSTSEC-2026-0650", reason = "serde_json RawValue; fixed in 1.0.157, inside the 3-day publish cooldown until 2026-12-10; the raw_value feature is not enabled. Remove with the bump: #195" },
+]
 
 [licenses]
 allow = [

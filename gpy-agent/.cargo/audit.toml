@@ -1,0 +1,9 @@
+# cargo-audit waivers. Keep in step with `[advisories] ignore` in ../deny.toml;
+# the register is docs/dev/security-audit.md.
+[advisories]
+ignore = [
+    # serde_json RawValue; fixed in 1.0.157, inside the 3-day publish cooldown
+    # until 2026-12-10. Remove with the bump: #195.
+    "RUSTSEC-2026-0649",
+    "RUSTSEC-2026-0650",
+]
