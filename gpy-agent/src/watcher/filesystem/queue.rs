@@ -106,3 +106,54 @@ pub(super) fn event_queue(capacity: usize) -> (EventSender, EventReceiver) {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::event_queue;
+    use notify::{Event, EventKind};
+
+    fn event() -> Event {
+        Event::new(EventKind::Other)
+    }
+
+    /// A received event frees its slot: a queue that is never full never
+    /// overflows, however many events pass through it.
+    #[test]
+    fn events_received_one_at_a_time_never_overflow() {
+        let capacity = 4;
+        let (tx, rx) = event_queue(capacity);
+
+        for sent in 0..capacity.saturating_mul(5) {
+            tx.send(event());
+            assert!(rx.recv().is_some(), "event {sent} was not delivered");
+            assert!(!rx.take_overflow(), "overflow after {sent} events");
+        }
+    }
+
+    /// A full queue drops the next event and flags it; once drained it holds
+    /// a full capacity again.
+    #[test]
+    fn a_drained_queue_takes_a_full_capacity_again() {
+        let capacity = 3;
+        let (tx, rx) = event_queue(capacity);
+
+        for _ in 0..capacity {
+            tx.send(event());
+        }
+        assert!(!rx.take_overflow(), "filling to capacity must not overflow");
+        tx.send(event());
+        assert!(rx.take_overflow(), "a send past capacity must overflow");
+
+        for drained in 0..capacity {
+            assert!(rx.recv().is_some(), "queued event {drained} was lost");
+        }
+
+        for _ in 0..capacity {
+            tx.send(event());
+        }
+        assert!(!rx.take_overflow(), "refilling a drained queue overflowed");
+        for refilled in 0..capacity {
+            assert!(rx.recv().is_some(), "refilled event {refilled} was lost");
+        }
+    }
+}

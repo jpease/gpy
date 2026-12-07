@@ -17,6 +17,7 @@ fn resync_installs_worktree_watch_on_active_repos() {
     watcher.attach_client(1, repo_root).unwrap();
     let canonical_root = std::fs::canonicalize(repo_root).unwrap();
     assert!(!tracked_worktree(&watcher, &canonical_root));
+    assert!(!watcher.registry().root_worktree_watched(&canonical_root));
 
     watcher.set_watch_worktree(true);
     watcher.resync_watch_worktree();
@@ -24,6 +25,10 @@ fn resync_installs_worktree_watch_on_active_repos() {
     assert!(
         tracked_worktree(&watcher, &canonical_root),
         "config reload must re-arm active repos with the worktree watch"
+    );
+    assert!(
+        watcher.registry().root_worktree_watched(&canonical_root),
+        "the registry must report the installed worktree watch"
     );
 }
 
@@ -36,6 +41,7 @@ fn resync_removes_worktree_watch_on_active_repos() {
     watcher.attach_client(1, repo_root).unwrap();
     let canonical_root = std::fs::canonicalize(repo_root).unwrap();
     assert!(tracked_worktree(&watcher, &canonical_root));
+    assert!(watcher.registry().root_worktree_watched(&canonical_root));
 
     watcher.set_watch_worktree(false);
     watcher.resync_watch_worktree();
@@ -43,6 +49,10 @@ fn resync_removes_worktree_watch_on_active_repos() {
     assert!(
         !tracked_worktree(&watcher, &canonical_root),
         "config reload must drop the worktree watch when disabled"
+    );
+    assert!(
+        !watcher.registry().root_worktree_watched(&canonical_root),
+        "the registry must stop reporting the removed worktree watch"
     );
     assert_eq!(
         watcher.watched_repo_count(),

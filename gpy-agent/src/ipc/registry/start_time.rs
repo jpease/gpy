@@ -90,7 +90,8 @@ fn linux_boot_secs() -> Option<u64> {
         .ok()
 }
 
-#[cfg(test)]
+// Only where a start time can be read: elsewhere it is `None` by design.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::ProcessTable;
     use std::time::{SystemTime, UNIX_EPOCH};

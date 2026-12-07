@@ -183,14 +183,3 @@ impl Drop for Timer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timer_constructs_and_drops_without_panic() {
-        let timer = Timer::new("test_operation");
-        drop(timer);
-    }
-}
