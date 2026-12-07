@@ -16,6 +16,7 @@ mod common;
 mod cache;
 mod depth;
 mod harness;
+mod injection;
 mod late;
 mod registration;
 mod warnings;
