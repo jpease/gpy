@@ -105,8 +105,10 @@ set -e SSH_CONNECTION SSH_CLIENT SSH_TTY
 # from PATH, so a caller's toolchain pin or shim manager (e.g. a mise shim that
 # cannot resolve under the sandboxed HOME) makes them disagree. Both tools see
 # one stub rustc instead; the stub rustup fails so Starship falls back to it.
+# The stub prints `rustc -Vv` output for any arguments: Starship 1.28 reads
+# `release:` and `host:` from it, GPY the second word of the first line.
 mkdir -p $SP_ISO/toolchain/bin $SP_ISO/toolchain/rustup
-printf '#!/bin/sh\necho "rustc 1.2.3 (0123456789 2020-01-01)"\n' >$SP_ISO/toolchain/bin/rustc
+printf '#!/bin/sh\necho "rustc 1.2.3 (0123456789 2020-01-01)"\necho "host: x86_64-unknown-linux-gnu"\necho "release: 1.2.3"\n' >$SP_ISO/toolchain/bin/rustc
 printf '#!/bin/sh\nexit 1\n' >$SP_ISO/toolchain/bin/rustup
 chmod +x $SP_ISO/toolchain/bin/rustc $SP_ISO/toolchain/bin/rustup
 set -gx PATH $SP_ISO/toolchain/bin $PATH
