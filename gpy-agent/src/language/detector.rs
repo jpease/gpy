@@ -3,23 +3,22 @@
 
 use crate::Result;
 use crate::language::filters;
+use crate::language::linguist::{self, Language};
 use crate::language::project_root::MARKER_SCAN_LIMIT;
-use gengo_language::Language;
 use std::path::Path;
 
 /// Fallback read cap; matches `hyperpolyglot`'s `MAX_CONTENT_SIZE_BYTES`,
 /// which the heuristic test corpus is calibrated against.
 const READ_LIMIT: usize = 51_200;
 
-/// Bytes read from a file no path rule names: `gengo-language` looks only at a
-/// first line of at most 50 bytes (`MAX_SHEBANG_LENGTH`) there, so 64 covers it.
-const SHEBANG_READ_LIMIT: usize = 64;
+/// Bytes read from a file no path rule names: only a shebang can name it,
+/// and only its first [`linguist::MAX_SHEBANG_LENGTH`] bytes are looked at.
+const SHEBANG_READ_LIMIT: usize = linguist::MAX_SHEBANG_LENGTH;
 
-/// Suffixes stripped before matching. `Language::pick` strips these too, so
-/// the path-only pre-check must agree with it (e.g. `foo.rs.bak`).
+/// Suffixes stripped before matching (e.g. `foo.rs.bak` is Rust).
 const STRIPPED_SUFFIX_EXTENSIONS: [&str; 2] = [".bak", ".example"];
 
-/// Language detector over `gengo-language`'s matcher tables.
+/// Language detector over the Linguist-derived matcher tables.
 #[derive(Default)]
 pub struct Detector;
 
@@ -338,12 +337,11 @@ fn walk_directory(
 /// an unmatched one reads only [`SHEBANG_READ_LIMIT`] bytes, since a shebang
 /// is all that can name it.
 ///
-/// The unique-candidate step can't be `pick` with empty contents: that
-/// tie-breaks by static priority (`.h` → C) instead of reading. It also means
-/// a unique-extension file ignores its shebang (`run.js` with a python
-/// shebang is `JavaScript`), whereas `pick` lets the shebang win over an
-/// extension shared by several languages. Honouring the shebang everywhere
-/// would mean reading every file, which the path-first design avoids.
+/// The unique-candidate step means a unique-extension file ignores its
+/// shebang (`run.js` with a python shebang is `JavaScript`), whereas `pick`
+/// lets the shebang win over an extension shared by several languages.
+/// Honouring the shebang everywhere would mean reading every file, which the
+/// path-first design avoids.
 ///
 /// # Errors
 /// If the fallback read fails.
@@ -351,9 +349,9 @@ fn detect_language(path: &Path) -> std::io::Result<Option<Language>> {
     let stripped = strip_suffix_extensions(path);
     let probe = stripped.as_deref().unwrap_or(path);
 
-    let candidates = path_candidates(probe);
-    if let [only_candidate] = candidates.as_slice() {
-        return Ok(Some(*only_candidate));
+    let candidates = Language::from_path(probe);
+    if let [only_candidate] = *candidates {
+        return Ok(Some(only_candidate));
     }
 
     let read_limit = if candidates.is_empty() {
@@ -362,27 +360,7 @@ fn detect_language(path: &Path) -> std::io::Result<Option<Language>> {
         READ_LIMIT
     };
     let contents = crate::fs_util::read_regular_file_capped(path, read_limit)?;
-    Ok(Language::pick(path, &contents, READ_LIMIT))
-}
-
-/// Languages a path alone can name (filename, glob, extension; no shebang).
-fn path_candidates(path: &Path) -> Vec<Language> {
-    let by_filename = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .map_or_default(Language::from_filename);
-    if !by_filename.is_empty() {
-        return by_filename;
-    }
-
-    let by_glob = Language::from_glob(path);
-    if !by_glob.is_empty() {
-        return by_glob;
-    }
-
-    path.extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .map_or_default(Language::from_extension)
+    Ok(Language::pick(&candidates, &contents))
 }
 
 /// Strips trailing [`STRIPPED_SUFFIX_EXTENSIONS`]; `None` if none present.

@@ -250,8 +250,9 @@ error.rs (foundation)
   │
   ├── language/
   │   ├── detection_cache.rs (language detection caching)
-  │   ├── detector.rs (gengo-language matchers + owned ignore walk)
+  │   ├── detector.rs (path-first detection + owned ignore walk)
   │   ├── filters.rs (linguist vendor/doc exclusion globs)
+  │   ├── linguist/ (matcher logic + generated table: filenames, globs, extensions, shebangs, heuristics)
   │   ├── probe_memo.rs (version probe results and recent failures)
   │   └── version.rs (version detection trait, lookup_version_at)
   │

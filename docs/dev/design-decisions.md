@@ -46,10 +46,11 @@ The agent runs `git status --porcelain=v2` and parses the output.
 
 Cost: output parsing and version compatibility.
 
-### Language detection (gengo-language)
+### Language detection (Linguist tables)
 
-`gengo-language` supplies linguist's matcher tables (filenames, path globs, extensions, interpreters, content heuristics) as a data dependency, so mixed-language projects are classified without per-language configuration.
+Linguist's matcher tables (filenames, path globs, extensions, interpreters, content heuristics) classify mixed-language projects without per-language configuration. They live in-tree as `gpy-agent/src/language/linguist/table.rs`, generated once by `scripts/gen-language-table.py` from `gengo-language` 0.15.1's `languages.yaml`; refreshing them is a manual regeneration.
 
+- The `gengo-language` crate itself was dropped (#171): its build script parsed the YAML through `serde_yaml` and the unmaintained `unsafe-libyaml`, and it was the only runtime user of `regex` and `glob`. Heuristics now run on `regex-automata`, which `ignore` already brings in.
 - The directory walk stays GPY's own: the `gengo` wrapper crate's `Gengo::analyze` reads every file in the tree, which does not fit the `language_detection` budget (200 ms max), and its default features pull in `gix`.
 - Detection is path-first: a filename, glob or extension that names exactly one language never opens the file, so only ambiguous paths pay for a read.
 - The read window (51,200 bytes), extension-before-shebang precedence, and the linguist vendor and documentation exclusion globs (vendored in `gpy-agent/src/language/filters.rs`) match the `hyperpolyglot` behaviour this replaced.
