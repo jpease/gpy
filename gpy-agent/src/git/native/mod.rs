@@ -29,6 +29,8 @@ pub mod parser;
 
 use parser::{BranchHead, V2ParseState};
 
+#[cfg(any(target_os = "macos", test))]
+mod locale;
 mod program;
 mod sequencer;
 use sequencer::{count_todo_steps, parse_msgnum, parse_sequencer_command};
@@ -683,6 +685,8 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     for var in REPO_LOCAL_GIT_ENV {
         command.env_remove(var);
     }
+    #[cfg(target_os = "macos")]
+    command.envs(locale::fallback(|name| std::env::var_os(name)));
     // A repository-local `core.fsmonitor` names a command that `status`,
     // `ls-files` and `update-index` would run; `-c` outranks every config scope.
     // A promisor remote's `uploadpack` or transport helper would run on a lazy

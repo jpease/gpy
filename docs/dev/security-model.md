@@ -185,6 +185,16 @@ in [SECURITY.md](../../SECURITY.md#file-system-access).
   the shim sets, which matters only to a `filter` driver that calls a
   compiler. The shim's checks of the Xcode installation and licence are
   skipped, so git runs where the shim would refuse to.
+- On macOS, when none of `LANG`, `LC_ALL` and `LANGUAGE` is set to a
+  non-empty value, GPY runs `git` with `LANG=C`. A git built with GNU
+  gettext, such as Homebrew's, starts about 1.5 ms slower without a locale in
+  the environment; Apple's git is unaffected. `LANG` is used rather than
+  `LC_ALL` because it ranks lowest, so `LC_MESSAGES` and the other category
+  variables still take effect. The output GPY parses does not depend on
+  locale. You can see two effects in that case: git's error text, which GPY
+  shows in warnings, is English rather than the macOS system language, and
+  programs git itself starts (a `filter` driver, for example) inherit
+  `LANG=C`.
 - Every agent `git` command runs with `-c core.fsmonitor=false`, so a
   repository's `core.fsmonitor` command is never run (the agent gets no
   fsmonitor speed-up; an `update-index` may drop the fsmonitor extension from
