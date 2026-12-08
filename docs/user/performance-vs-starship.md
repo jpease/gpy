@@ -21,24 +21,24 @@ macOS (Apple M4 Max, macOS 27.2.0; Bash 5.3, Zsh 5.9, Fish 4.9):
 
 | Repository | Shell | Scenario | GPY | Starship |
 |---|---|---|---:|---:|
-| tiny-express | Bash | steady | 5.72 [5.58-5.75] | 19.06 [19.00-20.09] |
-| tiny-express | Bash | cd | 5.82 [5.73-6.18] | 19.08 [19.00-19.66] |
-| tiny-express | Bash | edit | 5.75 [5.62-5.91] | 19.33 [19.15-19.62] |
-| tiny-express | Zsh | steady | 5.24 [5.08-5.29] | 18.11 [17.99-18.27] |
-| tiny-express | Zsh | cd | 5.42 [5.25-5.47] | 18.08 [17.47-18.44] |
-| tiny-express | Zsh | edit | 5.37 [5.32-5.58] | 18.36 [18.09-19.03] |
-| tiny-express | Fish | steady | 4.75 [4.71-4.93] | 17.57 [17.32-17.86] |
-| tiny-express | Fish | cd | 4.87 [4.84-4.94] | 17.58 [17.26-17.63] |
-| tiny-express | Fish | edit | 4.80 [4.76-4.84] | 17.68 [17.50-18.51] |
-| medium-kubernetes | Bash | steady | 8.03 [5.58-8.17] | 132.25 [130.76-132.92] |
-| medium-kubernetes | Bash | cd | 8.31 [8.22-8.51] | 132.23 [131.69-133.48] |
-| medium-kubernetes | Bash | edit | 6.33 [5.47-6.83] | 131.95 [131.42-134.05] |
-| medium-kubernetes | Zsh | steady | 7.53 [7.39-7.66] | 131.30 [130.54-132.67] |
-| medium-kubernetes | Zsh | cd | 7.63 [7.49-7.85] | 131.33 [130.28-133.78] |
-| medium-kubernetes | Zsh | edit | 5.87 [5.20-6.07] | 131.26 [130.71-132.81] |
-| medium-kubernetes | Fish | steady | 5.09 [5.05-5.28] | 130.45 [130.03-132.22] |
-| medium-kubernetes | Fish | cd | 4.95 [4.76-5.44] | 130.17 [128.31-133.08] |
-| medium-kubernetes | Fish | edit | 4.99 [4.91-5.44] | 131.44 [130.04-132.54] |
+| tiny-express | Bash | steady | 3.77 [3.73-4.05] | 14.24 [14.01-14.59] |
+| tiny-express | Bash | cd | 4.09 [3.96-4.30] | 14.33 [14.12-14.54] |
+| tiny-express | Bash | edit | 3.99 [3.89-4.29] | 14.63 [14.37-15.30] |
+| tiny-express | Zsh | steady | 3.40 [3.33-3.52] | 13.22 [13.01-13.49] |
+| tiny-express | Zsh | cd | 3.79 [3.64-3.91] | 13.34 [13.09-13.65] |
+| tiny-express | Zsh | edit | 3.58 [3.52-3.65] | 13.54 [13.21-13.84] |
+| tiny-express | Fish | steady | 2.99 [2.89-3.05] | 12.33 [12.22-12.64] |
+| tiny-express | Fish | cd | 3.21 [3.15-3.31] | 12.38 [12.26-12.59] |
+| tiny-express | Fish | edit | 3.10 [3.04-3.22] | 12.53 [12.41-12.97] |
+| medium-kubernetes | Bash | steady | 3.87 [3.83-5.20] | 148.68 [147.78-149.97] |
+| medium-kubernetes | Bash | cd | 5.58 [4.88-5.82] | 148.69 [147.71-149.89] |
+| medium-kubernetes | Bash | edit | 4.11 [3.86-4.39] | 148.80 [148.04-149.42] |
+| medium-kubernetes | Zsh | steady | 3.58 [3.43-3.76] | 147.25 [147.11-148.91] |
+| medium-kubernetes | Zsh | cd | 3.77 [3.54-4.69] | 147.68 [147.08-148.24] |
+| medium-kubernetes | Zsh | edit | 3.77 [3.65-4.14] | 148.01 [147.25-148.74] |
+| medium-kubernetes | Fish | steady | 3.32 [3.25-3.45] | 146.86 [146.62-147.70] |
+| medium-kubernetes | Fish | cd | 3.38 [3.29-3.52] | 147.50 [146.44-148.90] |
+| medium-kubernetes | Fish | edit | 3.26 [3.18-3.71] | 147.96 [147.09-149.69] |
 
 Linux (Debian 13 in Docker Desktop's VM on the same machine, 8 CPUs; Bash
 5.2, Zsh 5.9, Fish 4.0). Not re-run for this release: these figures are from
@@ -65,13 +65,13 @@ Linux (Debian 13 in Docker Desktop's VM on the same machine, 8 CPUs; Bash
 | medium-kubernetes | Fish | cd | 1.45 [1.41-1.47] | 57.62 [45.04-58.05] |
 | medium-kubernetes | Fish | edit | 1.36 [1.34-1.37] | 58.18 [57.77-58.56] |
 
-In short: a GPY prompt costs 5–8 ms on macOS in every shell, whatever the
+In short: a GPY prompt costs 3–6 ms on macOS in every shell, whatever the
 repository size and whether files changed, because git status comes from the
-agent's cache; Starship's prompt costs 3–4 times that on a small repository
-and 16–26 times on a large one, where it runs git status on every prompt. On
-Linux a GPY prompt costs about 1.5 ms (2026-11-19 run, table above). The macOS
-numbers are GPY 0.12.1 (`release-dist`, with the dependency updates for the
-next release) against Homebrew's Starship 1.27.0, on 2026-11-26.
+agent's cache; Starship's prompt costs 3.4 to 4.2 times that on a small
+repository and 27 to 45 times on a large one, where it runs git status on every
+prompt. On Linux a GPY prompt costs about 1.5 ms (2026-11-19 run, table above).
+The macOS numbers are GPY 0.15.0 plus 11 commits (`5b0750f`, `release-dist`)
+against Starship 1.28.0, on 2026-12-08.
 
 ### How fresh is a GPY prompt?
 
@@ -85,8 +85,8 @@ the clean prompt is back (median / p90 / max of 20 edits):
 
 | Platform | Repository | Edit shown | Restore shown |
 |---|---|---:|---:|
-| macOS | tiny-express | 135 / 141 / 142 | 136 / 140 / 144 |
-| macOS | medium-kubernetes | 138 / 144 / 145 | 137 / 146 / 151 |
+| macOS | tiny-express | 133 / 138 / 146 | 139 / 144 / 146 |
+| macOS | medium-kubernetes | 138 / 146 / 149 | 141 / 148 / 150 |
 | Linux | tiny-express | 107 / 108 / 109 | 107 / 108 / 109 |
 | Linux | medium-kubernetes | 112 / 114 / 115 | 111 / 114 / 114 |
 
@@ -128,29 +128,32 @@ better; a ratio below 1.00 means GPY is faster.
 
 | Repository (tracked files) | Scenario | GPY | Starship | Ratio |
 |---|---|---:|---:|---:|
-| tiny-express (225) | clean | 9.07 | 12.01 | 0.76 |
-| tiny-express (225) | dirty | 8.99 | 12.02 | 0.75 |
-| small-redis (1,680) | clean | 10.21 | 12.60 | 0.81 |
-| small-redis (1,680) | dirty | 10.33 | 12.47 | 0.83 |
-| medium-kubernetes (27,597) | clean | 50.71 | 115.89 | 0.44 |
-| medium-kubernetes (27,597) | dirty | 52.17 | 116.20 | 0.45 |
-| large-tensorflow (34,570) | clean | 49.47 | 68.43 | 0.72 |
-| large-tensorflow (34,570) | dirty | 50.14 | 68.62 | 0.73 |
+| tiny-express (225) | clean | 8.23 | 5.67 | 1.45 |
+| tiny-express (225) | dirty | 8.17 | 5.32 | 1.54 |
+| small-redis (1,680) | clean | 9.01 | 7.42 | 1.21 |
+| small-redis (1,680) | dirty | 9.09 | 7.45 | 1.22 |
+| medium-kubernetes (27,597) | clean | 51.75 | 128.36 | 0.40 |
+| medium-kubernetes (27,597) | dirty | 52.76 | 128.99 | 0.41 |
+| large-tensorflow (34,570) | clean | 50.44 | 83.54 | 0.60 |
+| large-tensorflow (34,570) | dirty | 51.12 | 83.61 | 0.61 |
 
 Each cell is 6 rounds of 100 runs per tool (600 samples), with the order of the
-two tools alternating every round. "GPY faster" is only claimed when GPY has the
-lower median in every round; that held in every cell.
+two tools alternating every round. "GPY faster" (or "Starship faster") is only
+claimed when that tool has the lower median in every round; that held in every
+cell. The harness flagged the tiny-express clean cell as noisy (background
+activity); a separate run of the same cell on a local build measured 8.06 / 5.29 ms.
 
-In short: one GPY process is about 1.2 to 1.3 times faster than one Starship
-process on small repositories and 1.35 to 2.3 times faster on large ones.
+In short: one Starship 1.28.0 process is about 1.2 to 1.5 times faster than one
+GPY process on small repositories (the 2026-11-26 run measured Starship 1.27.0
+at about 12 ms there), and GPY is 1.6 to 2.5 times faster on large ones.
 
 ### What was measured
 
 | | |
 |---|---|
-| Date | 2026-11-26 |
-| GPY | 0.12.1 plus the dependency updates for the next release (code as of commit `3b1afc66`), `release-dist` build, `gpy-agent` sha256 `0980257a…cd4844` |
-| Starship | 1.27.0, Homebrew build (sha256 `c8e79626…460737`) |
+| Date | 2026-12-08 |
+| GPY | 0.15.0 plus 11 commits (`5b0750f`), `release-dist` build, `gpy-agent` sha256 `92b4759b…cc375` |
+| Starship | 1.28.0, official release binary (sha256 `fa8dca84…c2175`) |
 | Machine | Apple M4 Max (12 performance + 4 efficiency cores, 64 GiB), macOS 27.2.0, internal SSD, on AC power |
 | git | 2.56.1 |
 | hyperfine | 2.0.0 |
@@ -180,12 +183,12 @@ large repositories, so the results depend on this setting:
 
 | Fixture setting | What happens | medium-kubernetes (GPY / Starship) |
 |---|---|---|
-| unset (the default here, and typical) | the fixture primes the cache, as your own git commands would; GPY's one-shot path does not add it, the agent does | 50.7 / 115.9 ms |
-| `true`, for both tools | same | 51.0 / 117.8 ms |
-| `false` | GPY respects it and loses its fast path | 147.8 / 117.6 ms |
+| unset (the default here, and typical) | the fixture primes the cache, as your own git commands would; GPY's one-shot path does not add it, the agent does | 51.8 / 128.4 ms |
+| `true`, for both tools | same | 51.4 / 140.9 ms |
+| `false` | GPY respects it and loses its fast path | 142.5 / 129.6 ms |
 
 If you have set `core.untrackedCache = false` yourself, GPY honours that, as
-git and other tools do, and large repositories take about 2.9 times longer. The
+git and other tools do, and large repositories take about 2.8 times longer. The
 benchmark can measure all three; see the options below.
 
 ### What this does not show
