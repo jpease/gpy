@@ -61,9 +61,19 @@ pub fn resolve_top(name: &str) -> Option<ChainLink> {
 /// It lists the directories discovery lists, for every directory that could
 /// be a plugin, so `false` means discovery finds at most the builtin.
 fn listed_by_discovery(name: &str) -> bool {
-    let lists = |dir: &Path| toml_stems(dir).any(|(stem, _)| stem == name);
-    ThemeManager::user_themes_dir().is_ok_and(|dir| lists(&dir))
-        || crate::plugin::candidate_dirs().any(|dir| lists(&dir.join("themes")))
+    ThemeManager::user_themes_dir().is_ok_and(|dir| lists(&dir, name)) || plugin_dir_lists(name)
+}
+
+/// Whether a `themes/` directory under a plugin root lists the stem `name`.
+/// Every discovered plugin's root is one of the directories read, so `false`
+/// means no plugin provides the theme, without reading a manifest.
+fn plugin_dir_lists(name: &str) -> bool {
+    crate::plugin::candidate_dirs().any(|dir| lists(&dir.join("themes"), name))
+}
+
+/// Whether `dir` holds a `.toml` file discovery would name `name`.
+fn lists(dir: &Path, name: &str) -> bool {
+    toml_stems(dir).any(|(stem, _)| stem == name)
 }
 
 /// The link of a theme file loaded by path: a user theme named after its
@@ -263,7 +273,12 @@ impl Candidates {
 
     /// The winning plugin theme file whose stem is exactly `name`: among
     /// several plugins, the lexically greatest id, as discovery's tie rule.
+    /// Plugins are discovered, which reads every manifest, only when a plugin
+    /// directory lists the name.
     fn plugin(&mut self, name: &str) -> Option<PluginTheme> {
+        if self.plugins.is_none() && !plugin_dir_lists(name) {
+            return None;
+        }
         self.plugins
             .get_or_insert_with(list_plugin_themes)
             .iter()

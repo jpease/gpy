@@ -35,20 +35,13 @@ impl ResolutionInputs {
         if let Ok(dir) = ThemeManager::user_themes_dir() {
             push_toml_files(&dir, &mut inputs);
         }
-        let bundled_plugins = crate::plugin::bundled_plugins_dir();
-        let user_plugins = crate::plugin::user_plugins_dir().ok();
-        for root in bundled_plugins.into_iter().chain(user_plugins) {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for dir in entries.flatten().map(|entry| entry.path()) {
-                // Fingerprinted, not just listed: a manifest is created empty
-                // and written after, and only the written one is discovered.
-                let manifest = dir.join("plugin.toml");
-                let fingerprint = content_fingerprint(&manifest);
-                inputs.push((manifest, fingerprint));
-                push_toml_files(&dir.join("themes"), &mut inputs);
-            }
+        for dir in crate::plugin::candidate_dirs() {
+            // Fingerprinted, not just listed: a manifest is created empty
+            // and written after, and only the written one is discovered.
+            let manifest = dir.join("plugin.toml");
+            let fingerprint = content_fingerprint(&manifest);
+            inputs.push((manifest, fingerprint));
+            push_toml_files(&dir.join("themes"), &mut inputs);
         }
         inputs.sort_unstable();
         Self(inputs)

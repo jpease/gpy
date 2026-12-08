@@ -11,7 +11,7 @@ mod env_guard;
 
 use env_guard::EnvGuard;
 use gpy_agent::config::discovery::Source;
-use gpy_agent::theme::load::load_theme;
+use gpy_agent::theme::load::{load_named_theme, load_theme};
 use gpy_agent::theme::overlay::resolve_top;
 use gpy_agent::theme::user_copy::is_builtin;
 use gpy_agent::theme::{ChainLink, ThemeManager};
@@ -201,7 +201,7 @@ fn resolved_through_discovery(config_dir: &Path, name: &str) -> Option<ChainLink
 #[serial]
 fn resolve_top_agrees_with_the_discovery_listing_in_every_layout() {
     type Install = fn(&Layout);
-    let layouts: [(&str, Install); 8] = [
+    let layouts: [(&str, Install); 9] = [
         ("nothing installed", |_| {}),
         ("plugins without themes", |layout| {
             write_plugin(layout.bundled.path(), "hostname", &[], "P");
@@ -221,6 +221,12 @@ fn resolve_top_agrees_with_the_discovery_listing_in_every_layout() {
         ("plugin with a broken manifest holds the theme", |layout| {
             write_plugin(layout.bundled.path(), "broken", &["default", "acme"], "P");
             fs::write(layout.bundled.path().join("broken/plugin.toml"), "id = [").unwrap();
+        }),
+        ("directory without a manifest holds the theme", |layout| {
+            let themes = layout.bundled.path().join("stray/themes");
+            fs::create_dir_all(&themes).unwrap();
+            fs::write(themes.join("default.toml"), THEME).unwrap();
+            fs::write(themes.join("acme.toml"), THEME).unwrap();
         }),
         ("user file beside a plugin theme", |layout| {
             write_plugin(layout.bundled.path(), "demo", &["acme", "starship"], "P");
@@ -310,4 +316,34 @@ fn plugin_theme_named_like_a_builtin_replaces_it_only_from_a_valid_plugin() {
             .success_symbol,
         builtin
     );
+}
+
+/// A user overlay's base is looked up below the user source. Plugins are
+/// discovered for that only when a plugin directory lists the base's name,
+/// and the base found is the plugin's exactly when a valid plugin provides it.
+#[test]
+#[serial]
+fn overlay_base_is_the_plugin_theme_only_when_a_valid_plugin_provides_it() {
+    let chain = |name: &str| load_named_theme(name).unwrap().chain.to_string();
+
+    let layout = Layout::new();
+    let themes = layout.config_dir().join("themes");
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(themes.join("mine.toml"), "extends = \"default\"\n").unwrap();
+    // The wizard's default output: an overlay named like its base.
+    fs::write(themes.join("starship.toml"), "extends = \"starship\"\n").unwrap();
+    write_plugin(layout.bundled.path(), "hostname", &[], "P");
+    assert_eq!(chain("mine"), "mine (user) → default (builtin)");
+    assert_eq!(chain("starship"), "starship (user) → starship (builtin)");
+
+    write_plugin(layout.bundled.path(), "demo", &["default", "starship"], "P");
+    assert_eq!(chain("mine"), "mine (user) → default (plugin:demo)");
+    assert_eq!(
+        chain("starship"),
+        "starship (user) → starship (plugin:demo)"
+    );
+
+    fs::write(layout.bundled.path().join("demo/plugin.toml"), "id = [").unwrap();
+    assert_eq!(chain("mine"), "mine (user) → default (builtin)");
+    assert_eq!(chain("starship"), "starship (user) → starship (builtin)");
 }
