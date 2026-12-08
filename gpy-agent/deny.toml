@@ -13,6 +13,7 @@ unmaintained = "all"
 ignore = [
     { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue; fixed in 1.0.157, inside the 3-day publish cooldown until 2026-12-10; the raw_value feature is not enabled. Remove with the bump: #195" },
     { id = "RUSTSEC-2026-0650", reason = "serde_json RawValue; fixed in 1.0.157, inside the 3-day publish cooldown until 2026-12-10; the raw_value feature is not enabled. Remove with the bump: #195" },
+    { id = "RUSTSEC-2026-0659", reason = "serde_json bool map keys; fixed in 1.0.156, covered by the 1.0.157 bump, inside the 3-day publish cooldown until 2026-12-10; no map with bool keys is deserialized from JSON. Remove with the bump: #195" },
 ]
 
 [licenses]
