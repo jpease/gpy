@@ -162,6 +162,22 @@ in [SECURITY.md](../../SECURITY.md#file-system-access).
 - Commands are built as argument vectors through `std::process::Command`, so
   repository, branch and path names are passed as arguments and never spliced
   into a shell string.
+- `git` is the program your `PATH` finds, searched by the operating system as
+  for a command you type. GPY trusts it as it trusts `gpy` itself: whoever can
+  put a `git` earlier on your `PATH` runs code at every prompt in a repository.
+  There is one exception, on macOS. When the search ends at Apple's
+  `/usr/bin/git`, a shim that looks up the real binary on every call, GPY runs
+  that binary directly: `usr/bin/git` in the developer directory, which is an
+  absolute `DEVELOPER_DIR` (an `.app` directory stands for its
+  `Contents/Developer`) or else the target of the root-owned
+  `/var/db/xcode_select_link`. The directory must hold
+  `usr/lib/libxcrun.dylib`, which the shim loads. Plain `git` is run instead
+  when `TOOLCHAINS` or `SDKROOT` is set, `DEVELOPER_DIR` is relative, the link
+  is missing or relative, or a relative or empty `PATH` entry or anything
+  named `git` comes before `/usr/bin` (`gpy-agent/src/git/native/program.rs`).
+  Whoever can set `DEVELOPER_DIR` can also set `PATH`. Two differences from the
+  shim remain: git does not receive the `SDKROOT` the shim adds, and git runs
+  where the shim refuses to, before the Xcode licence is accepted.
 - Every agent `git` command runs with `-c core.fsmonitor=false`, so a
   repository's `core.fsmonitor` command is never run (the agent gets no
   fsmonitor speed-up; an `update-index` may drop the fsmonitor extension from
