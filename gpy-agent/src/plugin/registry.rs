@@ -4,9 +4,8 @@ use super::manifest::{
     EntryType, GpyVersion, PluginApiVersion, PluginId, PluginManifest, SegmentName,
     first_token_collision,
 };
-use super::script::{
-    ScriptSegmentManifest, check_owned_and_not_shared, script_segment_manifest_path,
-};
+use super::script::{ScriptSegmentManifest, script_segment_manifest_path};
+use super::script_trust::TrustMemo;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -86,6 +85,20 @@ impl DiscoveredPlugin {
         manifest: &PluginManifest,
         root: &Path,
     ) -> crate::Result<BTreeMap<SegmentName, ScriptSegmentManifest>> {
+        Self::load_script_segments_with(manifest, root, &mut TrustMemo::default())
+    }
+
+    /// [`Self::load_script_segments`] within a pass over several plugins: a
+    /// path that already passed a trust check in `memo`, such as a directory
+    /// above a root the plugins share, is not inspected again.
+    ///
+    /// # Errors
+    /// As [`Self::load_script_segments`].
+    fn load_script_segments_with(
+        manifest: &PluginManifest,
+        root: &Path,
+        memo: &mut TrustMemo,
+    ) -> crate::Result<BTreeMap<SegmentName, ScriptSegmentManifest>> {
         if !matches!(manifest.entry_type, EntryType::Script) {
             return Ok(BTreeMap::new());
         }
@@ -93,10 +106,11 @@ impl DiscoveredPlugin {
             .provided_segments
             .iter()
             .map(|segment| {
-                ScriptSegmentManifest::load(root, segment).map(|loaded| (segment.clone(), loaded))
+                ScriptSegmentManifest::load_with(root, segment, memo)
+                    .map(|loaded| (segment.clone(), loaded))
             })
             .collect::<crate::Result<BTreeMap<_, _>>>()?;
-        check_manifests_not_shared(root, manifest)?;
+        check_manifests_not_shared(root, manifest, memo)?;
         Ok(by_name)
     }
 }
@@ -104,15 +118,15 @@ impl DiscoveredPlugin {
 /// The manifests of a `script` plugin decide what runs and with what
 /// (`command`, `inputs`, `env`), so `plugin.toml`, `segments/` and each
 /// `segments/<name>.toml` must stay inside the plugin root and pass
-/// [`check_owned_and_not_shared`], as the script and its directories do. The
-/// root and its ancestors are checked when each script resolves.
-fn check_manifests_not_shared(root: &Path, manifest: &PluginManifest) -> crate::Result<()> {
-    let canonical_root = root.canonicalize().map_err(|e| {
-        crate::Error::invalid(format!(
-            "Cannot resolve plugin root {}: {e}",
-            root.display()
-        ))
-    })?;
+/// [`crate::plugin::check_owned_and_not_shared`], as the script and its
+/// directories do. The root and its ancestors are checked when each script
+/// resolves.
+fn check_manifests_not_shared(
+    root: &Path,
+    manifest: &PluginManifest,
+    memo: &mut TrustMemo,
+) -> crate::Result<()> {
+    let (canonical_root, checks) = memo.for_root(root)?;
     let paths = [root.join("plugin.toml"), root.join("segments")]
         .into_iter()
         .chain(
@@ -125,13 +139,13 @@ fn check_manifests_not_shared(root: &Path, manifest: &PluginManifest) -> crate::
         let canonical = path.canonicalize().map_err(|e| {
             crate::Error::invalid(format!("Cannot resolve {}: {e}", path.display()))
         })?;
-        if !canonical.starts_with(&canonical_root) {
+        if !canonical.starts_with(canonical_root) {
             return Err(crate::Error::invalid(format!(
                 "{} resolves outside the plugin root",
                 path.display()
             )));
         }
-        check_owned_and_not_shared(&canonical).map_err(|e| {
+        checks.owned_and_not_shared(&canonical).map_err(|e| {
             crate::Error::invalid(format!("{}: {}", path.display(), super::newtype::detail(e)))
         })?;
     }
@@ -245,12 +259,14 @@ fn read_plugin_manifest(
 /// Parse, validate, and register a single candidate plugin directory.
 ///
 /// Higher-precedence sources override; same-source duplicates keep the
-/// lexically smaller root and report the conflict.
+/// lexically smaller root and report the conflict. `memo` carries the trust
+/// answers of the discovery this call is part of.
 fn register_discovered_plugin(
     plugin_dir: PathBuf,
     source: PluginSource,
     winners: &mut HashMap<String, DiscoveredPlugin>,
     diagnostics: &mut Vec<PluginDiagnostic>,
+    memo: &mut TrustMemo,
 ) {
     let manifest = match read_plugin_manifest(&plugin_dir, source) {
         Ok(manifest) => manifest,
@@ -277,7 +293,7 @@ fn register_discovered_plugin(
     let checked = GpyVersion::new(env!("CARGO_PKG_VERSION"))
         .and_then(|current| manifest.check_min_gpy_version(&current))
         .and_then(|()| manifest.check_no_builtin_segments())
-        .and_then(|()| DiscoveredPlugin::load_script_segments(&manifest, &plugin_dir));
+        .and_then(|()| DiscoveredPlugin::load_script_segments_with(&manifest, &plugin_dir, memo));
     let script_segments = match checked {
         Ok(script_segments) => script_segments,
         Err(e) => {
@@ -328,6 +344,9 @@ fn discover_plugins_in_roots(roots: &[(PluginSource, PathBuf)]) -> PluginDiscove
         LazyLock::force(&FIRST_PARTY).clone(),
     )]);
     let mut diagnostics = Vec::new();
+    // One memo for the whole discovery: plugins under one root, and the
+    // bundled and user roots, share most of the directories above them.
+    let mut memo = TrustMemo::default();
 
     for (source, root) in roots {
         if !root.exists() {
@@ -354,7 +373,13 @@ fn discover_plugins_in_roots(roots: &[(PluginSource, PathBuf)]) -> PluginDiscove
         plugin_dirs.sort();
 
         for plugin_dir in plugin_dirs {
-            register_discovered_plugin(plugin_dir, *source, &mut winners, &mut diagnostics);
+            register_discovered_plugin(
+                plugin_dir,
+                *source,
+                &mut winners,
+                &mut diagnostics,
+                &mut memo,
+            );
         }
     }
 
@@ -787,6 +812,143 @@ entry_type = "command"
             set_mode(relative, private);
         }
         assert!(loads(), "restoring the modes loads it again");
+    }
+
+    /// Ids of the discovered plugins other than the first-party metadata.
+    #[cfg(unix)]
+    fn loaded_ids(discovery: &PluginDiscovery) -> Vec<&str> {
+        discovery
+            .plugins
+            .iter()
+            .map(|plugin| plugin.manifest.id.as_str())
+            .filter(|id| *id != FIRST_PARTY_ID)
+            .collect()
+    }
+
+    /// Whether a diagnostic for the plugin directory named `dir_name` holds `text`.
+    #[cfg(unix)]
+    fn has_diagnostic(discovery: &PluginDiscovery, dir_name: &str, text: &str) -> bool {
+        discovery.diagnostics.iter().any(|diagnostic| {
+            diagnostic.plugin_dir.ends_with(dir_name) && diagnostic.message.contains(text)
+        })
+    }
+
+    /// Plugins under one root share every directory above it, so one there
+    /// that others could replace drops each plugin with a diagnostic of its
+    /// own, and making it private again loads them all.
+    #[cfg(unix)]
+    #[test]
+    fn discover_plugins_rejects_every_plugin_under_a_replaceable_ancestor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().expect("tempdir");
+        let shared = temp.path().join("shared");
+        let root = shared.join("plugins");
+        for id in ["first", "second"] {
+            write_plugin(&root, id, &valid_manifest(id));
+        }
+        let roots = [(PluginSource::User, root)];
+        let set_mode = |mode: u32| {
+            fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+
+        set_mode(0o755);
+        let private = discover_plugins_in_roots(&roots);
+        assert_eq!(
+            loaded_ids(&private),
+            ["first", "second"],
+            "{:?}",
+            private.diagnostics
+        );
+
+        set_mode(0o777);
+        let exposed = discover_plugins_in_roots(&roots);
+        assert!(loaded_ids(&exposed).is_empty(), "{:?}", exposed.plugins);
+        for id in ["first", "second"] {
+            assert!(
+                has_diagnostic(&exposed, id, "without the sticky bit"),
+                "{id}: {:?}",
+                exposed.diagnostics
+            );
+        }
+
+        set_mode(0o755);
+        let restored = discover_plugins_in_roots(&roots);
+        assert_eq!(
+            loaded_ids(&restored),
+            ["first", "second"],
+            "{:?}",
+            restored.diagnostics
+        );
+    }
+
+    /// A plugin is judged by its own files: beside a private neighbour under
+    /// the same root, the one whose script others can write is still dropped,
+    /// and only that one.
+    #[cfg(unix)]
+    #[test]
+    fn discover_plugins_rejects_only_the_plugin_whose_script_is_shared() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().expect("tempdir");
+        let root = temp.path().join("gpy").join("plugins");
+        for id in ["private", "shared"] {
+            write_plugin(&root, id, &valid_manifest(id));
+        }
+        fs::set_permissions(
+            root.join("shared").join("run.sh"),
+            fs::Permissions::from_mode(0o666),
+        )
+        .expect("chmod");
+
+        let discovery = discover_plugins_in_roots(&[(PluginSource::User, root)]);
+
+        assert_eq!(
+            loaded_ids(&discovery),
+            ["private"],
+            "{:?}",
+            discovery.diagnostics
+        );
+        assert!(
+            has_diagnostic(&discovery, "shared", "group- or world-writable"),
+            "{:?}",
+            discovery.diagnostics
+        );
+    }
+
+    /// A directory may sit above one plugin root and be another plugin's
+    /// root. Above a root a sticky world-writable directory is acceptable;
+    /// as a root it is not, even after it was accepted from above.
+    #[cfg(unix)]
+    #[test]
+    fn discover_plugins_rejects_a_writable_root_already_accepted_as_an_ancestor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().expect("tempdir");
+        let outer_root = temp.path().join("plugins");
+        write_plugin(&outer_root, "outer", &valid_manifest("outer"));
+        let inner_root = outer_root.join("outer").join("nested");
+        write_plugin(&inner_root, "inner", &valid_manifest("inner"));
+        fs::set_permissions(outer_root.join("outer"), fs::Permissions::from_mode(0o1777))
+            .expect("chmod");
+
+        // The nested root is scanned first, so `outer` is first seen from above.
+        let discovery = discover_plugins_in_roots(&[
+            (PluginSource::Bundled, inner_root),
+            (PluginSource::User, outer_root),
+        ]);
+
+        assert_eq!(
+            loaded_ids(&discovery),
+            ["inner"],
+            "{:?}",
+            discovery.diagnostics
+        );
+        assert!(
+            has_diagnostic(&discovery, "outer", "group- or world-writable"),
+            "{:?}",
+            discovery.diagnostics
+        );
     }
 
     #[test]

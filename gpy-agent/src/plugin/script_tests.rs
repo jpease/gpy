@@ -362,11 +362,14 @@ fn resolve_refuses_a_replaceable_ancestor_of_the_root() {
 
 /// A group-writable (not world-writable) ancestor is accepted only through a
 /// group the user alone belongs to, as `$HOME` is under user-private-group
-/// distros with umask 002; otherwise it is refused. The directory is created
-/// by the test user, so its group is the user's primary group.
+/// distros with umask 002; otherwise it is refused. Which of the two applies
+/// to the test user is read from the user and group databases here: the
+/// directory's group must be the process's primary group, named like the user
+/// and with no member other than the user or root.
 #[cfg(unix)]
 #[test]
 fn resolve_accepts_a_group_writable_ancestor_only_in_a_private_group() {
+    use nix::unistd::{Group, User, getgid, getuid};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let outer = TempDir::new().unwrap();
@@ -374,8 +377,21 @@ fn resolve_accepts_a_group_writable_ancestor_only_in_a_private_group() {
     let middle = root.parent().unwrap();
     fs::set_permissions(outer.path(), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(middle, fs::Permissions::from_mode(0o775)).unwrap();
-    let private =
-        crate::plugin::script_ancestry::group_is_private(middle.metadata().unwrap().gid());
+
+    let user_record = User::from_uid(getuid()).unwrap();
+    let group_record = Group::from_gid(getgid()).unwrap();
+    let private = middle.metadata().unwrap().gid() == getgid().as_raw()
+        && match (user_record, group_record) {
+            (Some(user), Some(group)) => {
+                group.name == user.name
+                    && group
+                        .mem
+                        .iter()
+                        .all(|member| *member == user.name || member == "root")
+            }
+            _ => false,
+        };
+
     let result = ScriptPath::new("bin/seg.sh").unwrap().resolve(&root);
     if private {
         result.unwrap();
@@ -390,6 +406,47 @@ fn resolve_accepts_a_group_writable_ancestor_only_in_a_private_group() {
             .resolve(&root)
             .is_err()
     );
+}
+
+/// A walk that stops at a replaceable ancestor says nothing about the paths
+/// below it: when the script is then opened to others and the ancestor made
+/// private, the same pass inspects the script again and refuses it.
+#[cfg(unix)]
+#[test]
+fn resolve_with_reinspects_the_script_after_a_walk_that_failed_above_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let outer = TempDir::new().unwrap();
+    let root = nested_plugin(outer.path());
+    let middle = root.parent().unwrap();
+    let script_file = root.join("bin/seg.sh");
+    let script = ScriptPath::new("bin/seg.sh").unwrap();
+    let set_mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(outer.path(), 0o755);
+    // With every mode private the plugin resolves, so the failures below come
+    // from the modes this test sets and not from a directory above the tree.
+    script.resolve(&root).unwrap();
+
+    let mut memo = TrustMemo::default();
+    set_mode(middle, 0o777);
+    let above = script
+        .resolve_with(&root, &mut memo)
+        .unwrap_err()
+        .to_string();
+    assert!(above.contains("sticky"), "{above}");
+
+    set_mode(&script_file, 0o666);
+    set_mode(middle, 0o755);
+    let below = script
+        .resolve_with(&root, &mut memo)
+        .unwrap_err()
+        .to_string();
+    assert!(below.contains("group- or world-writable"), "{below}");
+
+    set_mode(&script_file, 0o644);
+    script.resolve_with(&root, &mut memo).unwrap();
 }
 
 /// A discovered plugin root that is a symlink is judged by the canonical

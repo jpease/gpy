@@ -6,6 +6,7 @@
 //! script that someone else can rewrite after export. Linux and the other
 //! Unixes have no such second permission channel in the checks GPY uses.
 
+use super::script_trust::Identity;
 use crate::Result;
 use std::path::Path;
 
@@ -13,12 +14,14 @@ use std::path::Path;
 /// current user a permission that changes its contents, its directory entries,
 /// its ACL or its owner. Deny entries are ignored (macOS home directories carry
 /// `everyone deny delete` by default). Fails closed when the ACL cannot be read.
+/// The user's login name comes from `identity`, which asks the user database
+/// only for an allow entry that names a user other than by the current uid.
 ///
 /// # Errors
 /// Returns an error naming `path` if the ACL cannot be read or holds such an
 /// allow entry.
 #[cfg(target_os = "macos")]
-pub(super) fn check_no_foreign_write_acl(path: &Path) -> Result<()> {
+pub(super) fn check_no_foreign_write_acl(path: &Path, identity: &Identity) -> Result<()> {
     use crate::Error;
     use exacl::{AclOption, Perm, getfacl};
 
@@ -32,18 +35,13 @@ pub(super) fn check_no_foreign_write_acl(path: &Path) -> Result<()> {
     let shown = path.to_string_lossy().escape_debug().to_string();
     let entries = getfacl(path, AclOption::SYMLINK_ACL)
         .map_err(|e| Error::invalid(format!("cannot read the ACL of '{shown}': {e}")))?;
-    let uid = nix::unistd::getuid();
-    let user = nix::unistd::User::from_uid(uid)
-        .ok()
-        .flatten()
-        .map(|u| u.name);
-    let uid_text = uid.as_raw().to_string();
+    let uid_text = nix::unistd::getuid().as_raw().to_string();
     for entry in entries {
         if !entry.allow || !entry.perms.intersects(MUTATING) {
             continue;
         }
         let is_current_user = entry.kind == exacl::AclEntryKind::User
-            && (entry.name == uid_text || user.as_deref() == Some(entry.name.as_str()));
+            && (entry.name == uid_text || identity.user_name() == Some(entry.name.as_str()));
         if !is_current_user {
             return Err(Error::invalid(format!(
                 "'{shown}' has an ACL entry ({} {}) that lets another principal change it; \
@@ -69,7 +67,7 @@ pub(super) fn check_no_foreign_write_acl(path: &Path) -> Result<()> {
     clippy::unnecessary_wraps,
     reason = "same signature as the macOS check, which can fail"
 )]
-pub(super) const fn check_no_foreign_write_acl(_path: &Path) -> Result<()> {
+pub(super) const fn check_no_foreign_write_acl(_path: &Path, _identity: &Identity) -> Result<()> {
     Ok(())
 }
 
@@ -82,6 +80,7 @@ mod tests {
     )]
 
     use super::check_no_foreign_write_acl;
+    use crate::plugin::script_trust::Identity;
     use std::process::Command;
 
     fn chmod_acl(rule: &str, path: &std::path::Path) {
@@ -98,14 +97,16 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let file = tmp.path().join("seg.sh");
         std::fs::write(&file, "#!/bin/sh\n").expect("write");
-        check_no_foreign_write_acl(&file).expect("no ACL passes");
+        let identity = Identity::default();
+        check_no_foreign_write_acl(&file, &identity).expect("no ACL passes");
 
         chmod_acl("everyone deny delete", &file);
         chmod_acl("everyone allow read", &file);
-        check_no_foreign_write_acl(&file).expect("deny and read entries pass");
+        check_no_foreign_write_acl(&file, &identity).expect("deny and read entries pass");
 
         chmod_acl("everyone allow write", &file);
-        let err = check_no_foreign_write_acl(&file).expect_err("allow write must be refused");
+        let err =
+            check_no_foreign_write_acl(&file, &identity).expect_err("allow write must be refused");
         assert!(err.to_string().contains("ACL"), "{err}");
     }
 }

@@ -13,6 +13,7 @@ pub mod script;
 #[cfg(unix)]
 mod script_acl;
 mod script_ancestry;
+mod script_trust;
 /// Typed settings declared by script segments
 pub mod settings;
 

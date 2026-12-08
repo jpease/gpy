@@ -19,7 +19,7 @@ mod tests;
 pub use dialect::Dialect;
 
 use crate::Result;
-use crate::agent::oneshot::{OneshotKind, OneshotRequest, handle_oneshot_request};
+use crate::agent::oneshot::{self, OneshotKind, OneshotRequest};
 use crate::cache::InstantPromptCache;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
@@ -29,8 +29,8 @@ use crate::formatter::{
 };
 use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
+use crate::theme::ThemeConfig;
 use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
-use crate::theme::{ThemeConfig, load::load_theme};
 use entry::{lang_marker_present, read_entry, variant_suffix};
 use link::{Link, Reply};
 use phases::Phases;
@@ -117,11 +117,6 @@ pub fn exit(pid: u32) {
     session::exit(&Link::new(agent_enabled(&config), pid), pid);
 }
 
-/// The configured theme, else the `default` one.
-fn load_configured_theme(config: &Config) -> Result<ThemeConfig> {
-    load_theme(config.ui.theme.as_str()).or_else(|_| load_theme("default"))
-}
-
 /// Render the prompt for the current directory (`$PWD`). A warning shows on
 /// stderr once per shell session (the warning log records each).
 ///
@@ -159,8 +154,8 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     } else {
         session.script_duration(args.duration_ms)
     };
-    let theme = phases
-        .time("theme_load", || load_configured_theme(&config))
+    let (theme, theme_fallback) = phases
+        .time("theme_load", || oneshot::configured_theme(&config))
         .inspect_err(|_| phases.finish(dialect.request_shell(), args.pid))?;
     let (palette, vars) = phases.time("palette", || {
         let palette = crate::palette::active_palette(&config);
@@ -203,6 +198,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         link: Link::new(enabled, args.pid),
         config: &config,
         theme: &theme,
+        theme_fallback,
         palette,
         vars,
         args,
@@ -277,6 +273,8 @@ struct Render<'a> {
     link: Link,
     config: &'a Config,
     theme: &'a ThemeConfig,
+    /// Why `theme` is the `default` one, for the oneshot's warning.
+    theme_fallback: oneshot::ThemeFallback,
     palette: Palette,
     vars: ShellVars,
     args: PromptArgs,
@@ -671,7 +669,8 @@ impl Render<'_> {
             success: None,
         };
         let lap = self.phases.start();
-        let result = handle_oneshot_request(&request);
+        self.theme_fallback.warn(self.config);
+        let result = oneshot::render_git(&request, self.config, self.theme, self.palette.clone());
         self.phases.stop("oneshot", lap);
         Drawn {
             text: result.map_or_else(
