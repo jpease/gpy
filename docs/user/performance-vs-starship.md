@@ -124,28 +124,34 @@ carry its overhead; treat them as indicative.
 ## Git status, one process
 
 Median wall-clock time of one process invocation, in milliseconds. Lower is
-better; a ratio below 1.00 means GPY is faster.
+better; a ratio below 1.00 means GPY is faster. "GPY prompt" is `gpy prompt bash`
+run in the repository with the agent off and only the git segment: what your
+shell runs when no agent is reachable. "GPY oneshot" is `gpy-agent oneshot git`,
+the tooling command, kept for comparison with earlier runs. The ratio is
+GPY prompt / Starship.
 
-| Repository (tracked files) | Scenario | GPY | Starship | Ratio |
-|---|---|---:|---:|---:|
-| tiny-express (225) | clean | 8.23 | 5.67 | 1.45 |
-| tiny-express (225) | dirty | 8.17 | 5.32 | 1.54 |
-| small-redis (1,680) | clean | 9.01 | 7.42 | 1.21 |
-| small-redis (1,680) | dirty | 9.09 | 7.45 | 1.22 |
-| medium-kubernetes (27,597) | clean | 51.75 | 128.36 | 0.40 |
-| medium-kubernetes (27,597) | dirty | 52.76 | 128.99 | 0.41 |
-| large-tensorflow (34,570) | clean | 50.44 | 83.54 | 0.60 |
-| large-tensorflow (34,570) | dirty | 51.12 | 83.61 | 0.61 |
+| Repository (tracked files) | Scenario | GPY prompt | GPY oneshot | Starship | Ratio |
+|---|---|---:|---:|---:|---:|
+| tiny-express (225) | clean | 7.71 | 8.30 | 5.33 | 1.45 |
+| tiny-express (225) | dirty | 7.78 | 8.37 | 5.42 | 1.44 |
+| small-redis (1,680) | clean | 8.46 | 9.15 | 7.42 | 1.14 |
+| small-redis (1,680) | dirty | 8.56 | 9.27 | 7.54 | 1.14 |
+| medium-kubernetes (27,597) | clean | 50.36 | 50.89 | 127.80 | 0.39 |
+| medium-kubernetes (27,597) | dirty | 51.34 | 51.62 | 128.90 | 0.40 |
+| large-tensorflow (34,570) | clean | 49.80 | 50.30 | 83.38 | 0.60 |
+| large-tensorflow (34,570) | dirty | 50.47 | 51.13 | 83.23 | 0.61 |
 
 Each cell is 6 rounds of 100 runs per tool (600 samples), with the order of the
-two tools alternating every round. "GPY faster" (or "Starship faster") is only
-claimed when that tool has the lower median in every round; that held in every
-cell. The harness flagged the tiny-express clean cell as noisy (background
-activity); a separate run of the same cell on a local build measured 8.06 / 5.29 ms.
+tools rotating every round. "GPY faster" (or "Starship faster") is only claimed
+when that tool has the lower median in every round; that held in every cell
+except small-redis, where macOS Spotlight indexing kept the machine busy and the
+harness marked both GPY rows inconclusive (Starship led in every round, and its
+7.4 to 7.5 ms matches the previous run). The tiny-express dirty cell is flagged
+noisy for the same reason.
 
-In short: one Starship 1.28.0 process is about 1.2 to 1.5 times faster than one
-GPY process on small repositories, and GPY is 1.6 to 2.5 times faster on large
-ones. The small-repository gap is tracked in
+In short: on small repositories one Starship 1.28.0 process is about 1.1 to 1.5
+times faster than one `gpy prompt` process, and GPY is 1.6 to 2.5 times faster on
+large ones. The small-repository gap is tracked in
 [#199](https://github.com/jpease/gpy/issues/199).
 
 ### What changed in Starship 1.28.0
@@ -169,7 +175,7 @@ its wall time from about 105 to 119 ms in a direct timing; setting
 | | |
 |---|---|
 | Date | 2026-12-08 |
-| GPY | 0.15.0 plus 11 commits (`5b0750f`), `release-dist` build, `gpy-agent` sha256 `92b4759b…cc375` |
+| GPY | 0.15.0 plus 11 commits (`5b0750f`), `release-dist` build, `gpy-agent` sha256 `92b4759b…cc375`, `gpy` sha256 `71017366…481c7` |
 | Starship | 1.28.0, official release binary (sha256 `fa8dca84…c2175`) |
 | Machine | Apple M4 Max (12 performance + 4 efficiency cores, 64 GiB), macOS 27.2.0, internal SSD, on AC power |
 | git | 2.56.1 |
@@ -212,9 +218,10 @@ benchmark can measure all three; see the options below.
 
 - **It is not the latency you see at your prompt.** That is the
   [whole-prompt table](#whole-prompt-per-shell) above: in a shell, GPY answers
-  from a long-running agent. This benchmark times `gpy-agent oneshot git`, the
-  no-agent fallback that, like Starship, starts a new process for every call.
-  It is the like-for-like process comparison.
+  from a long-running agent. This benchmark times `gpy prompt` with the agent
+  off, the no-agent fallback that, like Starship, starts a new process for every
+  call and scans git in it, plus `gpy-agent oneshot git`. It is the
+  like-for-like process comparison.
 - Powerlevel10k and other prompts, which use a different architecture.
 - A fixed point in time. Both tools are pinned to the versions above, and the
   harness is the only thing that makes a re-run comparable.
