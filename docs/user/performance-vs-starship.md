@@ -144,8 +144,25 @@ cell. The harness flagged the tiny-express clean cell as noisy (background
 activity); a separate run of the same cell on a local build measured 8.06 / 5.29 ms.
 
 In short: one Starship 1.28.0 process is about 1.2 to 1.5 times faster than one
-GPY process on small repositories (the 2026-11-26 run measured Starship 1.27.0
-at about 12 ms there), and GPY is 1.6 to 2.5 times faster on large ones.
+GPY process on small repositories, and GPY is 1.6 to 2.5 times faster on large
+ones. The small-repository gap is tracked in
+[#199](https://github.com/jpease/gpy/issues/199).
+
+### What changed in Starship 1.28.0
+
+The 2026-11-26 run measured Starship 1.27.0 at about 12 ms on tiny-express; 1.28.0
+takes about 5.3 to 5.7 ms. Timing the release binaries directly (same fixture,
+config and environment) put 1.24 to 1.27 at 8.9 to 9.1 ms and 1.28.0 at 5.95 ms.
+The cause is [starship#7870](https://github.com/starship/starship/pull/7870):
+1.27 ran `git for-each-ref` as a subprocess on every prompt to read ahead/behind
+counts, even with no upstream, which costs about 3 ms on macOS; 1.28 computes
+them in-process with gix. With ahead/behind switched off in the config, 1.27
+measures 6.1 ms, the same as 1.28.
+
+The same release dropped the 3-thread cap on macOS git status. On
+medium-kubernetes that raised Starship's CPU time from about 190 to 510 ms and
+its wall time from about 105 to 119 ms in a direct timing; setting
+`STARSHIP_NUM_THREADS=3` restored 103 ms.
 
 ### What was measured
 
