@@ -257,7 +257,7 @@ A depth-1 merge makes a one-key overlay drop its siblings (section 2). Without `
 - The cost of a load rises and has not been measured.
   - Today a user file short-circuits resolution with no plugin discovery (`manager.rs:629-632`), and `oneshot` loads the theme on every request that is not JSON (`agent/oneshot.rs:217-233`).
   - A full theme costs what it does today: its text is parsed once, and the table read to find `extends` goes straight to `from_table` (section 2).
-  - A self-named user overlay, the wizard's default output, must look below the user source. That means `discover_plugins()`, which reads every plugin manifest (`manager.rs:654-664`), then parsing the embedded base (about 200 lines for `starship`) and merging.
+  - A self-named user overlay, the wizard's default output, must look below the user source. That means `discover_plugins()`, which reads every plugin manifest (`manager.rs:654-664`), then parsing the embedded base (about 200 lines for `starship`) and merging. (Since #202, discovery runs only when a `themes/` directory under a plugin root holds a file with that name.)
   - The poll fallback pays the same cost on every tick, plus reading the overlay to find its `extends`.
   - Discovery runs once per load and is shared by every hop. If measurement shows the cost is over budget, the daemon can cache parsed builtin tables for the life of the process, and plugin theme candidates until the next reload or `theme use`. `oneshot` runs one process per request, so it cannot cache and pays the full cost each time.
 - A user cannot see the effective theme by opening one file; `gpy theme diff` shows what an overlay changes, and `theme save <name> --full` writes the whole effective theme.

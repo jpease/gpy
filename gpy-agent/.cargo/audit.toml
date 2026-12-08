@@ -6,4 +6,7 @@ ignore = [
     # until 2026-12-10. Remove with the bump: #195.
     "RUSTSEC-2026-0649",
     "RUSTSEC-2026-0650",
+    # serde_json bool map keys; fixed in 1.0.156, covered by the same bump. No
+    # map with bool keys is deserialized from JSON. Remove with the bump: #195.
+    "RUSTSEC-2026-0659",
 ]

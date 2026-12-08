@@ -29,6 +29,7 @@ pub mod parser;
 
 use parser::{BranchHead, V2ParseState};
 
+mod program;
 mod sequencer;
 use sequencer::{count_todo_steps, parse_msgnum, parse_sequencer_command};
 
@@ -678,7 +679,7 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
         ));
     }
 
-    let mut command = Command::new("git");
+    let mut command = Command::new(program::git());
     for var in REPO_LOCAL_GIT_ENV {
         command.env_remove(var);
     }

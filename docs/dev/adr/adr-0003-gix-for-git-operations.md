@@ -1,4 +1,4 @@
-# ADR-0003: Gix (Gitoxide) for Git Operations
+# ADR-0003: Gix (Gitoxide) for Git Operations (superseded)
 
 ## Status
 
@@ -40,7 +40,7 @@ GPY needs to retrieve git repository information (branch, status, ahead/behind c
    - Caveat: Newer project, less widely deployed
    - Caveat: Some git features still in development
 
-## Decision
+## Original decision (superseded)
 
 Use **gix (Gitoxide)** for all git operations in the Rust agent.
 

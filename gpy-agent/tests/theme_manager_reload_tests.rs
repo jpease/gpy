@@ -335,6 +335,44 @@ fn a_plugin_providing_a_self_named_base_appearing_and_disappearing_reloads() {
     );
 }
 
+/// A plugin theme named like the active builtin replaces it when the plugin
+/// appears, and the builtin returns when the plugin goes. Until the plugin
+/// exists no `themes/` directory lists the name and resolution skips plugin
+/// discovery, so the poll fallback must still see the file arrive.
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn a_plugin_theme_named_like_the_active_builtin_appearing_and_disappearing_reloads() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut env = EnvGuard::set_one("XDG_CONFIG_HOME", temp_dir.path());
+
+    let manager = ThemeManager::new("default").unwrap();
+    let builtin_icon = prompt_symbol(&manager);
+    assert_eq!(manager.chain_for_test().to_string(), "default (builtin)");
+    env.set("GPY_THEME_WATCH_POLL_MS", "25");
+    manager.start_watching(Duration::from_millis(50)).unwrap();
+
+    let plugin_dir = install_acme_theme(temp_dir.path(), "default", &icon_theme("P"));
+    let installed = wait_until(Duration::from_secs(10), Duration::from_millis(100), || {
+        prompt_symbol(&manager) == "P"
+    });
+    let installed_chain = manager.chain_for_test().to_string();
+    // Uninstall by removing its files, not its watched directories, which a
+    // Windows watch can keep from being deleted.
+    fs::remove_file(plugin_dir.join("themes").join("default.toml")).unwrap();
+    fs::remove_file(plugin_dir.join("plugin.toml")).unwrap();
+    let removed = wait_until(Duration::from_secs(10), Duration::from_millis(100), || {
+        prompt_symbol(&manager) == builtin_icon
+    });
+    let removed_chain = manager.chain_for_test().to_string();
+    manager.stop_watching();
+
+    assert!(installed, "a plugin providing the active theme must reload");
+    assert_eq!(installed_chain, "default (plugin:acme)");
+    assert!(removed, "removing the plugin must fall back to the builtin");
+    assert_eq!(removed_chain, "default (builtin)");
+}
+
 /// A fallback standing in for a theme that failed to load is replaced by
 /// that theme on the first reload after it is fixed, with no restart.
 #[test]

@@ -21,6 +21,7 @@ pub use manifest::{
     CompatibilityConstraints, EntryType, GpyVersion, PluginApiVersion, PluginId, PluginManifest,
     SegmentName, SegmentTokenCollision, first_token_collision,
 };
+pub(crate) use registry::candidate_dirs;
 pub use registry::{
     DiscoveredPlugin, PluginDiagnostic, PluginDiscovery, PluginSource, bundled_plugins_dir,
     discover_plugins, user_plugins_dir,

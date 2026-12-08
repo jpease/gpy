@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// The user file is found by joining `name`, so on a case-insensitive
 /// filesystem `Starship` opens `starship.toml`; an overlay's own name is then
 /// taken from the directory listing when it loads.
+///
+/// Every prompt calls this, so discovery, which reads every plugin manifest,
+/// runs only when it could list a file for `name`.
 #[must_use]
 pub fn resolve_top(name: &str) -> Option<ChainLink> {
     if let Ok(user_path) = user_copy_path(name)
@@ -33,6 +36,9 @@ pub fn resolve_top(name: &str) -> Option<ChainLink> {
             path: user_path,
             on_disk: true,
         });
+    }
+    if !listed_by_discovery(name) {
+        return is_builtin(name).then(|| ChainLink::embedded(name));
     }
     if let Some(found) = ThemeManager::discover_available_themes()
         .into_iter()
@@ -48,6 +54,26 @@ pub fn resolve_top(name: &str) -> Option<ChainLink> {
         });
     }
     is_builtin(name).then(|| ChainLink::embedded(name))
+}
+
+/// Whether theme discovery could list a file for `name`: the user themes
+/// directory, or a `themes/` directory under a plugin root, holds that stem.
+/// It lists the directories discovery lists, for every directory that could
+/// be a plugin, so `false` means discovery finds at most the builtin.
+fn listed_by_discovery(name: &str) -> bool {
+    ThemeManager::user_themes_dir().is_ok_and(|dir| lists(&dir, name)) || plugin_dir_lists(name)
+}
+
+/// Whether a `themes/` directory under a plugin root lists the stem `name`.
+/// Every discovered plugin's root is one of the directories read, so `false`
+/// means no plugin provides the theme, without reading a manifest.
+fn plugin_dir_lists(name: &str) -> bool {
+    crate::plugin::candidate_dirs().any(|dir| lists(&dir.join("themes"), name))
+}
+
+/// Whether `dir` holds a `.toml` file discovery would name `name`.
+fn lists(dir: &Path, name: &str) -> bool {
+    toml_stems(dir).any(|(stem, _)| stem == name)
 }
 
 /// The link of a theme file loaded by path: a user theme named after its
@@ -247,7 +273,12 @@ impl Candidates {
 
     /// The winning plugin theme file whose stem is exactly `name`: among
     /// several plugins, the lexically greatest id, as discovery's tie rule.
+    /// Plugins are discovered, which reads every manifest, only when a plugin
+    /// directory lists the name.
     fn plugin(&mut self, name: &str) -> Option<PluginTheme> {
+        if self.plugins.is_none() && !plugin_dir_lists(name) {
+            return None;
+        }
         self.plugins
             .get_or_insert_with(list_plugin_themes)
             .iter()

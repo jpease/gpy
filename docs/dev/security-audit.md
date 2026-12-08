@@ -12,12 +12,15 @@ The register of GPY's dependency advisories and duplicate crate versions.
 
 ## Current state
 
-Two advisories are waived until 2026-12-10, in `gpy-agent/deny.toml`
-(`[advisories] ignore`) and `gpy-agent/.cargo/audit.toml`: RUSTSEC-2026-0649 and
-RUSTSEC-2026-0650, both in `serde_json`'s `RawValue`. The fix, 1.0.157, was
-published on 2026-12-07 and is inside the 3-day publish cooldown
-(`.cargo/config.toml`). `gpy-agent` does not enable `serde_json`'s `raw_value`
-feature. #195 bumps the crate and removes both waivers.
+Three advisories are waived until 2026-12-10, in `gpy-agent/deny.toml`
+(`[advisories] ignore`) and `gpy-agent/.cargo/audit.toml`, all in `serde_json`.
+RUSTSEC-2026-0649 and RUSTSEC-2026-0650 are in `RawValue`; `gpy-agent` does not
+enable `serde_json`'s `raw_value` feature. RUSTSEC-2026-0659 (published
+2026-12-08) is in deserializing a JSON object into a map with `bool` keys;
+`gpy-agent` has no such map (`rg '(HashMap|BTreeMap)<bool' gpy-agent/src` finds
+none). The fix for all three, 1.0.157, was published on 2026-12-07 and is inside
+the 3-day publish cooldown (`.cargo/config.toml`). #195 bumps the crate and
+removes the waivers.
 
 (RUSTSEC-2024-0449, `unsafe-libyaml` reached through `gengo-language`'s build
 script, was dropped with that crate in #171.)
