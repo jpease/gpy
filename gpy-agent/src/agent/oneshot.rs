@@ -8,6 +8,7 @@ use crate::formatter::{
 use crate::ipc::Response;
 use crate::language::detector::Detector;
 use crate::language::display::{DisplayRequest, Versions, display_info};
+use crate::template::Palette;
 use crate::theme::{ThemeConfig, load::load_theme};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -66,19 +67,56 @@ const EMPTY_LANGUAGES_JSON: &str = "{\"languages\":[]}";
 /// # Errors
 /// Returns an error if no theme loads, or if the requested detection or rendering fails.
 pub fn handle_oneshot_request(request: &OneshotRequest) -> Result<String> {
-    let _timer = (request.request_type == OneshotKind::GitStatus)
-        .then(|| crate::profiling::Timer::new("git_total"));
-    let format = request.format;
+    let _timer = git_total_timer(request);
     let (config, theme) = load_config_and_theme(request)?;
-
     let Some(response) = response_for(request, &config, &theme)? else {
-        return Ok(empty_language_output(format));
+        return Ok(empty_language_output(request.format));
     };
-    let directory = DirectoryEnv::for_response(&response, format, &config.ui.directory);
-    let ctx = RenderContext::new(&config, &theme, request_position(request))
-        .with_palette(crate::palette::active_palette(&config))
+    let palette = crate::palette::active_palette(&config);
+    render_response(request, &response, &config, &theme, palette)
+}
+
+/// Render the git status at `request.path` for a caller that already loaded
+/// the config, the theme (see [`configured_theme`]) and the palette, so none
+/// is read again. Serves git status whatever `request.request_type` says, so
+/// a binary that calls only this links no other request kind's code.
+///
+/// # Errors
+/// Returns an error if reading the repository or rendering fails.
+#[cfg(unix)]
+pub(crate) fn render_git(
+    request: &OneshotRequest,
+    config: &Config,
+    theme: &ThemeConfig,
+    palette: Palette,
+) -> Result<String> {
+    let _timer = crate::profiling::Timer::new("git_total");
+    let response = git_response(request, config)?;
+    render_response(request, &response, config, theme, palette)
+}
+
+/// The `git_total` profiling timer, for git requests only.
+fn git_total_timer(request: &OneshotRequest) -> Option<crate::profiling::Timer> {
+    (request.request_type == OneshotKind::GitStatus)
+        .then(|| crate::profiling::Timer::new("git_total"))
+}
+
+/// Format `response` in the format and chain position `request` asks for.
+/// Knows nothing of how the response was built, so it is shared by every
+/// entry point without tying one request kind's code to another's.
+fn render_response(
+    request: &OneshotRequest,
+    response: &Response,
+    config: &Config,
+    theme: &ThemeConfig,
+    palette: Palette,
+) -> Result<String> {
+    let format = request.format;
+    let directory = DirectoryEnv::for_response(response, format, &config.ui.directory);
+    let ctx = RenderContext::new(config, theme, request_position(request))
+        .with_palette(palette)
         .with_directory(&directory);
-    create_formatter(format).render(&response, &ctx)
+    create_formatter(format).render(response, &ctx)
 }
 
 /// Parse a JSON oneshot request and handle it (test/schema entry point).
@@ -215,20 +253,63 @@ fn load_config_and_theme(request: &OneshotRequest) -> Result<(Config, ThemeConfi
         _ => !json,
     };
     let theme = if theme_consumed {
-        load_theme(config.ui.theme.as_str()).or_else(|e| {
-            let theme_name = &config.ui.theme;
-            crate::debug::warn_fallback(
-                &format!("Theme '{theme_name}' loading"),
-                "using default",
-                &e,
-            );
-            load_theme("default")
-        })?
+        theme_or_default(&config, |error| warn_theme_fallback(&config, &error))?
     } else {
         ThemeConfig::default()
     };
 
     Ok((config, theme))
+}
+
+/// The configured theme, else the `default` one; `on_fallback` gets the
+/// configured theme's load failure before `default` is tried.
+fn theme_or_default(
+    config: &Config,
+    on_fallback: impl FnOnce(crate::Error),
+) -> Result<ThemeConfig> {
+    load_theme(config.ui.theme.as_str()).or_else(|error| {
+        on_fallback(error);
+        load_theme("default")
+    })
+}
+
+/// Warn that the configured theme failed with `error` and `default` stands in.
+fn warn_theme_fallback(config: &Config, error: &crate::Error) {
+    let theme_name = &config.ui.theme;
+    crate::debug::warn_fallback(
+        &format!("Theme '{theme_name}' loading"),
+        "using default",
+        error,
+    );
+}
+
+/// Why the `default` theme stands in for the configured one, when it does.
+/// Kept by a caller that loads the theme before it knows whether a oneshot
+/// will render with it, so the warning is raised only when one does.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct ThemeFallback(Option<crate::Error>);
+
+#[cfg(unix)]
+impl ThemeFallback {
+    /// Raise the warning a oneshot request raises for the fallback, if any.
+    pub(crate) fn warn(&self, config: &Config) {
+        if let Some(error) = &self.0 {
+            warn_theme_fallback(config, error);
+        }
+    }
+}
+
+/// The theme [`render_git`] renders with: the configured one, else the
+/// `default` one with the reason it stands in.
+///
+/// # Errors
+/// Returns an error if neither the configured nor the `default` theme loads.
+#[cfg(unix)]
+pub(crate) fn configured_theme(config: &Config) -> Result<(ThemeConfig, ThemeFallback)> {
+    let mut failure = None;
+    let theme = theme_or_default(config, |error| failure = Some(error))?;
+    Ok((theme, ThemeFallback(failure)))
 }
 
 /// The chain position a oneshot request asks for.
@@ -261,5 +342,57 @@ mod tests {
             err.to_string().contains("not-a-real-format"),
             "error should name the unrecognized format, got: {err}"
         );
+    }
+
+    /// A theme name no builtin, user file or plugin provides, used by one
+    /// test only so its warning text is unique in the test process.
+    #[cfg(unix)]
+    const MISSING_THEME: &str = "gpy-oneshot-fallback-test-no-such-theme-7f3a9c";
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_theme_falls_back_to_default_and_warns_once_when_the_theme_is_missing() {
+        use crate::config::{Config, types::ThemeName};
+
+        let mut config = Config::default();
+        config.ui.theme =
+            ThemeName::new(MISSING_THEME.to_owned()).expect("the name is a safe theme name");
+
+        let (theme, fallback) =
+            super::configured_theme(&config).expect("the default theme must stand in");
+
+        let default_theme = super::load_theme("default").expect("the default theme loads");
+        assert_eq!(
+            theme.ui.get_prompt_close_delimiter(),
+            default_theme.ui.get_prompt_close_delimiter(),
+            "the fallback must be the `default` theme"
+        );
+
+        let ((), lines) = crate::debug::capture_warnings(|| fallback.warn(&config));
+        let [warning] = lines.as_slice() else {
+            panic!("expected exactly one warning, got {lines:?}");
+        };
+        assert!(
+            warning.contains(&format!("Theme '{MISSING_THEME}'")),
+            "the warning must name the configured theme: {warning}"
+        );
+        assert!(warning.contains("failed"), "{warning}");
+        assert!(
+            warning.contains("using default"),
+            "the warning must say the default is used: {warning}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_theme_carries_no_warning_when_the_configured_theme_loads() {
+        let config = crate::config::Config::default();
+
+        let (result, lines) = crate::debug::capture_warnings(|| {
+            super::configured_theme(&config).map(|(_theme, fallback)| fallback.warn(&config))
+        });
+
+        result.expect("the default theme loads");
+        assert!(lines.is_empty(), "no fallback, no warning: {lines:?}");
     }
 }
