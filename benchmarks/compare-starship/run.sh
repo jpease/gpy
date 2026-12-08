@@ -697,7 +697,9 @@ quiet_machine_gate() {
 q() { printf '%q' "$1"; }
 
 cmd_gpy() { printf '%s oneshot git --cwd %s --format json' "$(q "$GPY_BIN")" "$(q "$1")"; }
-cmd_gpy_prompt() { printf 'cd %s && %s prompt bash --pid 4242' "$(q "$1")" "$(q "$GPY_CLI_BIN")"; }
+# No `cd` here: hyperfine -N execs the command without a shell, so `cd` would be
+# run as /usr/bin/cd and time nothing. The caller starts hyperfine in the repository.
+cmd_gpy_prompt() { printf '%s prompt bash --pid 4242' "$(q "$GPY_CLI_BIN")"; }
 cmd_starship() { printf '%s prompt --path %s' "$(q "$STARSHIP_BIN")" "$(q "$1")"; }
 
 # One timed block per round. A block run under load is re-run up to
@@ -732,6 +734,11 @@ run_cell() { # REPO SCENARIO DIR RAW_DIR
             # directory it starts in, so hyperfine starts there.
             (cd "$dir" && hyperfine "${args[@]}") >/dev/null 2>>"$OUT_DIR/hyperfine.log" ||
                 { tail -n 20 "$OUT_DIR/hyperfine.log" >&2; die "hyperfine failed on $repo ($scenario)"; }
+            # A command that is not an absolute path ran something else (see cmd_gpy_prompt):
+            # fail rather than report a fast number for it.
+            if jq -e '[.results[].command | startswith("/") | not] | any' "$out" >/dev/null; then
+                die "hyperfine ran a command that does not start with an absolute path on $repo ($scenario): $(jq -c '[.results[].command]' "$out")"
+            fi
             t1=$(date +%s)
             swap1=$(swap_used_mb)
             therm=$(thermal_limit)
