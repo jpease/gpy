@@ -42,6 +42,9 @@ Tools under test:
                        local    cargo build --release of this working tree
                        ref:REV  cargo build --release of a commit (git archive)
                        PATH     an existing gpy-agent binary
+                     `gpy prompt` (agent off, git segment only; what a shell runs without an
+                     agent) is timed too, with the `gpy` found next to gpy-agent (release asset,
+                     build output, or sibling of PATH). Without one, only `oneshot` is timed.
   --starship SPEC    pinned (default) | latest | X.Y.Z | system | PATH
                        pinned   release from versions.lock
                        latest   newest GitHub release
@@ -93,6 +96,7 @@ UNTRACKED_CACHE="unset"
 FORCE=0
 OUT_DIR=""
 BENCH_HOME="${GPY_BENCH_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/gpy-bench}"
+GPY_CLI_BIN=""
 
 parse_args() {
     case "${1:-}" in
@@ -142,6 +146,7 @@ detect_platform() {
         *) die "unsupported architecture $(uname -m)" ;;
     esac
     GPY_ASSET="gpy-agent-$OS-$ARCH"
+    GPY_CLI_ASSET="gpy-$OS-$ARCH"
     STARSHIP_ASSET="starship-$ARCH-$STAR_OS.tar.gz"
 }
 
@@ -205,6 +210,18 @@ gpy_from_release() {
         chmod 755 "$dir/gpy-agent"
         rm -rf "$tmp"
     fi
+    # The `gpy` CLI is optional: a tag without the asset keeps only the oneshot row.
+    if [[ ! -x "$dir/gpy" && ! -e "$dir/gpy.absent" ]]; then
+        tmp=$(mktemp -d "$BENCH_HOME/tools/.dl.XXXXXX")
+        if (fetch_release_asset "$GPY_REPO" "$tag" "$GPY_CLI_ASSET" "$tmp") 2>/dev/null; then
+            verify_sha256 "$tmp/$GPY_CLI_ASSET" "$tmp/$GPY_CLI_ASSET.sha256"
+            mv "$tmp/$GPY_CLI_ASSET" "$dir/gpy"
+            chmod 755 "$dir/gpy"
+        else
+            : >"$dir/gpy.absent"
+        fi
+        rm -rf "$tmp"
+    fi
     SRC_GPY="$dir/gpy-agent"
     DESC_GPY="release $tag"
 }
@@ -255,6 +272,19 @@ resolve_gpy() {
     [[ -x "$SRC_GPY" ]] || die "expected gpy-agent at $SRC_GPY"
 }
 
+# SRC_GPY_CLI: the `gpy` next to gpy-agent, or empty when it is missing or too
+# old to have `gpy prompt` (the gpy-prompt row is then skipped).
+resolve_gpy_cli() {
+    local cand
+    SRC_GPY_CLI=""
+    cand="$(dirname "$SRC_GPY")/gpy"
+    if [[ -x "$cand" ]] && "$cand" prompt --help >/dev/null 2>&1; then
+        SRC_GPY_CLI=$cand
+    else
+        log "no 'gpy prompt' next to $SRC_GPY: timing 'gpy-agent oneshot' only"
+    fi
+}
+
 starship_from_release() {
     local ver=${1#v} dir tmp
     dir="$BENCH_HOME/tools/starship-$ver-$STAR_OS-$ARCH"
@@ -303,6 +333,12 @@ stage_binaries() {
     install -m 755 "$SRC_STARSHIP" "$RUN_BIN/starship"
     GPY_BIN="$RUN_BIN/gpy-agent"
     STARSHIP_BIN="$RUN_BIN/starship"
+    GPY_CLI_BIN=""
+    rm -f "$RUN_BIN/gpy"
+    if [[ -n "${SRC_GPY_CLI:-}" ]]; then
+        install -m 755 "$SRC_GPY_CLI" "$RUN_BIN/gpy"
+        GPY_CLI_BIN="$RUN_BIN/gpy"
+    fi
 }
 
 first_line() { local l; read -r l < <("$@" 2>&1) || true; printf '%s' "$l"; }
@@ -449,6 +485,16 @@ preflight() { # DIR SCENARIO
         [[ "$out" == *+* && "$out" == *!* && "$out" == *\?* ]] ||
             die "starship: missing staged/modified/untracked markers on $dir: $out"
     fi
+    if [[ -n "$GPY_CLI_BIN" ]]; then
+        out=$(cd "$dir" && "$GPY_CLI_BIN" prompt bash --pid 4242 | strip_ansi) || die "gpy prompt failed on $dir"
+        [[ "$out" == *bench* ]] || die "gpy prompt: branch missing from output on $dir: $out"
+        if [[ "$scenario" == clean ]]; then
+            [[ "$out" != *✚* && "$out" != *✱* && "$out" != *\?* ]] || die "gpy prompt: reports changes on a clean tree $dir: $out"
+        else
+            [[ "$out" == *✚* && "$out" == *✱* && "$out" == *\?* ]] ||
+                die "gpy prompt: missing staged/modified/untracked markers on $dir: $out"
+        fi
+    fi
 }
 
 # Sanitise everything that could make the same command behave differently on
@@ -468,6 +514,12 @@ isolate_env() {
     # Starship disables itself under TERM=dumb.
     export TERM=xterm-256color
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
+    # `gpy prompt` without an agent, git segment only: what a shell runs when no
+    # agent is reachable. It reads the directory it is started in.
+    mkdir -p "$XDG_CONFIG_HOME/gpy" "$HOME/run"
+    chmod 700 "$HOME/run"
+    export XDG_RUNTIME_DIR="$HOME/run"
+    printf '[agent]\nenabled = false\n\n[ui]\nenabled_segments = ["git"]\nshow_icons = false\n' >"$XDG_CONFIG_HOME/gpy/config.toml"
 }
 
 ncpu() { getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1; }
@@ -645,34 +697,40 @@ quiet_machine_gate() {
 q() { printf '%q' "$1"; }
 
 cmd_gpy() { printf '%s oneshot git --cwd %s --format json' "$(q "$GPY_BIN")" "$(q "$1")"; }
+cmd_gpy_prompt() { printf 'cd %s && %s prompt bash --pid 4242' "$(q "$1")" "$(q "$GPY_CLI_BIN")"; }
 cmd_starship() { printf '%s prompt --path %s' "$(q "$STARSHIP_BIN")" "$(q "$1")"; }
 
 # One timed block per round. A block run under load is re-run up to
 # MAX_BLOCK_RETRIES times, then kept but flagged (the cell becomes inconclusive).
 run_cell() { # REPO SCENARIO DIR RAW_DIR
     local repo=$1 scenario=$2 dir=$3 raw=$4
-    local r first second out attempt t t0 t1 mean max n own own_peak limit peak_limit swap0 swap1 therm reason procs accepted contended
-    local args
+    local r k n_tools out attempt t t0 t1 mean max n own own_peak limit peak_limit swap0 swap1 therm reason procs accepted contended
+    local args tools order
+    tools=(gpy starship)
+    [[ -z "$GPY_CLI_BIN" ]] || tools+=(gpy-prompt)
+    n_tools=${#tools[@]}
     for ((r = 1; r <= ROUNDS; r++)); do
-        # Alternate order so drift cannot systematically favour one side.
-        if ((r % 2 == 1)); then first=gpy second=starship; else first=starship second=gpy; fi
+        # Rotate the order every round so drift cannot systematically favour one tool.
+        order=()
+        for ((k = 0; k < n_tools; k++)); do order+=("${tools[$(((r - 1 + k) % n_tools))]}"); done
         out=$(printf '%s/%s.%s.r%02d.json' "$raw" "$repo" "$scenario" "$r")
         attempt=0
         while :; do
             attempt=$((attempt + 1))
-            log "  round $r/$ROUNDS ($first first), attempt $attempt"
+            log "  round $r/$ROUNDS (${order[0]} first), attempt $attempt"
             args=(-N --style none --warmup "$WARMUP" --runs "$RUNS" --export-json "$out")
-            for t in "$first" "$second"; do
-                if [[ "$t" == gpy ]]; then
-                    args+=(--command-name gpy "$(cmd_gpy "$dir")")
-                else
-                    args+=(--command-name starship "$(cmd_starship "$dir")")
-                fi
+            for t in "${order[@]}"; do
+                case "$t" in
+                    gpy) args+=(--command-name gpy "$(cmd_gpy "$dir")") ;;
+                    gpy-prompt) args+=(--command-name gpy-prompt "$(cmd_gpy_prompt "$dir")") ;;
+                    *) args+=(--command-name starship "$(cmd_starship "$dir")") ;;
+                esac
             done
             swap0=$(swap_used_mb)
             t0=$(date +%s)
-            # Warnings go to a log; a failure shows its tail.
-            hyperfine "${args[@]}" >/dev/null 2>>"$OUT_DIR/hyperfine.log" ||
+            # Warnings go to a log; a failure shows its tail. `gpy prompt` reads the
+            # directory it starts in, so hyperfine starts there.
+            (cd "$dir" && hyperfine "${args[@]}") >/dev/null 2>>"$OUT_DIR/hyperfine.log" ||
                 { tail -n 20 "$OUT_DIR/hyperfine.log" >&2; die "hyperfine failed on $repo ($scenario)"; }
             t1=$(date +%s)
             swap1=$(swap_used_mb)
@@ -754,10 +812,14 @@ main() {
     need jq "result processing"
     need tar "unpacking Starship"
     resolve_gpy "$GPY_SPEC"
+    resolve_gpy_cli
     resolve_starship "$STARSHIP_SPEC"
     stage_binaries
     if [[ "$COMMAND" == tools ]]; then
         printf 'gpy-agent: %s\n  %s\n  %s\n' "$DESC_GPY" "$(first_line "$GPY_BIN" --version)" "$(sha256_of "$GPY_BIN")"
+        if [[ -n "$GPY_CLI_BIN" ]]; then
+            printf 'gpy:       %s\n  %s\n  %s\n' "(prompt)" "$(first_line "$GPY_CLI_BIN" --version)" "$(sha256_of "$GPY_CLI_BIN")"
+        fi
         printf 'starship:  %s\n  %s\n  %s\n' "$DESC_STARSHIP" "$(first_line "$STARSHIP_BIN" --version)" "$(sha256_of "$STARSHIP_BIN")"
         return 0
     fi
@@ -817,7 +879,7 @@ main() {
                 jq -c --arg repo "$repo" --arg scenario "$scenario" --argjson files "$files" --argjson activity "$activity" \
                     '{repo: $repo, scenario: $scenario, files: $files, activity: $activity,
                       summary: (if $activity.contended_blocks > 0
-                                then . + {verdict: "inconclusive", contaminated: true}
+                                then . + {verdict: "inconclusive", contaminated: true, prompt: (if .prompt then .prompt + {verdict: "inconclusive"} else null end)}
                                 else . + {contaminated: false} end)}' >>"$OUT_DIR/cells.ndjson"
         done
     done
@@ -830,6 +892,7 @@ main() {
         --slurpfile fixtures "$OUT_DIR/fixtures.ndjson" \
         --slurpfile blocks "$BLOCKS_FILE" \
         --arg gpy_desc "$DESC_GPY" --arg gpy_ver "$(first_line "$GPY_BIN" --version)" --arg gpy_sha "$(sha256_of "$GPY_BIN")" \
+        --arg cli_ver "$([[ -z "$GPY_CLI_BIN" ]] || first_line "$GPY_CLI_BIN" --version)" --arg cli_sha "$([[ -z "$GPY_CLI_BIN" ]] || sha256_of "$GPY_CLI_BIN")" \
         --arg sh_desc "$DESC_STARSHIP" --arg sh_ver "$(first_line "$STARSHIP_BIN" --version)" --arg sh_sha "$(sha256_of "$STARSHIP_BIN")" \
         --arg started "$started" --arg finished "$finished" \
         --arg lb "$load_before" --arg la "$load_after" \
@@ -838,11 +901,13 @@ main() {
         --arg cpu "$(cpu_model)" --argjson cpus "$(ncpu)" --arg os "$(uname -sr)" --arg arch "$(uname -m)" --arg power "$(power_source)" \
         --arg git_ver "$(git --version)" --arg hf_ver "$(hyperfine --version)" \
         --arg cmd_gpy "$(cmd_gpy REPO_DIR)" --arg cmd_sh "$(cmd_starship REPO_DIR)" \
+        --arg cmd_prompt "$([[ -z "$GPY_CLI_BIN" ]] || cmd_gpy_prompt REPO_DIR)" \
         --argjson rounds "$ROUNDS" --argjson runs "$RUNS" --argjson warmup "$WARMUP" --argjson min_rounds "$MIN_ROUNDS" --arg untracked_cache "$UNTRACKED_CACHE" \
         '{
           env: {
             started_utc: $started, finished_utc: $finished,
             gpy: {description: $gpy_desc, version: $gpy_ver, sha256: $gpy_sha},
+            gpy_cli: (if $cli_ver == "" then null else {version: $cli_ver, sha256: $cli_sha} end),
             starship: {description: $sh_desc, version: $sh_ver, sha256: $sh_sha},
             machine: {cpu: $cpu, cpus: $cpus, os: $os, arch: $arch, power: $power},
             load: {before: $lb, after: $la},
@@ -851,7 +916,7 @@ main() {
             hyperfine: {version: $hf_ver}
           },
           params: {rounds: $rounds, runs: $runs, warmup: $warmup, min_rounds: $min_rounds, untracked_cache: $untracked_cache},
-          commands: {gpy: $cmd_gpy, starship: $cmd_sh},
+          commands: {gpy: $cmd_gpy, starship: $cmd_sh, gpy_prompt: (if $cmd_prompt == "" then null else $cmd_prompt end)},
           fixtures: $fixtures,
           blocks: $blocks,
           cells: $cells

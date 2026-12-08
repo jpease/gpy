@@ -60,15 +60,16 @@ for triple in aarch64-apple-darwin x86_64-unknown-linux-musl; do
 done
 
 
-# doc SCHEMA GPY_MS STARSHIP_MS: one hyperfine export holding both tools.
+# doc SCHEMA GPY_MS STARSHIP_MS [PROMPT_MS]: one hyperfine export holding both
+# tools, plus the "gpy-prompt" result when PROMPT_MS is given.
 doc() {
-    jq -n -c --arg schema "$1" --argjson g "$2" --argjson s "$3" '
+    jq -n -c --arg schema "$1" --argjson g "$2" --argjson s "$3" --argjson p "${4:-null}" '
         def runs($ms): [range(0; 10) | ($ms + (. % 3 - 1) * 0.1) / 1000];
         def res($name; $ms):
           if $schema == "v1" then {name: $name, times: runs($ms)}
           else {name: $name, measurements: [runs($ms)[] | {time_wall_clock: {value: ., unit: "second"}}]}
           end;
-        {results: [res("gpy"; $g), res("starship"; $s)]}'
+        {results: ([res("gpy"; $g), res("starship"; $s)] + (if $p == null then [] else [res("gpy-prompt"; $p)] end))}'
 }
 
 # summarize "doc doc ..." FIELD: one field of summarize.jq's output.
@@ -93,6 +94,17 @@ done
 expect_eq "pooled sample count is rounds x runs" "$(summarize "$(doc v2 10 12) $(doc v2 10 12)" .gpy.n)" 20
 expect_eq "a 20% round-to-round drift is flagged noisy" "$(summarize "$(doc v2 10 12) $(doc v2 12 12) $(doc v2 10 12) $(doc v2 10 12) $(doc v2 10 12)" .noisy)" true
 expect_eq "stable rounds are not flagged noisy" "$(summarize "$(doc v2 10 12) $(doc v2 10 12) $(doc v2 10 12) $(doc v2 10 12) $(doc v2 10 12)" .noisy)" false
+
+# The optional "gpy-prompt" result is compared with Starship by the same rule and
+# never changes the oneshot verdict.
+p_fast=$(doc v2 10 12 8)
+p_slow=$(doc v2 10 12 14)
+expect_eq "no gpy-prompt result: prompt is null" "$(summarize "$d1 $d1 $d1 $d1 $d1 $d1" '.prompt')" null
+expect_eq "gpy-prompt lower in all 6 rounds is a GPY verdict" "$(summarize "$p_fast $p_fast $p_fast $p_fast $p_fast $p_fast" .prompt.verdict)" gpy
+expect_eq "gpy-prompt ratio is its median / Starship median" "$(summarize "$p_fast $p_fast $p_fast $p_fast $p_fast $p_fast" '.prompt.ratio * 1000 | round')" 667
+expect_eq "gpy-prompt slower in all 6 rounds is a Starship verdict" "$(summarize "$p_slow $p_slow $p_slow $p_slow $p_slow $p_slow" .prompt.verdict)" starship
+expect_eq "gpy-prompt does not change the oneshot verdict" "$(summarize "$p_slow $p_slow $p_slow $p_slow $p_slow $p_slow" .verdict)" gpy
+expect_eq "gpy-prompt reversed rounds are counted" "$(summarize "$p_fast $p_fast $p_fast $p_fast $p_fast $p_slow" .prompt.rounds_gpy_faster)" 5
 
 
 # One CPU spike at t=102. Sourcing run.sh defines functions only.

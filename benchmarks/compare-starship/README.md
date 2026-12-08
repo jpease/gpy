@@ -21,8 +21,15 @@ One process invocation, wall-clock, per tool:
 
 | Tool | Command |
 |---|---|
-| GPY | `gpy-agent oneshot git --cwd <repo> --format json` |
+| GPY, `oneshot` | `gpy-agent oneshot git --cwd <repo> --format json` (the `gpy-agent` binary, which also links the file-watcher frameworks the daemon needs) |
+| GPY, `prompt` | `gpy prompt bash --pid 4242` run in `<repo>`, with `agent.enabled = false` and `ui.enabled_segments = ["git"]`: what a shell runs when no agent is reachable. It scans git in its own process and also draws the prompt character |
 | Starship | `starship prompt --path <repo>` with [`starship.toml`](starship.toml), whose `format` is `$git_branch$git_state$git_status` |
+
+The `gpy` binary is taken from the same place as `gpy-agent` (the release's
+`gpy-<os>-<arch>` asset, the build output of `local` / `ref:`, or the file next
+to a `PATH` binary). When there is none, or it predates `gpy prompt`, the harness
+says so and times `oneshot` only. Each cell is judged separately for each GPY row
+against Starship, by the same rule (see [Reading the result](#reading-the-result)).
 
 Both report the branch, repository state (rebase, merge, ...) and working-tree
 status. Starship's config contains only those modules so it does no language
@@ -53,11 +60,12 @@ Two scenarios per repository:
 ### What this does not measure
 
 - **GPY's normal path.** In a shell, GPY answers from a long-running agent over a
-  local socket. `oneshot` is its no-agent
-  fallback and pays process start-up on every call, exactly as Starship does.
+  local socket. Both GPY rows above are its no-agent fallback and pay process
+  start-up and a `git` spawn on every call, as Starship pays its own start-up.
   This benchmark is therefore the like-for-like process comparison, not the
-  latency a GPY user sees at the prompt. Do not quote it as that.
-- Full prompt rendering, shell start-up, or perceived (asynchronous) latency.
+  latency a GPY user sees at the prompt. The whole-prompt, per-shell measurement
+  (`prompts.sh`) is that; do not quote this one as that.
+- Shell start-up or perceived (asynchronous) latency.
 - Powerlevel10k, whose `gitstatusd` daemon is a different architecture and is not
   compared here.
 

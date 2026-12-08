@@ -51,24 +51,34 @@ def stats($tool):
 def spread: (max / min);
 
 # Pass --argjson min_rounds N.
+# The optional third tool "gpy-prompt" (`gpy prompt`, no agent) is compared with
+# Starship by the same rule and reported under `prompt`.
+def compare($t; $s):
+  ($t.round_medians_ms | length) as $r
+  | ([range(0; $r)
+      | select($t.round_medians_ms[.] < $s.round_medians_ms[.])] | length) as $faster
+  | {
+      ratio: ($t.median_ms / $s.median_ms),
+      rounds: $r,
+      rounds_gpy_faster: $faster,
+      verdict:
+        (if $r < $min_rounds then "inconclusive"
+         elif $faster == $r then "gpy"
+         elif $faster == 0 then "starship"
+         else "inconclusive"
+         end)
+    };
+
 stats("gpy") as $g
 | stats("starship") as $s
-| ($g.round_medians_ms | length) as $r
-| ([range(0; $r)
-    | select($g.round_medians_ms[.] < $s.round_medians_ms[.])] | length) as $gpy_faster
-| {
-    gpy: $g,
-    starship: $s,
-    ratio: ($g.median_ms / $s.median_ms),
-    rounds: $r,
-    rounds_gpy_faster: $gpy_faster,
-    verdict:
-      (if $r < $min_rounds then "inconclusive"
-       elif $gpy_faster == $r then "gpy"
-       elif $gpy_faster == 0 then "starship"
-       else "inconclusive"
-       end),
-    # >10% drift in a tool's own round medians: the machine changed mid-run.
-    noisy: (($g.round_medians_ms | spread) > 1.10
-            or ($s.round_medians_ms | spread) > 1.10)
-  }
+| (if ([.[0].results[].name] | index("gpy-prompt")) == null then null else stats("gpy-prompt") end) as $p
+| compare($g; $s)
+  + {
+      gpy: $g,
+      starship: $s,
+      prompt: (if $p == null then null else $p + compare($p; $s) end),
+      # >10% drift in a tool's own round medians: the machine changed mid-run.
+      noisy: (($g.round_medians_ms | spread) > 1.10
+              or ($s.round_medians_ms | spread) > 1.10
+              or ($p != null and ($p.round_medians_ms | spread) > 1.10))
+    }

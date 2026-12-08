@@ -24,18 +24,41 @@ def row:
     + "| \($s.gpy.p95_ms | fmt) | \($s.starship.p95_ms | fmt) "
     + "| \($s | verdict) |";
 
+def prompt_row:
+  .summary as $s
+  | if $s.prompt == null then empty else
+    ($s.prompt + {contaminated: $s.contaminated, noisy: $s.noisy}) as $p
+    | "| \(.repo) (\(.files) files) | \(.scenario) "
+      + "| \($p.median_ms | fmt) | \($s.starship.median_ms | fmt) "
+      + "| \($p.ratio | fmt) "
+      + "| \($p.p95_ms | fmt) | \($s.starship.p95_ms | fmt) "
+      + "| \($p | verdict) |"
+    end;
+
 "# GPY vs Starship: git status prompt latency",
 "",
 "Per-invocation wall-clock time of one prompt render, in milliseconds.",
 "Ratio is GPY median / Starship median; below 1.00 means GPY is faster.",
 "",
-"| Repository | Scenario | GPY median | Starship median | Ratio | GPY p95 | Starship p95 | Verdict |",
+"| Repository | Scenario | `gpy-agent oneshot git` median | Starship median | Ratio | `oneshot` p95 | Starship p95 | Verdict |",
 "|---|---|---:|---:|---:|---:|---:|---|",
 (.cells[] | row),
+(if ([.cells[] | select(.summary.prompt != null)] | length) == 0 then empty else
+  "",
+  "## `gpy prompt` without an agent",
+  "",
+  "What a shell runs when no agent is reachable: `gpy prompt bash` in the repository, agent off, git segment only.",
+  "Ratio is `gpy prompt` median / Starship median; below 1.00 means GPY is faster.",
+  "",
+  "| Repository | Scenario | GPY median | Starship median | Ratio | GPY p95 | Starship p95 | Verdict |",
+  "|---|---|---:|---:|---:|---:|---:|---|",
+  (.cells[] | prompt_row)
+ end),
 "",
 "## Run",
 "",
 "- GPY: \(.env.gpy.description) (`\(.env.gpy.version)`, sha256 `\(.env.gpy.sha256)`)",
+(if .env.gpy_cli then "- GPY `gpy prompt`: `\(.env.gpy_cli.version)`, sha256 `\(.env.gpy_cli.sha256)`; agent off (`agent.enabled = false`), `ui.enabled_segments = [\"git\"]`" else empty end),
 "- Starship: \(.env.starship.description) (`\(.env.starship.version)`, sha256 `\(.env.starship.sha256)`)",
 "- Rounds: \(.params.rounds) x \(.params.runs) runs per tool per cell (pooled n = \(.params.rounds * .params.runs)), \(.params.warmup) warmup runs per block",
 "- Fixture `core.untrackedCache`: \(.params.untracked_cache) (off = pinned false, on = pinned true for both tools, unset = removed)",
@@ -47,6 +70,7 @@ def row:
 "",
 "```",
 "gpy      \(.commands.gpy)",
+(if .commands.gpy_prompt then "gpy-prompt \(.commands.gpy_prompt)" else empty end),
 "starship \(.commands.starship)",
 "```",
 "",
@@ -84,9 +108,10 @@ def row:
 "",
 "### Per-round medians (ms)",
 "",
-"| Repository | Scenario | GPY | Starship |",
-"|---|---|---|---|",
+"| Repository | Scenario | GPY oneshot | Starship | GPY prompt |",
+"|---|---|---|---|---|",
 (.cells[]
  | "| \(.repo) | \(.scenario) "
    + "| \(.summary.gpy.round_medians_ms | map(fmt) | join(" ")) "
-   + "| \(.summary.starship.round_medians_ms | map(fmt) | join(" ")) |")
+   + "| \(.summary.starship.round_medians_ms | map(fmt) | join(" ")) "
+   + "| \(if .summary.prompt then .summary.prompt.round_medians_ms | map(fmt) | join(" ") else "n/a" end) |")
