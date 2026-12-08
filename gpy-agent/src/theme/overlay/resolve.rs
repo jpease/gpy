@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// The user file is found by joining `name`, so on a case-insensitive
 /// filesystem `Starship` opens `starship.toml`; an overlay's own name is then
 /// taken from the directory listing when it loads.
+///
+/// Every prompt calls this, so discovery, which reads every plugin manifest,
+/// runs only when it could list a file for `name`.
 #[must_use]
 pub fn resolve_top(name: &str) -> Option<ChainLink> {
     if let Ok(user_path) = user_copy_path(name)
@@ -33,6 +36,9 @@ pub fn resolve_top(name: &str) -> Option<ChainLink> {
             path: user_path,
             on_disk: true,
         });
+    }
+    if !listed_by_discovery(name) {
+        return is_builtin(name).then(|| ChainLink::embedded(name));
     }
     if let Some(found) = ThemeManager::discover_available_themes()
         .into_iter()
@@ -48,6 +54,16 @@ pub fn resolve_top(name: &str) -> Option<ChainLink> {
         });
     }
     is_builtin(name).then(|| ChainLink::embedded(name))
+}
+
+/// Whether theme discovery could list a file for `name`: the user themes
+/// directory, or a `themes/` directory under a plugin root, holds that stem.
+/// It lists the directories discovery lists, for every directory that could
+/// be a plugin, so `false` means discovery finds at most the builtin.
+fn listed_by_discovery(name: &str) -> bool {
+    let lists = |dir: &Path| toml_stems(dir).any(|(stem, _)| stem == name);
+    ThemeManager::user_themes_dir().is_ok_and(|dir| lists(&dir))
+        || crate::plugin::candidate_dirs().any(|dir| lists(&dir.join("themes")))
 }
 
 /// The link of a theme file loaded by path: a user theme named after its

@@ -10,7 +10,11 @@
 mod env_guard;
 
 use env_guard::EnvGuard;
-use gpy_agent::{config::discovery::Source, theme::ThemeManager};
+use gpy_agent::config::discovery::Source;
+use gpy_agent::theme::load::load_theme;
+use gpy_agent::theme::overlay::resolve_top;
+use gpy_agent::theme::user_copy::is_builtin;
+use gpy_agent::theme::{ChainLink, ThemeManager};
 use serial_test::serial;
 use std::fs;
 use std::path::Path;
@@ -108,4 +112,202 @@ provided_segments = ["demo"]
         .find(|theme| theme.name == "shared")
         .expect("shared theme present");
     assert_eq!(shared.source, Source::User);
+}
+
+/// A valid script plugin `id` under `root` with one theme file per name in
+/// `themes`, each setting the prompt symbol to `symbol`.
+fn write_plugin(root: &Path, id: &str, themes: &[&str], symbol: &str) {
+    let plugin_dir = root.join(id);
+    fs::create_dir_all(plugin_dir.join("segments")).unwrap();
+    fs::create_dir_all(plugin_dir.join("themes")).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\napi_version = \"v1\"\n\
+             entry_type = \"script\"\nprovided_segments = [\"{id}\"]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("segments").join(format!("{id}.toml")),
+        "command = \"run.sh\"\n",
+    )
+    .unwrap();
+    fs::write(plugin_dir.join("run.sh"), "echo demo\n").unwrap();
+    for name in themes {
+        fs::write(
+            plugin_dir.join("themes").join(format!("{name}.toml")),
+            format!("[ui]\n\n[segments.character]\nsuccess_symbol = \"{symbol}\"\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// Temp roots for one layout: `XDG_CONFIG_HOME` and the bundled plugin root.
+struct Layout {
+    config_home: TempDir,
+    bundled: TempDir,
+    _env: EnvGuard,
+}
+
+impl Layout {
+    fn new() -> Self {
+        let config_home = TempDir::new().unwrap();
+        let bundled = TempDir::new().unwrap();
+        let mut env = EnvGuard::default();
+        env.set("XDG_CONFIG_HOME", config_home.path());
+        env.set("GPY_BUNDLED_PLUGIN_DIR", bundled.path());
+        Self {
+            config_home,
+            bundled,
+            _env: env,
+        }
+    }
+
+    fn config_dir(&self) -> std::path::PathBuf {
+        self.config_home.path().join("gpy")
+    }
+}
+
+/// `name` resolved through the full discovery listing: the user file, else
+/// the listing's file-backed entry, else the builtin.
+fn resolved_through_discovery(config_dir: &Path, name: &str) -> Option<ChainLink> {
+    let link = |source, path: std::path::PathBuf, on_disk| ChainLink {
+        name: name.to_owned(),
+        source,
+        path,
+        on_disk,
+    };
+    let user = config_dir.join("themes").join(format!("{name}.toml"));
+    if user.exists() {
+        return Some(link(Source::User, user, true));
+    }
+    let listed = ThemeManager::discover_available_themes()
+        .into_iter()
+        .find(|theme| theme.name == name);
+    if let Some(found) = listed
+        && let Some(path) = found.path
+    {
+        let on_disk = path.exists();
+        return Some(link(found.source, path, on_disk));
+    }
+    is_builtin(name).then(|| ChainLink::embedded(name))
+}
+
+/// `resolve_top` skips plugin discovery when no `themes/` directory lists the
+/// name. It must still answer as the discovery listing does, whatever is
+/// installed.
+#[test]
+#[serial]
+fn resolve_top_agrees_with_the_discovery_listing_in_every_layout() {
+    type Install = fn(&Layout);
+    let layouts: [(&str, Install); 8] = [
+        ("nothing installed", |_| {}),
+        ("plugins without themes", |layout| {
+            write_plugin(layout.bundled.path(), "hostname", &[], "P");
+            write_plugin(&layout.config_dir().join("plugins"), "mine", &[], "P");
+        }),
+        ("bundled plugin theme named like a builtin", |layout| {
+            write_plugin(layout.bundled.path(), "demo", &["default", "acme"], "P");
+        }),
+        ("user plugin theme", |layout| {
+            let plugins = layout.config_dir().join("plugins");
+            write_plugin(&plugins, "mine", &["text", "acme"], "P");
+        }),
+        ("two plugins provide the theme", |layout| {
+            write_plugin(layout.bundled.path(), "alpha", &["acme"], "A");
+            write_plugin(layout.bundled.path(), "beta", &["acme"], "B");
+        }),
+        ("plugin with a broken manifest holds the theme", |layout| {
+            write_plugin(layout.bundled.path(), "broken", &["default", "acme"], "P");
+            fs::write(layout.bundled.path().join("broken/plugin.toml"), "id = [").unwrap();
+        }),
+        ("user file beside a plugin theme", |layout| {
+            write_plugin(layout.bundled.path(), "demo", &["acme", "starship"], "P");
+            write_user_theme(&layout.config_dir(), "acme");
+        }),
+        ("dangling user theme link beside a plugin theme", |layout| {
+            let themes = layout.config_dir().join("themes");
+            fs::create_dir_all(&themes).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(themes.join("gone"), themes.join("default.toml")).unwrap();
+            write_plugin(layout.bundled.path(), "demo", &["default"], "P");
+        }),
+    ];
+
+    let mut sources = Vec::new();
+    for (label, install) in layouts {
+        let layout = Layout::new();
+        install(&layout);
+        for name in ["default", "text", "starship", "acme", "missing"] {
+            let resolved = resolve_top(name);
+            assert_eq!(
+                resolved,
+                resolved_through_discovery(&layout.config_dir(), name),
+                "{label}: theme '{name}'"
+            );
+            sources.push(resolved.map(|link| link.source));
+        }
+    }
+
+    // The layouts reach every kind of answer, so the comparison is not vacuous.
+    for wanted in [
+        Some(Source::Builtin),
+        Some(Source::User),
+        Some(Source::Plugin {
+            plugin_id: "beta".to_owned(),
+        }),
+        None,
+    ] {
+        assert!(
+            sources.contains(&wanted),
+            "no layout resolved to {wanted:?}"
+        );
+    }
+}
+
+/// A plugin theme named like a builtin outranks the embedded one; a plugin
+/// discovery rejects does not.
+#[test]
+#[serial]
+fn plugin_theme_named_like_a_builtin_replaces_it_only_from_a_valid_plugin() {
+    let builtin = {
+        let _layout = Layout::new();
+        load_theme("default")
+            .unwrap()
+            .segments
+            .character
+            .success_symbol
+    };
+
+    let layout = Layout::new();
+    write_plugin(layout.bundled.path(), "demo", &["default"], "P");
+    assert_eq!(
+        resolve_top("default").map(|link| link.source),
+        Some(Source::Plugin {
+            plugin_id: "demo".to_owned()
+        })
+    );
+    assert_eq!(
+        load_theme("default")
+            .unwrap()
+            .segments
+            .character
+            .success_symbol,
+        "P"
+    );
+
+    fs::write(layout.bundled.path().join("demo/plugin.toml"), "id = [").unwrap();
+    assert_eq!(
+        resolve_top("default").map(|link| link.source),
+        Some(Source::Builtin)
+    );
+    assert_eq!(
+        load_theme("default")
+            .unwrap()
+            .segments
+            .character
+            .success_symbol,
+        builtin
+    );
 }

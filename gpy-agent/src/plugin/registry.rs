@@ -492,6 +492,19 @@ pub fn discover_plugins() -> PluginDiscovery {
     discover_plugins_in_roots(&plugin_roots())
 }
 
+/// Every directory directly under a plugin root, listed without reading a
+/// manifest. Each discovered plugin's root is one of them, so a file none of
+/// them holds is a file no plugin provides.
+pub(crate) fn candidate_dirs() -> impl Iterator<Item = PathBuf> {
+    plugin_roots().into_iter().flat_map(|(_, root)| {
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
