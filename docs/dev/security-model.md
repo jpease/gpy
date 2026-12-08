@@ -167,17 +167,24 @@ in [SECURITY.md](../../SECURITY.md#file-system-access).
   put a `git` earlier on your `PATH` runs code at every prompt in a repository.
   There is one exception, on macOS. When the search ends at Apple's
   `/usr/bin/git`, a shim that looks up the real binary on every call, GPY runs
-  that binary directly: `usr/bin/git` in the developer directory, which is an
-  absolute `DEVELOPER_DIR` (an `.app` directory stands for its
-  `Contents/Developer`) or else the target of the root-owned
-  `/var/db/xcode_select_link`. The directory must hold
-  `usr/lib/libxcrun.dylib`, which the shim loads. Plain `git` is run instead
-  when `TOOLCHAINS` or `SDKROOT` is set, `DEVELOPER_DIR` is relative, the link
-  is missing or relative, or a relative or empty `PATH` entry or anything
-  named `git` comes before `/usr/bin` (`gpy-agent/src/git/native/program.rs`).
-  Whoever can set `DEVELOPER_DIR` can also set `PATH`. Two differences from the
-  shim remain: git does not receive the `SDKROOT` the shim adds, and git runs
-  where the shim refuses to, before the Xcode licence is accepted.
+  that binary directly: `usr/bin/git` in the developer directory that the
+  root-owned `/var/db/xcode_select_link` points at
+  (`gpy-agent/src/git/native/program.rs`). Plain `git` is run instead when:
+  - `DEVELOPER_DIR`, `TOOLCHAINS` or `SDKROOT` is set, since each changes what
+    the shim picks;
+  - the link is missing or relative, or its target lacks
+    `usr/lib/libxcrun.dylib`, which the shim loads, or an executable
+    `usr/bin/git`;
+  - the developer directory has a `git` where `xcrun` looks first (the default
+    toolchain's or the macOS platform's `usr/bin`);
+  - a relative or empty `PATH` entry, or anything named `git`, comes before
+    `/usr/bin`.
+
+  This is a guess at what the shim would run, not a reimplementation of it.
+  Git does not receive the `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH`
+  the shim sets, which matters only to a `filter` driver that calls a
+  compiler. The shim's checks of the Xcode installation and licence are
+  skipped, so git runs where the shim would refuse to.
 - Every agent `git` command runs with `-c core.fsmonitor=false`, so a
   repository's `core.fsmonitor` command is never run (the agent gets no
   fsmonitor speed-up; an `update-index` may drop the fsmonitor extension from
