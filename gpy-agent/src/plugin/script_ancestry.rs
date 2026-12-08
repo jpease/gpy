@@ -6,6 +6,7 @@
 //! writable by another user. Every ancestor of the canonical root is therefore
 //! checked when the segment is resolved.
 
+use super::script_trust::Identity;
 #[cfg(unix)]
 use crate::Error;
 use crate::Result;
@@ -27,14 +28,15 @@ const STICKY: u32 = 0o1000;
 /// user, rename or remove it); or when it is group-writable only (not
 /// world-writable) through the user's own private group (see
 /// [`group_is_private`]), as `$HOME` is under user-private-group distros with
-/// umask 002. Callers pass canonical paths.
+/// umask 002. Callers pass canonical paths, and the `identity` of the pass the
+/// check belongs to.
 ///
 /// # Errors
 /// Returns an error naming `path` if it cannot be inspected, is owned by
 /// another non-root user, or is group- or world-writable without the sticky
 /// bit.
 #[cfg(unix)]
-pub(super) fn check_ancestor_not_replaceable(path: &Path) -> Result<()> {
+pub(super) fn check_ancestor_not_replaceable(path: &Path, identity: &Identity) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let shown = path.to_string_lossy().escape_debug().to_string();
@@ -50,8 +52,12 @@ pub(super) fn check_ancestor_not_replaceable(path: &Path) -> Result<()> {
         )));
     }
     let mode = meta.mode();
-    let only_private_group_writes = mode & 0o002 == 0 && group_is_private(meta.gid());
-    if mode & GROUP_WORLD_WRITE != 0 && mode & STICKY == 0 && !only_private_group_writes {
+    // The group database is asked last, and only about a directory that is
+    // group-writable and nothing worse: no other mode depends on the answer.
+    if mode & GROUP_WORLD_WRITE != 0
+        && mode & STICKY == 0
+        && !(mode & 0o002 == 0 && group_is_private(meta.gid(), identity))
+    {
         return Err(Error::invalid(format!(
             "ancestor directory '{shown}' is group- or world-writable without the sticky bit \
              (mode {:o}), so another user could replace the plugin after export; run \
@@ -59,33 +65,16 @@ pub(super) fn check_ancestor_not_replaceable(path: &Path) -> Result<()> {
             mode & 0o7777
         )));
     }
-    super::script_acl::check_no_foreign_write_acl(path)
+    super::script_acl::check_no_foreign_write_acl(path, identity)
 }
 
 /// Whether `gid` is a group only the current user is in: the process's primary
-/// group, named like the user (a user-private group), with no member other
-/// than the user or root. A shared group such as macOS `staff` is never
-/// private, because the directory service does not list every member in it.
-/// Supplementary groups are not considered: a private group is the primary one.
+/// group, when that is a user-private one (see
+/// [`Identity::primary_group_is_private`]). Supplementary groups are not
+/// considered: a private group is the primary one.
 #[cfg(unix)]
-pub(super) fn group_is_private(gid: u32) -> bool {
-    use nix::unistd::{Gid, Group, User, getgid, getuid};
-
-    let wanted = Gid::from_raw(gid);
-    if getgid() != wanted {
-        return false;
-    }
-    let Ok(Some(user)) = User::from_uid(getuid()) else {
-        return false;
-    };
-    let Ok(Some(group)) = Group::from_gid(wanted) else {
-        return false;
-    };
-    group.name == user.name
-        && group
-            .mem
-            .iter()
-            .all(|member| *member == user.name || member == "root")
+pub(super) fn group_is_private(gid: u32, identity: &Identity) -> bool {
+    nix::unistd::getgid().as_raw() == gid && identity.primary_group_is_private()
 }
 
 /// Windows builds the CLI only and runs no script segments: nothing to check.
@@ -93,6 +82,6 @@ pub(super) fn group_is_private(gid: u32) -> bool {
 /// # Errors
 /// Never.
 #[cfg(not(unix))]
-pub(super) fn check_ancestor_not_replaceable(_path: &Path) -> Result<()> {
+pub(super) fn check_ancestor_not_replaceable(_path: &Path, _identity: &Identity) -> Result<()> {
     Ok(())
 }

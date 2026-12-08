@@ -7,6 +7,7 @@
 
 use super::manifest::SegmentName;
 use super::newtype::{deserialize_via_new, detail, display_inner};
+use super::script_trust::{Identity, TrustMemo};
 use super::settings::{SettingDecl, SettingKey};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -210,17 +211,21 @@ impl ScriptPath {
     /// unusable path, it or a directory up to the root is writable by others,
     /// or an ancestor of the root is replaceable by another user.
     pub fn resolve(&self, root: &Path) -> Result<PathBuf> {
-        let canonical_root = root.canonicalize().map_err(|e| {
-            Error::invalid(format!(
-                "Cannot resolve plugin root {}: {e}",
-                root.display()
-            ))
-        })?;
+        self.resolve_with(root, &mut TrustMemo::default())
+    }
+
+    /// [`Self::resolve`] within a pass that checks several paths: a root or a
+    /// path `memo` holds as resolved or passed is not inspected again.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub(super) fn resolve_with(&self, root: &Path, memo: &mut TrustMemo) -> Result<PathBuf> {
+        let (canonical_root, checks) = memo.for_root(root)?;
         let target = root.join(&self.0);
         let canonical = target
             .canonicalize()
             .map_err(|e| Error::invalid(format!("Script '{}' not found: {e}", target.display())))?;
-        if !canonical.starts_with(&canonical_root) {
+        if !canonical.starts_with(canonical_root) {
             return Err(Error::invalid(format!(
                 "Script '{}' resolves outside the plugin root",
                 self.0
@@ -243,19 +248,9 @@ impl ScriptPath {
                 canonical.to_string_lossy().escape_debug()
             )));
         }
-        let mut checked = canonical.as_path();
-        loop {
-            if checked.starts_with(&canonical_root) {
-                check_owned_and_not_shared(checked)
-            } else {
-                super::script_ancestry::check_ancestor_not_replaceable(checked)
-            }
+        checks
+            .script_and_ancestors(&canonical, canonical_root)
             .map_err(|e| Error::invalid(format!("Script '{}': {}", self.0, detail(e))))?;
-            let Some(parent) = checked.parent() else {
-                break;
-            };
-            checked = parent;
-        }
         Ok(canonical)
     }
 }
@@ -268,8 +263,17 @@ impl ScriptPath {
 /// # Errors
 /// Returns an error naming `path` if it cannot be inspected, is owned by
 /// another non-root user, or is group- or world-writable.
-#[cfg(unix)]
 pub fn check_owned_and_not_shared(path: &Path) -> Result<()> {
+    check_owned_and_not_shared_as(path, &Identity::default())
+}
+
+/// [`check_owned_and_not_shared`] against an `identity` that a pass shares
+/// between its checks, so the user database is asked once at most.
+///
+/// # Errors
+/// As [`check_owned_and_not_shared`].
+#[cfg(unix)]
+pub(super) fn check_owned_and_not_shared_as(path: &Path, identity: &Identity) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let shown = path.to_string_lossy().escape_debug().to_string();
@@ -289,7 +293,7 @@ pub fn check_owned_and_not_shared(path: &Path) -> Result<()> {
             meta.mode() & 0o7777
         )));
     }
-    super::script_acl::check_no_foreign_write_acl(path)
+    super::script_acl::check_no_foreign_write_acl(path, identity)
 }
 
 /// Windows builds the CLI only and runs no script segments: nothing to check.
@@ -297,7 +301,7 @@ pub fn check_owned_and_not_shared(path: &Path) -> Result<()> {
 /// # Errors
 /// Never.
 #[cfg(not(unix))]
-pub fn check_owned_and_not_shared(_path: &Path) -> Result<()> {
+pub(super) fn check_owned_and_not_shared_as(_path: &Path, _identity: &Identity) -> Result<()> {
     Ok(())
 }
 
@@ -732,6 +736,19 @@ impl ScriptSegmentManifest {
     /// # Errors
     /// Returns an error naming the manifest file and the offending key.
     pub fn load(root: &Path, segment: &SegmentName) -> Result<Self> {
+        Self::load_with(root, segment, &mut TrustMemo::default())
+    }
+
+    /// [`Self::load`] within a pass that loads several manifests, sharing the
+    /// trust answers in `memo` between their scripts.
+    ///
+    /// # Errors
+    /// As [`Self::load`].
+    pub(super) fn load_with(
+        root: &Path,
+        segment: &SegmentName,
+        memo: &mut TrustMemo,
+    ) -> Result<Self> {
         let path = script_segment_manifest_path(root, segment);
         let context = |message: String| Error::invalid(format!("{}: {message}", path.display()));
         let text = crate::fs_util::read_small_file(&path, SEGMENT_MANIFEST_READ_CAP)
@@ -739,11 +756,11 @@ impl ScriptSegmentManifest {
         let manifest = Self::parse(&text).map_err(|e| context(detail(e)))?;
         manifest
             .command
-            .resolve(root)
+            .resolve_with(root, memo)
             .map_err(|e| context(format!("command: {}", detail(e))))?;
         if let Some(require_command) = &manifest.require_command {
             require_command
-                .resolve(root)
+                .resolve_with(root, memo)
                 .map_err(|e| context(format!("require_command: {}", detail(e))))?;
         }
         Ok(manifest)
