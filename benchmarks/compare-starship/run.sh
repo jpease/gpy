@@ -519,6 +519,11 @@ isolate_env() {
     mkdir -p "$XDG_CONFIG_HOME/gpy" "$HOME/run"
     chmod 700 "$HOME/run"
     export XDG_RUNTIME_DIR="$HOME/run"
+    if [[ -n "$GPY_CLI_BIN" ]]; then
+        "$GPY_CLI_BIN" setup --shell bash --non-interactive --from "$ROOT" || die "sandbox setup failed"
+    else
+        log "bundled plugins not installed: legacy agent-only build has no gpy CLI"
+    fi
     printf '[agent]\nenabled = false\n\n[ui]\nenabled_segments = ["git"]\nshow_icons = false\n' >"$XDG_CONFIG_HOME/gpy/config.toml"
 }
 
@@ -900,6 +905,7 @@ main() {
         --slurpfile blocks "$BLOCKS_FILE" \
         --arg gpy_desc "$DESC_GPY" --arg gpy_ver "$(first_line "$GPY_BIN" --version)" --arg gpy_sha "$(sha256_of "$GPY_BIN")" \
         --arg cli_ver "$([[ -z "$GPY_CLI_BIN" ]] || first_line "$GPY_CLI_BIN" --version)" --arg cli_sha "$([[ -z "$GPY_CLI_BIN" ]] || sha256_of "$GPY_CLI_BIN")" \
+        --arg bundled_plugins "$([[ -n "$GPY_CLI_BIN" ]] && echo installed || echo 'not installed: legacy agent-only build has no gpy CLI')" \
         --arg sh_desc "$DESC_STARSHIP" --arg sh_ver "$(first_line "$STARSHIP_BIN" --version)" --arg sh_sha "$(sha256_of "$STARSHIP_BIN")" \
         --arg started "$started" --arg finished "$finished" \
         --arg lb "$load_before" --arg la "$load_after" \
@@ -915,6 +921,7 @@ main() {
             started_utc: $started, finished_utc: $finished,
             gpy: {description: $gpy_desc, version: $gpy_ver, sha256: $gpy_sha},
             gpy_cli: (if $cli_ver == "" then null else {version: $cli_ver, sha256: $cli_sha} end),
+            bundled_plugins: $bundled_plugins,
             starship: {description: $sh_desc, version: $sh_ver, sha256: $sh_sha},
             machine: {cpu: $cpu, cpus: $cpus, os: $os, arch: $arch, power: $power},
             load: {before: $lb, after: $la},

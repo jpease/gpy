@@ -59,6 +59,13 @@ runs in the gate, so there is no separate Python lint.
 
 Exit status is 0 when every check passed, 1 otherwise.
 
+The prompt benchmark and profiling sandboxes run `gpy setup --shell bash
+--non-interactive --from <checkout>` before measurement, installing the bundled
+`hostname` and `username` plugins under their isolated `XDG_DATA_HOME`.
+Setup clears group/world write bits on the installed plugins, as discovery
+requires; the script-segment benchmark keeps the same bundled plugins in every
+variant so its paired differences still isolate the fixture segments.
+
 ## Other scripts
 
 | Script | Purpose |

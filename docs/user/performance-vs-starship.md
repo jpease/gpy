@@ -4,6 +4,8 @@ How long GPY and [Starship](https://starship.rs) each take to draw a prompt
 and to produce its git part, when and how it was measured, and how to repeat
 it on your own machine.
 
+The figures currently published here were measured without the bundled `hostname` and `username` plugins installed.
+
 ## Whole prompt, per shell
 
 What you wait for at each prompt: the shell's prompt hook drawing the whole
