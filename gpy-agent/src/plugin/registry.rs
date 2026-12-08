@@ -514,6 +514,7 @@ fn reject_token_collisions(
 /// so is one whose segment token collides with an earlier plugin's.
 #[must_use]
 pub fn discover_plugins() -> PluginDiscovery {
+    let _tally = crate::profiling::Tally::start(crate::profiling::Tallied::PluginDiscovery);
     discover_plugins_in_roots(&plugin_roots())
 }
 
