@@ -74,7 +74,12 @@ cleanup() {
   g_stop_daemon >/dev/null 2>&1 || true
   rm -rf "$BENCH_TMP" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A signal ends the run: without the exit the script would carry on in the
+# sandbox the cleanup just removed. The EXIT trap then cleans up once.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 require_tools() {
   local missing=()
