@@ -175,6 +175,7 @@ jobs:
             bench-results.json
             perf-canary.txt
             deadline-strict.txt
+            bench-results/
           if-no-files-found: warn
 
   fresh-install:

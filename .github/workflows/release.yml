@@ -228,6 +228,18 @@ jobs:
       - name: Performance budgets
         run: just bench-ci
 
+      # The figures the budgets were judged on (ci-bench.sh writes one JSON
+      # per scenario and prompt-memory-report.md), kept for later comparison.
+      - name: Upload performance results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-results
+          path: |
+            bench-results.json
+            bench-results/
+          if-no-files-found: warn
+
   # One verdict for build to depend on: validate and perf must succeed; the
   # gate jobs must succeed or have been skipped as proven.
   release-gate:
