@@ -17,6 +17,7 @@ use tempfile::tempdir;
 
 mod cache_regen;
 mod config_reload;
+mod detection_mode;
 #[cfg(unix)]
 mod doorbell;
 mod epoch_order;

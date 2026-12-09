@@ -517,7 +517,13 @@ fn a_confidence_threshold_reload_rerenders_language_entries() {
         "control: the raised threshold drops python: {before:?} -> {after:?}"
     );
     assert!(
-        regen_language_caches(&ctx, &repo, &repo, &original),
+        regen_language_caches(
+            &ctx,
+            &repo,
+            &repo,
+            &original,
+            LanguageRefreshMode::CachedOnly
+        ),
         "control: the entries exist before the reload"
     );
 

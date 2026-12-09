@@ -271,17 +271,24 @@ impl LanguageHandler {
         guard: LanguageJobGuard,
     ) {
         let job = move || {
-            let detection_mode = render.config_manager.get().language.detection_mode;
-            // Stamp and signature are taken before the walk, as a refresh does.
-            let seen = language_cache.stamp(&repo_root);
+            // The signature is taken before the walk, as a refresh does.
             let signature = git_cache
                 .get_any(&repo_root)
                 .map(|status| crate::agent::events::git_status_signature(&status));
-            let detected = crate::language::detector::Detector::detect_directory_bounded(
-                &repo_root,
-                detection_mode,
-            );
-            language_cache.set_detected(&repo_root, detected.clone(), signature, seen);
+            let detected = language_cache.detect_and_store(&repo_root, signature, || {
+                // The render config: a config reload adopts its config there
+                // before it restarts the detections, and the manager stores
+                // it only after the reload.
+                let detection_mode = render
+                    .instant_cache
+                    .render_config(render.config_manager.get())
+                    .language
+                    .detection_mode;
+                crate::language::detector::Detector::detect_directory_bounded(
+                    &repo_root,
+                    detection_mode,
+                )
+            });
             guard.finish(detected.clone());
             Self::publish_language_status(&render, &repo_root, &cache_path, &detected);
         };

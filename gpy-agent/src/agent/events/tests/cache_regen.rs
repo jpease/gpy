@@ -25,7 +25,11 @@ fn theme_change_regenerates_git_caches_for_active_path() {
     ctx.cache
         .set(&repo, status(0, RepositoryState::Clean), HashMap::new());
 
-    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
 
     let files = cache_file_names(cache_tmp.path());
 
@@ -80,7 +84,7 @@ fn theme_change_does_not_publish_git_caches_for_skipped_repo() {
 
     let mut config = Config::default();
     config.git.skip_paths = vec![repo.to_string_lossy().into_owned()];
-    regenerate_instant_caches_for_theme_change(&ctx, &config);
+    regenerate_instant_caches_for_theme_change(&ctx, &config, LanguageRefreshMode::CachedOnly);
 
     let files = cache_file_names(cache_tmp.path());
     assert!(
@@ -120,7 +124,11 @@ fn theme_change_deletes_git_caches_of_a_repo_no_shell_is_in() {
     };
     assert!(write_away(), "the entries must exist before the reload");
 
-    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
 
     let files = cache_file_names(cache_tmp.path());
     let git_files_of = |repo: &Path| {
@@ -161,7 +169,11 @@ fn theme_change_regenerates_git_caches_for_a_status_past_its_ttl() {
     ctx.cache
         .set(&repo, status(0, RepositoryState::Clean), HashMap::new());
 
-    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
 
     let files = cache_file_names(cache_tmp.path());
     assert!(
@@ -205,7 +217,11 @@ fn theme_change_regenerates_language_caches_below_a_non_git_project_root() {
         .build()
         .expect("runtime");
     let entered = runtime.enter();
-    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
     drop(entered);
     drop(runtime);
 
@@ -250,7 +266,7 @@ fn show_icons_toggle_regenerates_git_caches_without_caps() {
 
     let mut config = Config::default();
     config.ui.show_icons = true;
-    regenerate_instant_caches_for_theme_change(&ctx, &config);
+    regenerate_instant_caches_for_theme_change(&ctx, &config, LanguageRefreshMode::CachedOnly);
     let with_icons = git_cache_text();
     assert!(
         with_icons.contains("main") && has_private_use(&with_icons),
@@ -258,7 +274,7 @@ fn show_icons_toggle_regenerates_git_caches_without_caps() {
     );
 
     config.ui.show_icons = false;
-    regenerate_instant_caches_for_theme_change(&ctx, &config);
+    regenerate_instant_caches_for_theme_change(&ctx, &config, LanguageRefreshMode::CachedOnly);
     let without_icons = git_cache_text();
     assert!(
         without_icons.contains("main"),
@@ -288,7 +304,13 @@ fn language_regen_renders_cached_data() {
         }],
     );
 
-    let wrote = regen_language_caches(&ctx, &repo, &repo, &Config::default());
+    let wrote = regen_language_caches(
+        &ctx,
+        &repo,
+        &repo,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
     assert!(wrote, "first language regen must report a write");
 
     let files = cache_file_names(cache_tmp.path());
@@ -320,7 +342,13 @@ fn language_regen_skips_cold_path() {
     let ctx = make_hermetic_ctx(cache_tmp.path());
 
     assert!(
-        !regen_language_caches(&ctx, &repo, &repo, &Config::default()),
+        !regen_language_caches(
+            &ctx,
+            &repo,
+            &repo,
+            &Config::default(),
+            LanguageRefreshMode::CachedOnly
+        ),
         "a path with no cached language data must report no write"
     );
     assert_eq!(
@@ -397,7 +425,11 @@ fn theme_change_skips_paths_without_warm_data() {
 
     ctx.registry.register(4321, Some(repo));
 
-    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
 
     assert_eq!(
         cache_file_names(cache_tmp.path()).len(),
