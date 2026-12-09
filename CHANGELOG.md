@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gpy prompt` without a reachable agent loads the config, theme and palette once, not twice, when it scans git itself (#199): about 0.12 ms less per prompt in a repository.
 
 ### Fixed
+- `gpy prompt` warns when the configured theme fails to load and falls back to `default` outside a git repository too, not only inside one (#223).
+- Changing `language.detection_mode` by config reload now re-detects languages for projects a shell is in and drops cached detections elsewhere; before, the old mode's result could remain for about an hour (#228).
 - A config reload that changes only `language.confidence_threshold` now redraws language segments right away, and a reload that excludes a repository (`git.skip_paths` or an unlisted git segment) no longer leaves git cache files written by a scan already in progress (#227).
 - Language segments rendered before a config or theme reload no longer land after it, an older git status can no longer replace a newer one in the prompt cache, and a reload no longer deletes git entries a refresh published while it ran (#217).
 - After a theme or config change, the first prompt in a repository no shell was in at the time no longer shows the git segment, and the colour after it, as the old theme drew them (#212). The agent now deletes the cached git segments it does not re-render, so the next prompt there is rendered anew.
