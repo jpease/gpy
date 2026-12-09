@@ -1,7 +1,17 @@
 {
   "version": "1.0.0",
-  "description": "Performance budgets for GPY agent. max_* is the budget the gates enforce, with regression_thresholds.measurement_variance_percent added on top as shared-runner headroom; target_* is the goal and is never enforced.",
+  "description": "Performance budgets for GPY agent. max_* is enforced with regression_thresholds.measurement_variance_percent headroom except the deterministic prompt footprint metrics; target_* is the goal and is never enforced.",
   "budgets": {
+    "prompt_binary_size": {
+      "target_bytes": 8354688,
+      "max_bytes": 8387456,
+      "description": "Unstripped release gpy file bytes on the ubuntu-latest runner, pinned Rust; hard maximum (baseline plus 32 KiB) without measurement_variance_percent headroom. A change that needs more raises it in the same pull request"
+    },
+    "prompt_instructions": {
+      "target_instructions": 1852400,
+      "max_instructions": 1950000,
+      "description": "Minimum of three Cachegrind Ir counts for agent-disabled bash prompt outside git with bundled plugins, on the ubuntu-latest runner; observed run spread up to about 0.5%, cause not established; maximum is baseline plus 5% rounded up to 10000, without measurement_variance_percent headroom"
+    },
     "ipc_latency": {
       "target_ms": 1.0,
       "max_ms": 1.5,

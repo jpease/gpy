@@ -12,6 +12,36 @@ benchmark workflow below.
 
 To compare GPY against Starship on pinned repositories and tool versions, use `just bench-compare`; its method and fairness rules are in [`benchmarks/compare-starship/README.md`](../../../benchmarks/compare-starship/README.md), and the published results are in [GPY vs Starship performance](../../user/performance-vs-starship.md).
 
+## Prompt footprint
+
+`just prompt-footprint` reports the release `gpy` file size and Linux
+Cachegrind instructions for `gpy prompt bash --status 0 --pid 1` outside a repository.
+The normal release profile has `strip = false`; this measures that file, not
+the stripped `release-dist` artifact. Supply `--binary PATH` to reuse a build;
+otherwise the script builds with `cargo build --release --locked --bin gpy`.
+
+The sandbox uses a fixed `env -i` environment, temporary HOME and XDG paths,
+agent disabled, and bundled plugins installed by `gpy setup`. Cache simulation
+is disabled; the script reads `Ir` from the Cachegrind output's summary, takes
+the minimum of three runs and rejects measurements whose spread exceeds 2%.
+Observed counts varied by up to about 0.5% between runs; the cause has not
+been established.
+`prompt_binary_size.max_bytes` and `prompt_instructions.max_instructions` in
+`benchmarks/perf-budgets.json` are hard ceilings without the shared-runner
+`measurement_variance_percent` headroom. Targets record the baseline measured
+on the `ubuntu-latest` runner (an emulated amd64 container on an arm64 Mac
+counted about 10% more instructions, so local Docker figures are not
+comparable). The size maximum is the baseline plus 32 KiB: making language
+detection reachable from `gpy prompt` again adds about 47 KB and fails it,
+while adding no instructions outside a repository. A change that needs more
+room raises the maximum in the same pull request. The instruction maximum is
+the baseline plus 5%, rounded up to 10,000.
+
+`--ci` enforces the maxima in the PR performance job and `just bench-ci`.
+Install `valgrind` and `jq` on Linux; missing Valgrind fails Linux CI.
+Without Valgrind on macOS, only size is checked and instructions are reported
+as skipped. The compact report is also appended to `GITHUB_STEP_SUMMARY`.
+
 ## Worst-Case Policy
 
 The cached prompt budget (`prompt_render` in `benchmarks/perf-budgets.json`:

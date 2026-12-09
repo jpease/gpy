@@ -119,10 +119,10 @@ pub(super) fn full_theme_result(
 ) -> Result<ThemeConfig> {
     match error {
         FromTableError::Missing(RequiredTable::Segments) => Err(Error::config(format!(
-            "Invalid theme in {source}\n  Diagnostic: Missing required [segments] table\n  Remediation: Add a [segments] block to define segment colors."
+            "Invalid theme in {source}\n  Diagnostic: Missing required [segments] table\n  Remediation: Add a [segments] block to define segment colors, or a top-level `extends = \"<theme>\"` to change only parts of that theme."
         ))),
         FromTableError::Missing(RequiredTable::Ui) => Err(Error::config(format!(
-            "Invalid theme in {source}\n  Diagnostic: Missing required [ui] table\n  Remediation: Add a [ui] block to define prompt icons and delimiters."
+            "Invalid theme in {source}\n  Diagnostic: Missing required [ui] table\n  Remediation: Add a [ui] block to define prompt icons and delimiters, or a top-level `extends = \"<theme>\"` to change only parts of that theme."
         ))),
         FromTableError::Deserialize(_) => {
             let theme = reparse_for_diagnostic(contents, source)?;

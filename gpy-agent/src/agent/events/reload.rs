@@ -309,7 +309,9 @@ pub(in crate::agent) fn handle_config_reload(
     };
     let theme_switched = switch_renamed_theme(&ctx.theme_manager, old_config, new_config, &check)?;
 
-    let (theme_changed, palette_changed) = {
+    // One gate scope from the theme reload through the re-render, so a theme
+    // reload sees this reload's theme, palette and config together or none.
+    let refresh_required = {
         let _announcing = ctx.announce_gate.lock_or_recover();
         let theme_changed =
             theme_switched || reload_active_theme(&ctx.theme_manager, new_config, &check);
@@ -317,20 +319,23 @@ pub(in crate::agent) fn handle_config_reload(
         // unchanged theme can reject the palette here, with nothing applied yet.
         let palette = palette_rendering_active_theme(ctx, old_config, new_config, candidate)?;
         let palette_changed = palette.is_some_and(|loaded| ctx.palette_cache.replace(loaded));
-        (theme_changed, palette_changed)
+        // Accepted from here on. Every accepted config is adopted, not only
+        // one that re-renders, so the render epoch's config never falls
+        // behind the one the manager is about to store.
+        ctx.instant_cache.adopt_render_config(new_config);
+
+        crate::language::version::set_version_cache_ttl(new_config.language.cache_ttl_hours.get());
+        refresh::apply_watch_settings(&ctx.watch_registry, new_config);
+
+        let refresh_required =
+            theme_changed || palette_changed || config_refresh_required(old_config, new_config);
+        // Re-render cached data with the new theme before the doorbell to
+        // avoid flicker. No synchronous detection on this path.
+        if refresh_required {
+            regenerate_instant_caches_for_theme_change(ctx, new_config);
+        }
+        refresh_required
     };
-
-    crate::language::version::set_version_cache_ttl(new_config.language.cache_ttl_hours.get());
-    refresh::apply_watch_settings(&ctx.watch_registry, new_config);
-
-    let refresh_required =
-        theme_changed || palette_changed || config_refresh_required(old_config, new_config);
-
-    // Re-render cached data with the new theme before the doorbell to avoid flicker.
-    // No synchronous detection on this path.
-    if refresh_required {
-        regenerate_instant_caches_for_theme_change(ctx, new_config);
-    }
     if disable_watcher {
         if refresh_required {
             ctx.registry.notify_reload();
@@ -357,7 +362,9 @@ pub(in crate::agent) fn handle_theme_reload(ctx: &AgentContext, reload: &dyn Fn(
     if !reload() {
         return;
     }
-    let config = ctx.config_manager.get();
+    // The latest config reload's config, which its manager stores only once
+    // that reload returns.
+    let config = ctx.instant_cache.render_config(ctx.config_manager.get());
     adopt_disk_palette(ctx, &config);
     regenerate_instant_caches_for_theme_change(ctx, &config);
     ctx.registry.notify_reload();
@@ -412,10 +419,18 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 /// it, or it has no cached status): its entries carry the old rendering, and
 /// `gpy prompt` would draw them without asking for as long as they are fresh.
 ///
+/// Begins a render epoch first
+/// ([`InstantPromptCache::begin_render_epoch`](crate::cache::InstantPromptCache::begin_render_epoch)),
+/// so a refresh that read its render inputs earlier renders again with the
+/// current ones instead of writing over this pass. Callers hold
+/// [`AgentContext::announce_gate`], and a config reload has adopted `config`
+/// as the render config before calling.
+///
 /// Renders both the context-free fallback and the new theme's `prev_bg` token the
 /// shell will send. Language rendering runs version detection, so it is deferred
 /// to a background job rather than blocking the reload handler.
 pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, config: &Config) {
+    ctx.instant_cache.begin_render_epoch();
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
     // prev_bg for git under the new theme: the directory segment drawn before it.

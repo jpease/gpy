@@ -60,7 +60,7 @@ impl InstantPromptCache {
     ) -> Result<bool> {
         let file_name = format!("{key}.{variant_token}.{}", dialect.cache_ext());
         let name = parse_cache_file_name(&file_name).expect("a valid cache file name");
-        self.write_cache_file(&name, content)
+        self.write_cache_file(&name, content, None)
     }
 }
 

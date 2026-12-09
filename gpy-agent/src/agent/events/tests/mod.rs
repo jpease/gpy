@@ -24,6 +24,7 @@ mod git_routing;
 mod incremental_oracle;
 mod language_due;
 mod reconcile_pace;
+mod straddled_reload;
 
 fn make_theme_manager() -> Arc<ThemeManager> {
     Arc::new(ThemeManager::builtin("default").expect("theme manager"))

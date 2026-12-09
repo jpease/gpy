@@ -55,7 +55,8 @@ pub struct AgentContext {
     /// Registry shared by the repo, config, and theme watchers; `create_watcher` needs it.
     pub watch_registry: Arc<crate::watcher::WatchRegistry>,
     /// Held by each config or theme reload over its theme reload, so one
-    /// theme change is seen as new, and rung for, by one path.
+    /// theme change is seen as new, and rung for, by one path, and over its
+    /// re-render of the instant caches, so two re-renders never interleave.
     pub announce_gate: Arc<Mutex<()>>,
     /// Which watched repositories each reconcile tick scans.
     pub reconcile_pace: Arc<ReconcilePace>,
@@ -282,7 +283,7 @@ fn detect_languages(ctx: &AgentContext, root: &Path) -> Vec<crate::language::Det
 }
 
 /// Outcome of the instant-prompt cache write for a refresh, mirroring
-/// [`InstantPromptCache::write_git`]. A failed write leaves the file and the
+/// [`InstantPromptCache::publish_git`]. A failed write leaves the file and the
 /// last-written memo untouched, so a later identical write reports `Written`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CacheWriteOutcome {
@@ -608,19 +609,26 @@ fn publish_stale_status(ctx: &AgentContext, git_root: &Path, config: &Config) ->
 }
 
 /// Write the instant-prompt cache and schedule a language refresh for `status`.
+///
+/// The entries render with the inputs current at write time, not the config
+/// the refresh started with: a reload that landed during the scan has
+/// re-rendered them, and `publish_git` renders `status` with that reload's
+/// config, theme and palette.
 fn write_status_caches(
     ctx: &AgentContext,
     git_root: &Path,
     config: &Config,
     status: &RepositoryStatus,
 ) -> CacheWriteOutcome {
-    let theme = ctx.theme_manager.get();
-    let palette = ctx.palette_cache.get();
     // No IPC request context, so prev_bg is None.
-    let cache_write = match ctx
-        .instant_cache
-        .write_git(git_root, status, config, &theme, None, &palette)
-    {
+    let cache_write = match ctx.instant_cache.publish_git(
+        git_root,
+        status,
+        config,
+        &ctx.theme_manager,
+        &ctx.palette_cache,
+        None,
+    ) {
         Ok(true) => CacheWriteOutcome::Written,
         Ok(false) => CacheWriteOutcome::Unchanged,
         Err(e) => {
