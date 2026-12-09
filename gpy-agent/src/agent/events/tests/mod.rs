@@ -90,6 +90,7 @@ fn rung(rings: &std::sync::atomic::AtomicU64) -> u64 {
     rings.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// An empty repository at its canonical path, with `core.fsmonitor` off.
 fn create_temp_repo() -> (tempfile::TempDir, PathBuf) {
     let dir = tempdir().expect("create temp dir");
     std::process::Command::new("git")
@@ -97,6 +98,13 @@ fn create_temp_repo() -> (tempfile::TempDir, PathBuf) {
         .current_dir(dir.path())
         .output()
         .expect("git init");
+    // A global `core.fsmonitor` makes every git command run here answer from
+    // its daemon, whose events can lag the filesystem by seconds under load,
+    // and starts one daemon per repository (#224). The agent's git never uses it.
+    assert!(
+        git_in(dir.path(), &["config", "core.fsmonitor", "false"]),
+        "git config core.fsmonitor failed"
+    );
     let canonical = fs::canonicalize(dir.path()).expect("canonical repo");
     (dir, canonical)
 }
