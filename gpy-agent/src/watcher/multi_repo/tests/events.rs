@@ -1,5 +1,7 @@
 use super::super::*;
-use super::{Arc, DebouncedEvent, Duration, TempDir, silent_watcher, temp_repo, test_registry};
+use super::{Arc, DebouncedEvent, Duration, TempDir, test_registry};
+#[cfg(unix)]
+use super::{silent_watcher, temp_repo};
 
 /// Real notify watcher: a nested `.git` must get one recursive watch, since a
 /// second macOS `watch_directory` rebuilds the `FSEventStream` and can drop events.

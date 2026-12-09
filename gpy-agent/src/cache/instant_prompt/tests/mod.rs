@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::sync_ext::MutexExt;
 
 /// A resolved Rust entry, so language writes never probe a real `rustc`.

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use super::super::sweep::CACHE_ENTRY_MAX_AGE;
 use super::super::*;
 use super::{set_mtime, temp_cache, temp_cache_in};

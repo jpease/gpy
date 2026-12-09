@@ -1,8 +1,10 @@
 use super::super::*;
 use super::{
-    Arc, Error, silent_watcher, temp_repo, test_registry, tracked_worktree, watcher_over_temp_repo,
+    Arc, Error, silent_watcher, tracked_worktree, watcher_over_temp_repo,
     watcher_over_temp_repo_with_fault,
 };
+#[cfg(unix)]
+use super::{temp_repo, test_registry};
 
 /// Re-register after `git.watch_worktree` flipped on must re-arm the repo.
 #[test]
