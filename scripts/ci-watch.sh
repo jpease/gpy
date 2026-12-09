@@ -5,11 +5,24 @@
 # The annotations carry the reason: a test failure, a timeout, or GitHub
 # never assigning a runner ("not acquired by Runner of type hosted").
 #
+# A run whose only unsuccessful jobs were never assigned a runner (plus the
+# aggregate jobs that report on them) is re-run with `--failed` and watched
+# again, up to GPY_CI_WATCH_RERUNS times (default 3; 0 never re-runs). A run
+# with any other failure is never re-run.
+#
 # Usage: scripts/ci-watch.sh <pr-number> [run-id]
+# Environment: GPY_CI_WATCH_RERUNS (see above), GPY_CI_WATCH_POLL (seconds
+# between status polls, default 60).
 # Exit status: 0 when the run succeeded, 1 otherwise, 2 on usage error.
 set -euo pipefail
 
 repo=jpease/gpy
+poll="${GPY_CI_WATCH_POLL:-60}"
+max_reruns="${GPY_CI_WATCH_RERUNS:-3}"
+unacquired='not acquired by Runner'
+# Jobs that only report on the jobs they need: their failure is not a cause.
+aggregates=$'gate-result\nRelease gate'
+
 pr="${1:-}"
 if [ -z "$pr" ]; then
     echo "usage: $0 <pr-number> [run-id]" >&2
@@ -27,25 +40,73 @@ if [ -z "$run" ]; then
     exit 1
 fi
 
+run_field() {
+    gh run view "$run" -R "$repo" --json "$1" -q ".$1"
+}
+
+# The latest attempt's jobs that did not succeed: id, conclusion, name, runner.
+unsuccessful_jobs() {
+    gh api "repos/$repo/actions/runs/$run/jobs" --paginate \
+        -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+            | "\(.id)\t\(.conclusion)\t\(.name)\trunner=\(.runner_name // "")"'
+}
+
+annotations() {
+    gh api "repos/$repo/check-runs/$1/annotations" \
+        -q '.[] | "  \(.annotation_level): \(.message | gsub("\n"; " "))"' |
+        sort -u
+}
+
+# Whether at least one job was never assigned a runner and every other
+# unsuccessful job is an aggregate.
+only_unacquired() {
+    local job conclusion name runner notes found=1
+    while IFS=$'\t' read -r job conclusion name runner; do
+        if grep -qxF -- "$name" <<<"$aggregates"; then
+            continue
+        fi
+        notes="$(annotations "$job")"
+        if [ "$conclusion" = cancelled ] && [[ "$notes" == *"$unacquired"* ]]; then
+            found=0
+            continue
+        fi
+        return 1
+    done < <(unsuccessful_jobs)
+    return "$found"
+}
+
 echo "watching run $run (PR $pr)"
-# Poll the run itself: `gh run watch` can exit non-zero while jobs still run.
-while [ "$(gh run view "$run" -R "$repo" --json status -q .status)" != completed ]; do
-    sleep 60
+reruns=0
+while :; do
+    # Poll the run itself: `gh run watch` can exit non-zero while jobs still run.
+    while [ "$(run_field status)" != completed ]; do
+        sleep "$poll"
+    done
+    conclusion="$(run_field conclusion)"
+    if [ "$conclusion" = success ]; then
+        echo "run $run succeeded"
+        exit 0
+    fi
+    if [ "$reruns" -ge "$max_reruns" ] || ! only_unacquired; then
+        break
+    fi
+    reruns=$((reruns + 1))
+    echo "run $run: only never-acquired jobs did not succeed; re-running them ($reruns/$max_reruns)"
+    attempt="$(run_field attempt)"
+    gh run rerun "$run" -R "$repo" --failed
+    # The run reads as completed until GitHub starts the new attempt.
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        if [ "$(run_field attempt)" -gt "$attempt" ]; then
+            break
+        fi
+        sleep "$((poll < 5 ? poll : 5))"
+    done
 done
-conclusion="$(gh run view "$run" -R "$repo" --json conclusion -q .conclusion)"
-if [ "$conclusion" = success ]; then
-    echo "run $run succeeded"
-    exit 0
-fi
 
 echo "run $run concluded $conclusion:"
-gh api "repos/$repo/actions/runs/$run/jobs" --paginate \
-    -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
-        | "\(.id)\t\(.conclusion)\t\(.name)\trunner=\(.runner_name // "")"' |
+unsuccessful_jobs |
     while IFS=$'\t' read -r job conclusion name runner; do
         printf '\n%s [%s] %s (job %s)\n' "$name" "$conclusion" "$runner" "$job"
-        gh api "repos/$repo/check-runs/$job/annotations" \
-            -q '.[] | "  \(.annotation_level): \(.message | gsub("\n"; " "))"' |
-            sort -u
+        annotations "$job"
     done
 exit 1
