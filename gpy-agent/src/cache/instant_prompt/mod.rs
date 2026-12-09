@@ -12,6 +12,8 @@ pub(crate) mod files;
 mod key;
 mod name;
 mod sweep;
+#[cfg(any(test, feature = "test-support"))]
+mod test_dir;
 
 use crate::cache::bounded::{
     INSTANT_PROMPT_KEY_CAPACITY, INSTANT_PROMPT_LAST_WRITTEN_CAPACITY, evict_to_capacity,
@@ -102,20 +104,7 @@ pub struct InstantPromptCache {
     suppressed_git: Mutex<HashMap<String, PathBuf>>,
     /// Temp directory backing `cache_dir` for [`Self::new_for_test`]; removed on drop.
     #[cfg(any(test, feature = "test-support"))]
-    _temp_dir: Option<RemoveDirOnDrop>,
-}
-
-/// Removes its directory tree when dropped.
-#[cfg(any(test, feature = "test-support"))]
-struct RemoveDirOnDrop(PathBuf);
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for RemoveDirOnDrop {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            crate::debug_log!("cache", "Failed to remove {}: {e}", self.0.display());
-        }
-    }
+    _temp_dir: Option<test_dir::TestDir>,
 }
 
 impl InstantPromptCache {
@@ -181,7 +170,8 @@ impl InstantPromptCache {
     }
 
     /// A cache in a fresh temp directory removed when the cache drops (`new`
-    /// needs `HOME`/XDG).
+    /// needs `HOME`/XDG). A detached job that outlives its test process keeps
+    /// the directory until the next test process sweeps it; see `test_dir`.
     /// # Panics
     /// Panics if the directory cannot be created.
     #[cfg(any(test, feature = "test-support"))]
@@ -191,12 +181,9 @@ impl InstantPromptCache {
     )]
     #[must_use]
     pub fn new_for_test() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("gpy-test-instant-cache-{}-{n}", std::process::id()));
-        let guard = RemoveDirOnDrop(dir.clone());
-        let cache = Self::new_in_dir(dir).expect("instant cache in a temp directory");
+        let guard = test_dir::TestDir::reserve();
+        let cache = Self::new_in_dir(guard.path().to_path_buf())
+            .expect("instant cache in a temp directory");
         Self {
             _temp_dir: Some(guard),
             ..cache
