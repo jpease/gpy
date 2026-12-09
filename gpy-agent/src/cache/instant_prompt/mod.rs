@@ -214,11 +214,13 @@ impl InstantPromptCache {
 
     /// Write every git variant, dialect and known `prev_bg` context rendered
     /// with exactly these inputs; returns `true` when any content changed.
-    /// Unchecked against the render epoch, so for a reload's re-render, which
-    /// owns the current epoch; a refresh publishes through [`Self::publish_git`].
+    /// Unchecked against the render epoch: only for a reload's re-render,
+    /// which holds the agent's announce gate and has just begun the current
+    /// epoch, so no other epoch can start meanwhile. Every other writer uses
+    /// [`Self::publish_git`].
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails.
-    pub fn write_git(
+    pub(crate) fn write_git(
         &self,
         path: &Path,
         status: &RepositoryStatus,

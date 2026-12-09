@@ -423,3 +423,47 @@ fn agent_live_updates_change_triggers_refresh_required() {
         "agent.live_updates gates whether renders are pushed at all; must require a refresh"
     );
 }
+
+/// A config reload that changes nothing rendered begins no render epoch but
+/// must still become the render config: the manager stores it, and a later
+/// theme reload re-renders with the render config (its language caches
+/// with the new `language.confidence_threshold`, say), so an older one left
+/// there would undo it.
+#[test]
+#[serial_test::serial(global_ttl)]
+fn every_accepted_config_reload_becomes_the_render_config() {
+    let ctx = make_agent_context();
+    let watcher_slot: SharedWatcherSlot = Arc::new(Mutex::new(None));
+    let reload = |old: &Config, new: &Config| {
+        handle_config_reload(
+            &ctx,
+            &watcher_slot,
+            WatcherConfig::default(),
+            true,
+            old,
+            new,
+        )
+        .expect("config reload should succeed");
+    };
+    let original = Config::default();
+    let mut rendered = original.clone();
+    rendered.ui.show_icons = !original.ui.show_icons;
+    let mut threshold = rendered.clone();
+    threshold.language.confidence_threshold =
+        crate::config::types::ConfidenceThreshold::new(0.5).expect("valid threshold");
+    assert!(
+        config_refresh_required(&original, &rendered)
+            && !config_refresh_required(&rendered, &threshold),
+        "control: only the first reload changes what is rendered"
+    );
+
+    reload(&original, &rendered);
+    reload(&rendered, &threshold);
+
+    let render_config = ctx.instant_cache.render_config(Arc::new(original));
+    assert_eq!(
+        render_config.language.confidence_threshold, threshold.language.confidence_threshold,
+        "the render config must be the latest accepted one"
+    );
+    assert_eq!(render_config.ui.show_icons, threshold.ui.show_icons);
+}
