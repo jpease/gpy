@@ -408,7 +408,9 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 /// A status past its TTL is rendered too: the shell shows that status already,
 /// in the old theme. A repo that an unlisted `git` or `git.skip_paths` excludes
 /// has its git caches deleted instead, so shells stop showing a segment
-/// nothing refreshes.
+/// nothing refreshes. So has every repo not re-rendered here (no shell is in
+/// it, or it has no cached status): its entries carry the old rendering, and
+/// `gpy prompt` would draw them without asking for as long as they are fresh.
 ///
 /// Renders both the context-free fallback and the new theme's `prev_bg` token the
 /// shell will send. Language rendering runs version detection, so it is deferred
@@ -424,6 +426,8 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
 
     // Dedup: several clients may share one repo.
     let mut seen_keys = std::collections::HashSet::new();
+    // Repos whose git caches now carry the new rendering.
+    let mut rendered = Vec::new();
     for (_pid, cwd) in ctx.registry.get_registered_repos() {
         // Languages are detected and cached at the project root (the git
         // root, else the nearest marker ancestor) but, outside git, published
@@ -439,11 +443,13 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
             let root = &lang_root;
             if config.git_enabled_for(root) {
                 if let Some(status) = ctx.cache.get_any(root) {
+                    let mut current = true;
                     for prev_bg in [None, Some(git_prev_bg)] {
                         if let Err(e) = ctx
                             .instant_cache
                             .write_git(root, &status, config, &theme, prev_bg, &palette)
                         {
+                            current = false;
                             debug_log!(
                                 "agent",
                                 "theme-change git cache regen failed for {}: {}",
@@ -451,6 +457,9 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
                                 e
                             );
                         }
+                    }
+                    if current {
+                        rendered.push(root.clone());
                     }
                 }
             } else {
@@ -465,6 +474,7 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
             schedule_language_cache_regen(ctx, &lang_root, &cache_path, config);
         }
     }
+    ctx.instant_cache.remove_git_except(&rendered);
 }
 
 /// Re-render a project's language caches off the event loop and repaint on change.

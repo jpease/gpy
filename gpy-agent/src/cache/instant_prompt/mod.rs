@@ -36,7 +36,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::SystemTime;
-use sweep::{clear_unrefreshable_files, prune_stale_entries, remove_git_files};
+use sweep::{
+    clear_unrefreshable_files, prune_stale_entries, remove_git_files, remove_git_files_except,
+};
 
 /// Maximum distinct `prev_bg` render contexts tracked per repository.
 const MAX_PREV_BG_CONTEXTS_PER_KEY: usize = 16;
@@ -522,6 +524,26 @@ impl InstantPromptCache {
         drop(suppressed);
         drop(last_written);
         true
+    }
+
+    /// Delete the git cache files of every repository except those rooted at
+    /// `keep`, without suppressing them: the next request or refresh renders
+    /// them again. For a theme or config change, after which an entry left
+    /// as it was would be served in the old rendering. Best-effort.
+    pub fn remove_git_except(&self, keep: &[PathBuf]) {
+        let kept_keys: HashSet<String> = keep
+            .iter()
+            .map(|root| path_to_cache_key(&find_project_root(root)))
+            .collect();
+
+        // Held across the deletion so the record keeps matching the disk.
+        let mut last_written = self.last_written.lock_or_recover();
+        last_written.entries.retain(|name, _written| {
+            !parse_cache_file_name(name)
+                .is_some_and(|parsed| parsed.kind.is_git() && !kept_keys.contains(parsed.key))
+        });
+        remove_git_files_except(&self.cache_dir, &kept_keys);
+        drop(last_written);
     }
 
     /// Let git writes for the repository at `path` through again if
