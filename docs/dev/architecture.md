@@ -786,7 +786,7 @@ These tests cover the bug where unlisting `git` from `ui.enabled_segments` sent 
         ╱╲
        ╱E2E╲       E2E: agent_daemon_tests.rs, e2e_ipc_tests.rs
       ╱────╲
-     ╱ Integ╲      Integration: language_tests.rs, git_status_tests.rs
+     ╱ Integ╲      Integration: language_tests/, git_status_tests.rs
     ╱────────╲
    ╱   Unit   ╲    Unit: `#[cfg(test)]` modules and `*_tests.rs` files beside the code
   ╱────────────╲
@@ -799,7 +799,7 @@ These tests cover the bug where unlisting `git` from `ui.enabled_segments` sent 
 - `agent_daemon_tests.rs`: Agent lifecycle, signal handling
 - `config_hot_reload_tests.rs`: Reload notification delivery, config watcher
 - `git_status_tests.rs`: Git detection, caching, error cases
-- `language_tests.rs`: Language detection, versioning
+- `language_tests/`: Language detection, versioning
 - `watcher_tests.rs`: Debouncing, multi-repo coordination
 - `clock_timer_tests.rs`: Timer alignment, signal delivery
 

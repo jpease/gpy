@@ -1,6 +1,5 @@
 # Rust files over the 800-line cap (check-file-size.py). A listed file may
 # not grow; lower its size when it shrinks. Never add a file or raise a size
 # without saying why in the commit.
-1175 gpy-agent/tests/language_tests.rs
 1864 gpy-agent/tests/multi_repo_integration_tests.rs
 925 gpy-agent/tests/theme_manager_tests.rs
