@@ -12,6 +12,8 @@ pub(crate) mod files;
 mod key;
 mod name;
 mod sweep;
+#[cfg(any(test, feature = "test-support"))]
+mod test_dir;
 
 use crate::cache::bounded::{
     INSTANT_PROMPT_KEY_CAPACITY, INSTANT_PROMPT_LAST_WRITTEN_CAPACITY, evict_to_capacity,
@@ -20,14 +22,15 @@ use crate::config::Config;
 use crate::debug_log;
 use crate::formatter::{Formatter, PromptDialect, PromptFormatter, RenderContext, SegmentPosition};
 use crate::git::RepositoryStatus;
-use crate::ipc::{LanguageInfo, Response};
+use crate::ipc::Response;
 use crate::shell::Shell;
 use crate::sync_ext::{MutexExt, RwLockExt};
 use crate::template::{Color, Palette, parse_color};
 use crate::theme::export::resolve_shell_color;
 use crate::theme::{GitState, ThemeConfig};
 use crate::{Error, Result};
-use epoch::{GitRendering, RenderEpoch};
+pub use epoch::CachedStatus;
+use epoch::{GitRendering, RenderEpoch, WriteGate};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
 use name::{
@@ -38,9 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::SystemTime;
-use sweep::{
-    clear_unrefreshable_files, prune_stale_entries, remove_git_files, remove_git_files_except,
-};
+use sweep::{clear_unrefreshable_files, prune_stale_entries, remove_git_files};
 
 /// Maximum distinct `prev_bg` render contexts tracked per repository.
 const MAX_PREV_BG_CONTEXTS_PER_KEY: usize = 16;
@@ -58,10 +59,12 @@ struct SeenContexts {
     tick: u64,
 }
 
-/// Content last written to one cache file, with its write-recency tick.
+/// Content last written to one cache file, with its write-recency tick and
+/// the render epoch it was last written or confirmed unchanged in.
 struct Written {
     content: String,
     tick: u64,
+    generation: u64,
 }
 
 /// Write records plus the tick counter that orders them for eviction, and
@@ -102,20 +105,7 @@ pub struct InstantPromptCache {
     suppressed_git: Mutex<HashMap<String, PathBuf>>,
     /// Temp directory backing `cache_dir` for [`Self::new_for_test`]; removed on drop.
     #[cfg(any(test, feature = "test-support"))]
-    _temp_dir: Option<RemoveDirOnDrop>,
-}
-
-/// Removes its directory tree when dropped.
-#[cfg(any(test, feature = "test-support"))]
-struct RemoveDirOnDrop(PathBuf);
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for RemoveDirOnDrop {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            crate::debug_log!("cache", "Failed to remove {}: {e}", self.0.display());
-        }
-    }
+    _temp_dir: Option<test_dir::TestDir>,
 }
 
 impl InstantPromptCache {
@@ -181,7 +171,8 @@ impl InstantPromptCache {
     }
 
     /// A cache in a fresh temp directory removed when the cache drops (`new`
-    /// needs `HOME`/XDG).
+    /// needs `HOME`/XDG). A detached job that outlives its test process keeps
+    /// the directory until the next test process sweeps it; see `test_dir`.
     /// # Panics
     /// Panics if the directory cannot be created.
     #[cfg(any(test, feature = "test-support"))]
@@ -191,12 +182,9 @@ impl InstantPromptCache {
     )]
     #[must_use]
     pub fn new_for_test() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("gpy-test-instant-cache-{}-{n}", std::process::id()));
-        let guard = RemoveDirOnDrop(dir.clone());
-        let cache = Self::new_in_dir(dir).expect("instant cache in a temp directory");
+        let guard = test_dir::TestDir::reserve();
+        let cache = Self::new_in_dir(guard.path().to_path_buf())
+            .expect("instant cache in a temp directory");
         Self {
             _temp_dir: Some(guard),
             ..cache
@@ -214,12 +202,12 @@ impl InstantPromptCache {
 
     /// Write every git variant, dialect and known `prev_bg` context rendered
     /// with exactly these inputs; returns `true` when any content changed.
-    /// Unchecked against the render epoch: only for a reload's re-render,
-    /// which holds the agent's announce gate and has just begun the current
-    /// epoch, so no other epoch can start meanwhile. Every other writer uses
-    /// [`Self::publish_git`].
+    /// Unchecked against the render epoch and the status cache, for tests:
+    /// the agent writes through [`Self::publish_git`], and a reload's
+    /// re-render through [`Self::rerender_git`].
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails.
+    #[cfg(test)]
     pub(crate) fn write_git(
         &self,
         path: &Path,
@@ -231,6 +219,7 @@ impl InstantPromptCache {
     ) -> Result<bool> {
         let rendering = GitRendering {
             generation: None,
+            newest: None,
             config,
             theme,
             palette,
@@ -239,13 +228,15 @@ impl InstantPromptCache {
     }
 
     /// Record the background the git pill of `rendered` is drawn with, per
-    /// dialect, for the segment after it; `true` when any file changed. A
-    /// failed write is logged: shells fall back to the clean colour.
+    /// dialect, for the segment after it; `true` when any file changed. Each
+    /// file passes `gate`. A failed write is logged: shells fall back to the
+    /// clean colour.
     fn write_git_bg(
         &self,
         key: &str,
         rendered: &RepositoryStatus,
         rendering: &GitRendering<'_>,
+        gate: &WriteGate<'_>,
     ) -> bool {
         let bg = rendering
             .theme
@@ -267,7 +258,7 @@ impl InstantPromptCache {
                 dialect,
             };
             let color = resolve_shell_color(shell, rendering.palette, bg);
-            match self.write_cache_file(&name, &color, rendering.generation) {
+            match self.write_cache_file(&name, &color, Some(gate)) {
                 Ok(wrote) => changed |= wrote,
                 Err(e) => debug_log!("cache", "Could not write git background cache: {e}"),
             }
@@ -355,13 +346,16 @@ impl InstantPromptCache {
 
     /// Write every language variant, dialect and known `prev_bg` context;
     /// returns `true` when any content changed. `languages` are resolved
-    /// display entries, so writing never probes a version.
+    /// display entries, so writing never probes a version. Unchecked against
+    /// the render epoch, for tests: the agent writes through
+    /// [`Self::publish_language`].
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails.
+    #[cfg(test)]
     pub fn write_language_variants(
         &self,
         path: &Path,
-        languages: &[LanguageInfo],
+        languages: &[crate::ipc::LanguageInfo],
         config: &Config,
         theme: &ThemeConfig,
         prev_bg: Option<&str>,
@@ -384,8 +378,9 @@ impl InstantPromptCache {
 
     /// Write `kind`'s cache for the project keyed `key` in every position, as
     /// `render` renders it, for each known `prev_bg` context: background
-    /// writers pass `None` but must refresh them all. `generation` is checked
-    /// as in [`Self::write_cache_file`]. Returns `true` when any content changed.
+    /// writers pass `None` but must refresh them all. Each file, and the
+    /// language presence marker, passes `gate` as in
+    /// [`Self::write_cache_file`]. Returns `true` when any content changed.
     /// # Errors
     /// Returns the first render or write error when no file was written;
     /// errors beside a successful write are logged.
@@ -394,7 +389,7 @@ impl InstantPromptCache {
         key: &str,
         kind: CacheKind,
         prev_bg: Option<&str>,
-        generation: Option<u64>,
+        gate: Option<&WriteGate<'_>>,
         render: impl Fn(SegmentPosition, Option<Color>) -> Result<DialectPrompts>,
     ) -> Result<bool> {
         let mut wrote_any = false;
@@ -428,7 +423,7 @@ impl InstantPromptCache {
                         token: &token,
                         dialect,
                     };
-                    match self.write_cache_file(&name, &prompt, generation) {
+                    match self.write_cache_file(&name, &prompt, gate) {
                         Ok(wrote) => {
                             wrote_any |= wrote;
                             on_disk = true;
@@ -441,7 +436,7 @@ impl InstantPromptCache {
             }
         }
         if on_disk && kind == CacheKind::Lang {
-            self.write_lang_markers(key);
+            self.write_lang_markers(key, gate);
         }
         match first_err {
             Some(e) if !wrote_any => Err(e),
@@ -454,12 +449,12 @@ impl InstantPromptCache {
     }
 
     /// Keep the language presence marker beside `key`'s entries in every
-    /// dialect; the marker never changes content, so it never rings a shell.
-    /// A failed write is logged: the prompt then omits the segment until the
-    /// next write.
-    fn write_lang_markers(&self, key: &str) {
+    /// dialect, through `gate` like the entries; the marker never changes
+    /// content, so it never rings a shell. A failed write is logged: the
+    /// prompt then omits the segment until the next write.
+    fn write_lang_markers(&self, key: &str, gate: Option<&WriteGate<'_>>) {
         for dialect in PromptDialect::ALL {
-            if let Err(e) = self.write_cache_file(&lang_marker(key, dialect), "", None) {
+            if let Err(e) = self.write_cache_file(&lang_marker(key, dialect), "", gate) {
                 debug_log!(
                     "cache",
                     "Could not write instant cache presence marker: {e}"
@@ -537,26 +532,6 @@ impl InstantPromptCache {
         true
     }
 
-    /// Delete the git cache files of every repository except those rooted at
-    /// `keep`, without suppressing them: the next request or refresh renders
-    /// them again. For a theme or config change, after which an entry left
-    /// as it was would be served in the old rendering. Best-effort.
-    pub fn remove_git_except(&self, keep: &[PathBuf]) {
-        let kept_keys: HashSet<String> = keep
-            .iter()
-            .map(|root| path_to_cache_key(&find_project_root(root)))
-            .collect();
-
-        // Held across the deletion so the record keeps matching the disk.
-        let mut last_written = self.last_written.lock_or_recover();
-        last_written.entries.retain(|name, _written| {
-            !parse_cache_file_name(name)
-                .is_some_and(|parsed| parsed.kind.is_git() && !kept_keys.contains(parsed.key))
-        });
-        remove_git_files_except(&self.cache_dir, &kept_keys);
-        drop(last_written);
-    }
-
     /// Let git writes for the repository at `path` through again if
     /// [`Self::remove_git`] suppressed it, for a writer that found its root
     /// enabled: an exclusion can lapse without a reload (a retargeted
@@ -579,15 +554,17 @@ impl InstantPromptCache {
     }
 
     /// Atomically write a cache file unless already current; returns `true` if
-    /// written. With a `generation`, a write rendered in another render epoch
-    /// than the current one is skipped (see [`RenderEpoch`]).
+    /// written. A write `gate` refuses is skipped: one rendered in another
+    /// render epoch than the current one, or from a git status the status
+    /// cache no longer holds ([`WriteGate`]). The record notes the epoch the
+    /// content was written or confirmed in.
     /// # Errors
     /// Returns an error if the cache file cannot be written.
     fn write_cache_file(
         &self,
         name: &CacheFileName<'_>,
         content: &str,
-        generation: Option<u64>,
+        gate: Option<&WriteGate<'_>>,
     ) -> Result<bool> {
         let tail = name.tail();
         let map_key = format!("{}.{tail}", name.key);
@@ -603,7 +580,8 @@ impl InstantPromptCache {
         if name.kind.is_git() && self.suppressed_git.lock_or_recover().contains_key(name.key) {
             return Ok(false);
         }
-        if generation.is_some_and(|read_in| read_in != cache.epoch.generation) {
+        let generation = cache.epoch.generation;
+        if gate.is_some_and(|checks| !checks.admits(generation)) {
             return Ok(false);
         }
         if cache
@@ -621,6 +599,7 @@ impl InstantPromptCache {
                     let tick = cache.next_tick();
                     if let Some(written) = cache.entries.get_mut(&map_key) {
                         written.tick = tick;
+                        written.generation = generation;
                     }
                     return Ok(false);
                 }
@@ -644,6 +623,7 @@ impl InstantPromptCache {
             Written {
                 content: content.to_owned(),
                 tick,
+                generation,
             },
         );
         // Keep the dedup table bounded; the least recently written go first.

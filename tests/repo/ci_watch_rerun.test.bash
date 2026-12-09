@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# tests/repo/ci_watch_rerun.test.bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# scripts/ci-watch.sh re-runs a run only when every unsuccessful job was never
+# assigned a runner (aggregate jobs aside), and at most GPY_CI_WATCH_RERUNS
+# times. Driven by a stub `gh` that serves one JSON file per run attempt.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT" || exit 1
+
+# shellcheck source=tests/lib/shell_e2e.sh
+. "$ROOT/tests/lib/shell_e2e.sh"
+
+test_require_command jq
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# Stub gh: `run view`, `run rerun`, and `api` for jobs and annotations.
+state="$GH_STUB_STATE"
+query=""
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == -q ]]; then query="$arg"; fi
+    prev="$arg"
+done
+emit() { if [[ -n "$query" ]]; then jq -r "$query"; else cat; fi; }
+attempt="$(cat "$state/attempt")"
+case "$1 $2" in
+"run view") emit <"$state/run.$attempt.json" ;;
+"run rerun")
+    echo "$((attempt + 1))" >"$state/attempt"
+    echo rerun >>"$state/reruns"
+    ;;
+"api "*/jobs) emit <"$state/jobs.$attempt.json" ;;
+"api "*/annotations)
+    id="${2%/annotations}"
+    emit <"$state/annotations.${id##*/}.json"
+    ;;
+*)
+    echo "stub gh: unexpected call: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$tmp/bin/gh"
+
+NOT_ACQUIRED='The job was not acquired by Runner of type hosted even after multiple attempts'
+
+# new_state NAME: an empty scenario directory with the annotations every
+# scenario shares. Job 11 is a macOS leg, 12 the aggregate, 13 a Rust leg.
+new_state() {
+    state="$tmp/$1"
+    mkdir -p "$state"
+    echo 1 >"$state/attempt"
+    : >"$state/reruns"
+    printf '[{"annotation_level":"failure","message":"%s"}]' "$NOT_ACQUIRED" >"$state/annotations.11.json"
+    echo '[{"annotation_level":"failure","message":"gating leg(s) did not succeed: gate-legs"}]' >"$state/annotations.12.json"
+    echo '[{"annotation_level":"failure","message":"Process completed with exit code 1."}]' >"$state/annotations.13.json"
+}
+
+# attempt N CONCLUSION JOB...: what attempt N of the run reports. A JOB is
+# `id:conclusion:name`.
+attempt() {
+    local n="$1" conclusion="$2" jobs="" job id rest
+    shift 2
+    printf '{"status":"completed","conclusion":"%s","attempt":%s}' "$conclusion" "$n" >"$state/run.$n.json"
+    for job in "$@"; do
+        id="${job%%:*}"
+        rest="${job#*:}"
+        jobs+="${jobs:+,}{\"id\":$id,\"conclusion\":\"${rest%%:*}\",\"name\":\"${rest#*:}\",\"runner_name\":null}"
+    done
+    printf '{"jobs":[%s]}' "$jobs" >"$state/jobs.$n.json"
+}
+
+# watch: run ci-watch.sh on the current scenario; sets `out`, `rc`, `reruns`.
+watch() {
+    out="$(PATH="$tmp/bin:$PATH" GH_STUB_STATE="$state" GPY_CI_WATCH_POLL=0 \
+        "$ROOT/scripts/ci-watch.sh" 1 4242 2>&1)"
+    rc=$?
+    reruns="$(wc -l <"$state/reruns" | tr -d ' ')"
+}
+
+MACOS='11:cancelled:gate-legs / Shell gate (macos-latest, bash1)'
+AGGREGATE='12:failure:gate-result'
+RUST='13:failure:gate-legs / Rust gate (ubuntu-latest)'
+
+new_state unacquired_then_green
+attempt 1 failure "$MACOS" "$AGGREGATE"
+attempt 2 success
+watch
+if [[ "$rc" -eq 0 && "$reruns" -eq 1 ]]; then
+    pass "a run that failed only on a never-acquired job is re-run and then succeeds"
+else
+    fail "never-acquired run: rc=$rc reruns=$reruns: $out"
+fi
+
+new_state real_failure
+attempt 1 failure "$MACOS" "$RUST" "$AGGREGATE"
+watch
+if [[ "$rc" -eq 1 && "$reruns" -eq 0 && "$out" == *"Rust gate (ubuntu-latest)"* ]]; then
+    pass "a run with a real failure beside a never-acquired job is not re-run"
+else
+    fail "real failure: rc=$rc reruns=$reruns: $out"
+fi
+
+new_state superseded
+attempt 1 cancelled "$MACOS"
+echo '[{"annotation_level":"failure","message":"Canceling since a higher priority waiting request for pr-gate-1 exists"}]' >"$state/annotations.11.json"
+watch
+if [[ "$rc" -eq 1 && "$reruns" -eq 0 ]]; then
+    pass "a job cancelled for another reason is not re-run"
+else
+    fail "superseded run: rc=$rc reruns=$reruns: $out"
+fi
+
+new_state never_acquired
+for n in 1 2 3 4; do
+    attempt "$n" failure "$MACOS" "$AGGREGATE"
+done
+watch
+if [[ "$rc" -eq 1 && "$reruns" -eq 3 && "$out" == *"not acquired by Runner"* ]]; then
+    pass "re-runs stop after three and the last attempt is reported"
+else
+    fail "rerun cap: rc=$rc reruns=$reruns: $out"
+fi
+
+new_state reruns_disabled
+attempt 1 failure "$MACOS" "$AGGREGATE"
+out="$(PATH="$tmp/bin:$PATH" GH_STUB_STATE="$state" GPY_CI_WATCH_POLL=0 GPY_CI_WATCH_RERUNS=0 \
+    "$ROOT/scripts/ci-watch.sh" 1 4242 2>&1)"
+rc=$?
+if [[ "$rc" -eq 1 && ! -s "$state/reruns" ]]; then
+    pass "GPY_CI_WATCH_RERUNS=0 never re-runs"
+else
+    fail "reruns disabled: rc=$rc: $out"
+fi
+
+test_finish "ci-watch.sh re-runs only never-acquired jobs, at most three times"

@@ -340,7 +340,6 @@ fn language_refresh_notifies_only_when_a_cache_write_actually_happens() {
     let mut ctx = make_hermetic_ctx(cache_tmp.path());
     let rings = count_rings(&mut ctx);
     let config = Config::default();
-    let theme = ctx.theme_manager.get();
 
     ctx.language_cache.set(
         &repo,
@@ -358,7 +357,6 @@ fn language_refresh_notifies_only_when_a_cache_write_actually_happens() {
         LanguagePaths::at(&repo),
         &config,
         LanguageRefreshMode::CachedOnly,
-        &theme,
         None,
     );
     let after_first = rung(&rings);
@@ -377,7 +375,6 @@ fn language_refresh_notifies_only_when_a_cache_write_actually_happens() {
         LanguagePaths::at(&repo),
         &config,
         LanguageRefreshMode::CachedOnly,
-        &theme,
         None,
     );
     let after_second = rung(&rings);

@@ -5,10 +5,12 @@ use super::{
     git_event_lacks_subscriber, git_segment_bg, handle_file_event, note_reported_change,
     note_worktree_change, refresh, refresh_language_for,
 };
+use crate::cache::instant_prompt::CachedStatus;
 use crate::config::Config;
 use crate::config::validation::ValidationError;
 use crate::config::validation::templates::validate_segment_templates;
 use crate::debug_log;
+use crate::git::RepositoryStatus;
 use crate::palette::PaletteCache;
 use crate::sync_ext::MutexExt;
 use crate::template::Palette;
@@ -415,9 +417,12 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 /// A status past its TTL is rendered too: the shell shows that status already,
 /// in the old theme. A repo that an unlisted `git` or `git.skip_paths` excludes
 /// has its git caches deleted instead, so shells stop showing a segment
-/// nothing refreshes. So has every repo not re-rendered here (no shell is in
-/// it, or it has no cached status): its entries carry the old rendering, and
-/// `gpy prompt` would draw them without asking for as long as they are fresh.
+/// nothing refreshes. So is every other git entry not written in this pass's
+/// epoch (no shell is in its repo, or the repo has no cached status): it
+/// carries the old rendering, and `gpy prompt` would draw it without asking
+/// for as long as it is fresh. An entry a refresh published in the epoch,
+/// after the loop below, stays
+/// ([`InstantPromptCache::remove_git_rendered_before_epoch`](crate::cache::InstantPromptCache::remove_git_rendered_before_epoch)).
 ///
 /// Begins a render epoch first
 /// ([`InstantPromptCache::begin_render_epoch`](crate::cache::InstantPromptCache::begin_render_epoch)),
@@ -433,16 +438,12 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
     ctx.instant_cache.begin_render_epoch();
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
-    // prev_bg for git under the new theme: the directory segment drawn before it.
-    let git_prev_bg = theme.segments.directory.bg_color.as_str();
     // Repos `config` includes again may publish git caches once more.
     ctx.instant_cache
         .release_git_suppression(|root| config.git_enabled_for(root));
 
     // Dedup: several clients may share one repo.
     let mut seen_keys = std::collections::HashSet::new();
-    // Repos whose git caches now carry the new rendering.
-    let mut rendered = Vec::new();
     for (_pid, cwd) in ctx.registry.get_registered_repos() {
         // Languages are detected and cached at the project root (the git
         // root, else the nearest marker ancestor) but, outside git, published
@@ -457,25 +458,9 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
         if in_git {
             let root = &lang_root;
             if config.git_enabled_for(root) {
-                if let Some(status) = ctx.cache.get_any(root) {
-                    let mut current = true;
-                    for prev_bg in [None, Some(git_prev_bg)] {
-                        if let Err(e) = ctx
-                            .instant_cache
-                            .write_git(root, &status, config, &theme, prev_bg, &palette)
-                        {
-                            current = false;
-                            debug_log!(
-                                "agent",
-                                "theme-change git cache regen failed for {}: {}",
-                                root.display(),
-                                e
-                            );
-                        }
-                    }
-                    if current {
-                        rendered.push(root.clone());
-                    }
+                let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                if let Some(status) = ctx.cache.get_any_canonical(&key) {
+                    rerender_git(ctx, root, &key, &status, config, &theme, &palette);
                 }
             } else {
                 ctx.instant_cache.remove_git(root);
@@ -489,7 +474,46 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
             schedule_language_cache_regen(ctx, &lang_root, &cache_path, config);
         }
     }
-    ctx.instant_cache.remove_git_except(&rendered);
+    ctx.instant_cache.remove_git_rendered_before_epoch();
+}
+
+/// Re-render the git entries of the repository at `root` from `status`, the
+/// status the status cache held under `key` when the reload read it: the
+/// context-free fallback and the `prev_bg` of the directory segment drawn
+/// before git under `theme`. Unchecked against the epoch, which the caller
+/// began. A file is written only while the status cache still holds the
+/// status it renders ([`CachedStatus`]): one a refresh replaced after the
+/// read is not put back over the refresh's newer one, which is rendered
+/// instead, and a repository the cache dropped meanwhile is left to the
+/// cleanup at the end of the pass.
+pub(super) fn rerender_git(
+    ctx: &AgentContext,
+    root: &Path,
+    key: &Path,
+    status: &RepositoryStatus,
+    config: &Config,
+    theme: &ThemeConfig,
+    palette: &Palette,
+) {
+    let newest = || ctx.cache.get_any_canonical(key);
+    let cached = CachedStatus {
+        status,
+        newest: &newest,
+    };
+    // prev_bg for git under the new theme: the directory segment drawn before it.
+    for prev_bg in [None, Some(theme.segments.directory.bg_color.as_str())] {
+        if let Err(e) = ctx
+            .instant_cache
+            .rerender_git(root, cached, config, theme, prev_bg, palette)
+        {
+            debug_log!(
+                "agent",
+                "theme-change git cache regen failed for {}: {}",
+                root.display(),
+                e
+            );
+        }
+    }
 }
 
 /// Re-render a project's language caches off the event loop and repaint on change.
@@ -513,14 +537,15 @@ fn schedule_language_cache_regen(
 
 /// Synchronous body of [`schedule_language_cache_regen`]: render the languages
 /// cached for `lang_root` into the files of `cache_path`; returns `true` when
-/// a cache file changed.
+/// a cache file changed. The theme read here only names the context of the
+/// git pill's background to seed; the render reads the inputs current when it
+/// writes (see `refresh_language_for`).
 pub(super) fn regen_language_caches(
     ctx: &AgentContext,
     lang_root: &Path,
     cache_path: &Path,
     config: &Config,
 ) -> bool {
-    // One theme snapshot for both `lang_prev_bg` and the render, to avoid a torn read.
     let theme = ctx.theme_manager.get();
     let lang_prev_bg = git_segment_bg(ctx, lang_root, config, &theme);
 
@@ -532,7 +557,6 @@ pub(super) fn regen_language_caches(
         },
         config,
         LanguageRefreshMode::CachedOnly,
-        &theme,
         Some(lang_prev_bg),
     )
 }

@@ -138,26 +138,16 @@ pub(super) fn remove_git_files(cache_dir: &Path, key: &str) {
     }
 }
 
-/// Delete every git cache file under `cache_dir` whose key is not in `keep`.
-pub(super) fn remove_git_files_except(cache_dir: &Path, keep: &HashSet<String>) {
-    // Each kept key as the path its file names start with.
-    let kept_stems: HashSet<PathBuf> = keep
-        .iter()
-        .map(|key| {
-            let stem = cache_key_path(key);
-            let (dir, last_chunk) = split_key_path(cache_dir, &stem);
-            dir.join(last_chunk)
-        })
-        .collect();
+/// Delete every git cache file under `cache_dir` except the files at `keep`.
+pub(super) fn remove_git_files_except(cache_dir: &Path, keep: &HashSet<PathBuf>) {
     walk(cache_dir, &mut |entry| {
         let file_name = entry.file_name();
         let path = entry.path();
         if file_name
             .to_str()
             .and_then(parse_cache_file_name)
-            .is_some_and(|name| {
-                name.kind.is_git() && !kept_stems.contains(&path.with_file_name(name.key))
-            })
+            .is_some_and(|name| name.kind.is_git())
+            && !keep.contains(&path)
             && let Err(e) = std::fs::remove_file(&path)
         {
             debug_log!(
@@ -200,10 +190,10 @@ mod tests {
         );
     }
 
-    /// Keys long enough to be chunked into directories are kept or deleted by
-    /// their whole key, and language entries are left alone.
+    /// Git files are kept or deleted file by file, in chunk directories too,
+    /// and language entries are left alone.
     #[test]
-    fn remove_git_files_except_keeps_only_the_kept_keys() {
+    fn remove_git_files_except_keeps_only_the_kept_files() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let long = |tail: &str| format!("{}{tail}", "k".repeat(CACHE_KEY_CHUNK_BYTES * 2));
         let entry = |key: &str, variant: &str| {
@@ -215,10 +205,15 @@ mod tests {
             path
         };
         let kept = [entry("short", "git"), entry(&long("a"), "git_bg")];
-        let deleted = [entry("other", "git_last"), entry(&long("b"), "git")];
+        let deleted = [
+            entry("short", "git_last"),
+            entry("other", "git_last"),
+            entry(&long("a"), "git"),
+            entry(&long("b"), "git"),
+        ];
         let language = entry("other", "lang");
 
-        let keep = ["short".to_owned(), long("a")].into_iter().collect();
+        let keep = kept.iter().cloned().collect();
         super::remove_git_files_except(dir.path(), &keep);
 
         for path in kept.iter().chain([&language]) {

@@ -198,6 +198,10 @@ path = "src/main.rs"
 name = "gpy"
 path = "src/bin/gpy.rs"
 
+[[test]]
+name = "cli_integration_tests"
+path = "tests/cli_integration_tests.rs"
+
 [[bench]]
 name = "template_bench"
 harness = false

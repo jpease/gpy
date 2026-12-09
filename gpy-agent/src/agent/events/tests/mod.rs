@@ -19,6 +19,7 @@ mod cache_regen;
 mod config_reload;
 #[cfg(unix)]
 mod doorbell;
+mod epoch_order;
 mod git_hints;
 mod git_routing;
 mod incremental_oracle;
