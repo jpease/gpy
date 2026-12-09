@@ -89,6 +89,59 @@ fn theme_change_does_not_publish_git_caches_for_skipped_repo() {
     );
 }
 
+/// A repo no shell is in keeps entries rendered before the change; the first
+/// prompt after `cd` there would draw them, so the reload deletes them and
+/// leaves the repo free to publish again.
+#[test]
+fn theme_change_deletes_git_caches_of_a_repo_no_shell_is_in() {
+    use crate::git::RepositoryState;
+    use std::collections::HashMap;
+
+    let (_tmp_here, here) = create_temp_repo();
+    let (_tmp_away, away) = create_temp_repo();
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    let clean = status(0, RepositoryState::Clean);
+
+    ctx.registry.register(4321, Some(here.clone()));
+    ctx.cache.set(&here, clean.clone(), HashMap::new());
+    ctx.cache.set(&away, clean.clone(), HashMap::new());
+    let write_away = || {
+        ctx.instant_cache
+            .write_git(
+                &away,
+                &clean,
+                &Config::default(),
+                &ctx.theme_manager.get(),
+                None,
+                &ctx.palette_cache.get(),
+            )
+            .expect("write git cache")
+    };
+    assert!(write_away(), "the entries must exist before the reload");
+
+    regenerate_instant_caches_for_theme_change(&ctx, &Config::default());
+
+    let files = cache_file_names(cache_tmp.path());
+    let git_files_of = |repo: &Path| {
+        let prefix = format!("{}.git", InstantPromptCache::cache_key(repo));
+        files.iter().filter(|f| f.starts_with(&prefix)).count()
+    };
+    assert_eq!(
+        git_files_of(&away),
+        0,
+        "entries of a repo no shell is in must be deleted: {files:?}"
+    );
+    assert!(
+        git_files_of(&here) > 0,
+        "the registered repo keeps its re-rendered entries: {files:?}"
+    );
+    assert!(
+        write_away(),
+        "the next refresh must publish the deleted entries again"
+    );
+}
+
 /// A status past its TTL is re-rendered too: the shell shows that status
 /// already, so skipping it would leave the old theme up after the reload.
 #[test]

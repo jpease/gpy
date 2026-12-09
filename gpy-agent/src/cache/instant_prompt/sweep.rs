@@ -1,11 +1,12 @@
 //! Best-effort removal of cache files: the age sweep (at startup and hourly in
-//! the agent), the restart clear of unrefreshable entries, and one
-//! repository's git caches.
+//! the agent), the restart clear of unrefreshable entries, one repository's
+//! git caches, and every repository's but a kept set.
 
 use super::key::{CACHE_KEY_CHUNK_BYTES, cache_key_path, split_key_path};
 use super::name::parse_cache_file_name;
 use crate::debug_log;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Age (by mtime) after which the age sweep removes an unused entry.
@@ -137,10 +138,41 @@ pub(super) fn remove_git_files(cache_dir: &Path, key: &str) {
     }
 }
 
+/// Delete every git cache file under `cache_dir` whose key is not in `keep`.
+pub(super) fn remove_git_files_except(cache_dir: &Path, keep: &HashSet<String>) {
+    // Each kept key as the path its file names start with.
+    let kept_stems: HashSet<PathBuf> = keep
+        .iter()
+        .map(|key| {
+            let stem = cache_key_path(key);
+            let (dir, last_chunk) = split_key_path(cache_dir, &stem);
+            dir.join(last_chunk)
+        })
+        .collect();
+    walk(cache_dir, &mut |entry| {
+        let file_name = entry.file_name();
+        let path = entry.path();
+        if file_name
+            .to_str()
+            .and_then(parse_cache_file_name)
+            .is_some_and(|name| {
+                name.kind.is_git() && !kept_stems.contains(&path.with_file_name(name.key))
+            })
+            && let Err(e) = std::fs::remove_file(&path)
+        {
+            debug_log!(
+                "cache",
+                "Could not remove git cache {}: {e}",
+                path.display()
+            );
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::InstantPromptCache;
-    use super::CACHE_ENTRY_MAX_AGE;
+    use super::{CACHE_ENTRY_MAX_AGE, CACHE_KEY_CHUNK_BYTES, cache_key_path};
     use std::time::{Duration, SystemTime};
 
     /// The agent's periodic sweep removes entries past the age limit from a
@@ -166,5 +198,34 @@ mod tests {
             !ancient.exists(),
             "an entry unused for weeks must be removed"
         );
+    }
+
+    /// Keys long enough to be chunked into directories are kept or deleted by
+    /// their whole key, and language entries are left alone.
+    #[test]
+    fn remove_git_files_except_keeps_only_the_kept_keys() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let long = |tail: &str| format!("{}{tail}", "k".repeat(CACHE_KEY_CHUNK_BYTES * 2));
+        let entry = |key: &str, variant: &str| {
+            let path = dir
+                .path()
+                .join(format!("{}.{variant}.none.ansi", cache_key_path(key)));
+            std::fs::create_dir_all(path.parent().expect("entry directory")).expect("chunk dirs");
+            std::fs::write(&path, "x").expect("write entry");
+            path
+        };
+        let kept = [entry("short", "git"), entry(&long("a"), "git_bg")];
+        let deleted = [entry("other", "git_last"), entry(&long("b"), "git")];
+        let language = entry("other", "lang");
+
+        let keep = ["short".to_owned(), long("a")].into_iter().collect();
+        super::remove_git_files_except(dir.path(), &keep);
+
+        for path in kept.iter().chain([&language]) {
+            assert!(path.exists(), "{} must survive", path.display());
+        }
+        for path in &deleted {
+            assert!(!path.exists(), "{} must be deleted", path.display());
+        }
     }
 }
