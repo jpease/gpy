@@ -13,6 +13,8 @@ fn git_url(path: &Path) -> String {
 type OracleFlags = (bool, bool, bool, bool);
 
 /// Per-path status parsed from git independently of `git::native::parser`.
+/// A plain `git status`, so it is as current as git's own view: the fixtures
+/// keep `core.fsmonitor` off (`create_temp_repo`, `repo_with_submodule`).
 fn oracle_files(repo: &Path) -> HashMap<PathBuf, FileStatus> {
     let output = std::process::Command::new("git")
         .args(["status", "--porcelain=v2", "-z"])
@@ -242,10 +244,15 @@ fn repo_with_submodule() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
     fs::write(repo.join("t.txt"), "t\n").expect("write t.txt");
     commit_all(&repo);
     let source_arg = git_url(&source);
+    // The submodule is a clone with its own config, and a superproject
+    // `git status` runs git inside it: keep it off a global `core.fsmonitor`
+    // from the clone on, as `create_temp_repo` does for its repository.
     let added = std::process::Command::new("git")
         .args([
             "-c",
             "protocol.file.allow=always",
+            "-c",
+            "core.fsmonitor=false",
             "submodule",
             "add",
             "-q",
@@ -260,8 +267,9 @@ fn repo_with_submodule() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
         "git submodule add failed: {}",
         String::from_utf8_lossy(&added.stderr)
     );
-    commit_all(&repo);
     let sub = repo.join("sub");
+    assert!(git_in(&sub, &["config", "core.fsmonitor", "false"]));
+    commit_all(&repo);
     assert!(git_in(&sub, &["config", "user.email", "test@example.com"]));
     assert!(git_in(&sub, &["config", "user.name", "Test"]));
     (source_tmp, parent_tmp, repo)
