@@ -85,7 +85,35 @@ pub struct GitHandler {
     language_cache: Option<crate::language::DetectionCache>,
 }
 
-type SharedGitStatusResult = Result<Option<git::RepositoryStatus>, String>;
+type SharedGitStatusResult = Result<Option<JobStatus>, String>;
+
+/// A status job's answer, and whether the status cache holds it.
+#[derive(Clone, Debug)]
+struct JobStatus {
+    status: git::RepositoryStatus,
+    /// `false` for a status the cache does not hold (a scan too old to cache
+    /// because changes kept arriving while it ran): the reply carries it, but
+    /// nothing may publish it; see [`GitHandler::reply_with`].
+    cached: bool,
+}
+
+impl JobStatus {
+    /// A status the status cache holds.
+    const fn cached(status: git::RepositoryStatus) -> Self {
+        Self {
+            status,
+            cached: true,
+        }
+    }
+
+    /// A status the status cache does not hold.
+    const fn uncached(status: git::RepositoryStatus) -> Self {
+        Self {
+            status,
+            cached: false,
+        }
+    }
+}
 
 struct GitStatusJob {
     path: PathBuf,
@@ -345,15 +373,37 @@ impl GitHandler {
         fast.map_or_else(
             || self.handle_git_status_timeout(&job, &git_root, &config, prev_bg, watch),
             |result| match result {
-                Ok(Some(status)) => {
-                    publish_and_repaint(&self.render, &self.git_cache, &git_root, &status, prev_bg);
-
-                    Ok(Self::make_git_response(status, config.git.show_upstream))
+                Ok(Some(reply)) => {
+                    Ok(self.reply_with(&git_root, reply, prev_bg, config.git.show_upstream))
                 }
                 Ok(None) => Err(HandlerError::NotInRepository),
                 Err(e) => Err(HandlerError::Git(e)),
             },
         )
+    }
+
+    /// Answer a request with a status job's `reply`, publishing it for
+    /// `prev_bg` first when the status cache holds it. A reply the cache does
+    /// not hold is not published: the publish would be refused for it and
+    /// render the cache's older status instead, refreshing that entry's mtime,
+    /// so shells would trust the older status as fresh right after this reply.
+    fn reply_with(
+        &self,
+        git_root: &Path,
+        reply: JobStatus,
+        prev_bg: Option<&str>,
+        show_upstream: bool,
+    ) -> Response {
+        if reply.cached {
+            publish_and_repaint(
+                &self.render,
+                &self.git_cache,
+                git_root,
+                &reply.status,
+                prev_bg,
+            );
+        }
+        Self::make_git_response(reply.status, show_upstream)
     }
 
     /// Handle a miss of the fast 100ms window.
@@ -387,10 +437,8 @@ impl GitHandler {
         let hard_timeout = Duration::from_secs(config.git.timeout_seconds.get())
             .saturating_add(Duration::from_millis(500));
         match job.wait_timeout(hard_timeout) {
-            Some(Ok(Some(status))) => {
-                publish_and_repaint(&self.render, &self.git_cache, git_root, &status, prev_bg);
-
-                Ok(Self::make_git_response(status, config.git.show_upstream))
+            Some(Ok(Some(reply))) => {
+                Ok(self.reply_with(git_root, reply, prev_bg, config.git.show_upstream))
             }
             Some(Ok(None)) => Err(HandlerError::NotInRepository),
             Some(Err(e)) => Err(HandlerError::Git(e)),
@@ -510,24 +558,26 @@ impl GitHandler {
                             &published,
                             None,
                         );
-                        Ok(Some(published))
+                        Ok(Some(JobStatus::cached(published)))
                     } else if job_spec
                         .cache
                         .changed_since_canonical(&job_spec.git_root, started)
                     {
                         // Changes kept coming past the rescan cap: this scan is
                         // still the newest view, though too old to cache. The
-                        // reply carries it; the instant cache does not, since
-                        // the status cache does not hold it, and the refresh
-                        // the noted change brings publishes its successor.
-                        Ok(Some(status))
+                        // reply carries it, and nothing publishes it: the
+                        // instant cache keeps the older status last published
+                        // (if any), its mtime untouched so shells' freshness
+                        // check lets it age out, until the refresh the noted
+                        // change brings publishes a successor.
+                        Ok(Some(JobStatus::uncached(status)))
                     } else {
                         // A full scan that started later was already published.
                         Ok(Some(
                             job_spec
                                 .cache
                                 .get_any_canonical(&job_spec.git_root)
-                                .unwrap_or(status),
+                                .map_or(JobStatus::uncached(status), JobStatus::cached),
                         ))
                     }
                 }
@@ -543,7 +593,7 @@ impl GitHandler {
                             &stale,
                             None,
                         );
-                        Ok(Some(stale))
+                        Ok(Some(JobStatus::cached(stale)))
                     } else {
                         let message = e.to_string();
                         job_spec
@@ -775,6 +825,79 @@ mod tests {
         assert!(
             rewrite(&older),
             "control: the two statuses render differently"
+        );
+    }
+
+    /// Every file under `dir` with its content and mtime, sorted by path.
+    fn file_snapshot(dir: &Path) -> Vec<(PathBuf, String, std::time::SystemTime)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files.extend(file_snapshot(&path));
+            } else {
+                let content = std::fs::read_to_string(&path).expect("read cache file");
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .expect("mtime");
+                files.push((path, content, modified));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// A job reply the status cache does not hold (a scan too old to cache)
+    /// is served but not published: publishing it would render the cache's
+    /// older status instead and refresh that entry's mtime, so shells would
+    /// trust the older status as fresh on the next prompt. The older entry
+    /// keeps its content and mtime, and a repository with no entry gets none.
+    #[test]
+    fn an_uncached_reply_leaves_the_instant_cache_untouched() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let cache_dir = temp_dir.path().join("instant");
+        let handler = handler_caching_in(&cache_dir, crate::config::Config::default());
+        let repo_in = |name: &str| {
+            let repo = temp_dir.path().join(name);
+            std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+            repo
+        };
+        let (published, unpublished) = (repo_in("published"), repo_in("unpublished"));
+        let (older, newer) = (status(0), status(3));
+        handler
+            .git_cache
+            .set_canonical(&published, older.clone(), HashMap::new());
+        publish_and_repaint(
+            &handler.render,
+            &handler.git_cache,
+            &published,
+            &older,
+            None,
+        );
+        let long_ago = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(1))
+            .expect("an hour ago is representable");
+        for (path, _content, _modified) in file_snapshot(&cache_dir) {
+            std::fs::set_times(&path, std::fs::FileTimes::new().set_modified(long_ago))
+                .expect("backdate cache file");
+        }
+        let before = file_snapshot(&cache_dir);
+        assert!(!before.is_empty(), "control: the older entry exists");
+
+        for repo in [&published, &unpublished] {
+            let reply = JobStatus::uncached(newer.clone());
+            let response = handler.reply_with(repo, reply, None, false);
+            assert!(
+                matches!(&response, Response::RepositoryStatus(served) if served.untracked == 3),
+                "the reply carries the uncached status: {response:?}"
+            );
+        }
+
+        assert_eq!(
+            file_snapshot(&cache_dir),
+            before,
+            "an uncached reply must leave every instant-cache file as it was"
         );
     }
 
@@ -1356,11 +1479,13 @@ mod tests {
         cache.set_canonical(&root, last_good.clone(), HashMap::new());
 
         let job = handler.git_status_job(&root, root.clone(), 0);
-        let served = job
+        let reply = job
             .wait_timeout(Duration::from_secs(10))
             .expect("the job finishes")
             .expect("a last good status turns the failure into a served status")
             .expect("repository found");
+        assert!(reply.cached, "the stale status is the cached one");
+        let served = reply.status;
 
         assert_eq!(
             served,

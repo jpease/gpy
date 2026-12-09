@@ -149,10 +149,10 @@ impl LanguageHandler {
         };
 
         // Refresh the instant cache and repaint other live shells on change.
-        // The reply's entries are reused only when the inputs current at
-        // write time are the very ones they were computed from; otherwise (a
-        // reload landed, or an earlier config reload's config is the one
-        // rendered with) they are computed again from the cached versions.
+        // The entries are computed again for the inputs current at write time
+        // (the cached versions only): a config reload's config, which the
+        // manager has not stored yet while the reload runs, may differ from
+        // the one the reply used, and no cheap test tells them apart.
         if !published {
             Self::publish_languages(
                 &self.render,
@@ -160,11 +160,6 @@ impl LanguageHandler {
                 prev_bg,
                 &config,
                 |render_config, render_theme| {
-                    if std::ptr::eq(render_config, Arc::as_ptr(&config))
-                        && std::ptr::eq(render_theme, Arc::as_ptr(&theme))
-                    {
-                        return languages.clone();
-                    }
                     let display = DisplayRequest::new(
                         &detected_languages,
                         render_theme,
@@ -604,6 +599,72 @@ mod tests {
         assert!(
             warm_start.elapsed() < Duration::from_millis(500),
             "a warm request must not probe again"
+        );
+    }
+
+    /// While a config reload runs, the manager still returns the old config
+    /// but the instant cache renders with the reload's. A request in that
+    /// window answers with the manager's settings and publishes entries
+    /// computed again for the reload's: here the reload narrows the language
+    /// list, so the reply names Rust and the published entries do not.
+    #[test]
+    fn request_during_a_config_reload_publishes_entries_for_the_reloaded_config() {
+        let mut before = Config::default();
+        // Cached data only: no version probe runs.
+        before.language.show_versions = false;
+        let mut after = before.clone();
+        after.language.enabled_languages = vec!["python".to_owned()];
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            before,
+        );
+        handler.render.instant_cache.adopt_render_config(&after);
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let repo_root = std::fs::canonicalize(&repo_dir).expect("canonicalize repo root");
+        let detected = |name: &str| DetectedLanguage {
+            name: name.to_owned(),
+            confidence: 1.0,
+            file_count: 1,
+            total_bytes: 128,
+        };
+        handler
+            .language_cache
+            .set(&repo_root, vec![detected("rust"), detected("python")]);
+
+        let Response::Language { languages: replied } =
+            detect(&handler, &repo_root, None).expect("request")
+        else {
+            panic!("expected a language response");
+        };
+        assert!(
+            replied.iter().any(|language| language.name == "rust"),
+            "control: the reply uses the manager's config: {replied:?}"
+        );
+
+        let theme = handler.render.theme_manager.get();
+        let palette = handler.render.palette_cache.get();
+        let rewrite = |languages: &[LanguageInfo]| {
+            handler
+                .render
+                .instant_cache
+                .write_language_variants(&repo_root, languages, &after, &theme, None, &palette)
+                .expect("write language cache")
+        };
+        let narrowed: Vec<LanguageInfo> = replied
+            .iter()
+            .filter(|language| language.name == "python")
+            .cloned()
+            .collect();
+        assert!(
+            !rewrite(&narrowed),
+            "the published entries must be computed for the reloaded config"
+        );
+        assert!(
+            rewrite(&replied),
+            "control: the two entry lists render differently"
         );
     }
 
