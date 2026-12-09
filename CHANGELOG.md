@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gpy prompt` without a reachable agent loads the config, theme and palette once, not twice, when it scans git itself (#199): about 0.12 ms less per prompt in a repository.
 
 ### Fixed
+- Language segments rendered before a config or theme reload no longer land after it, an older git status can no longer replace a newer one in the prompt cache, and a reload no longer deletes git entries a refresh published while it ran (#217).
 - After a theme or config change, the first prompt in a repository no shell was in at the time no longer shows the git segment, and the colour after it, as the old theme drew them (#212). The agent now deletes the cached git segments it does not re-render, so the next prompt there is rendered anew.
 - A config or theme change that lands while the agent is checking a repository's git status no longer leaves that repository's git segment drawn with the old settings until its status next changes (#215). The agent renders such a result with the settings the change applied.
 - `gpy theme diff` prints a removed line that is itself indented (an array element, say) as `-` plus the line. Since 0.14.0 it was shown as a list item, with the wrong indent and, on a terminal, `·` in place of `-`. `gpy plugin list --verbose` puts each plugin's header back at the left margin, above its details.
