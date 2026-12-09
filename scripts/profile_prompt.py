@@ -58,7 +58,8 @@ def build(out: Path, bins: tuple = ("gpy",), features: str = "", target: str = "
     return out / target / "release"
 
 
-def record(binary: Path, out: Path, runs: int, rate: int) -> Path:
+def setup_sandbox(binary: Path, out: Path) -> tuple:
+    """Create an isolated prompt environment with the bundled plugins installed."""
     sandbox = out / "sandbox"
     shutil.rmtree(sandbox, ignore_errors=True)
     for sub in ("home", "cache", "config", "data", "run", "work"):
@@ -73,6 +74,15 @@ def record(binary: Path, out: Path, runs: int, rate: int) -> Path:
         GPY_AGENT_ENABLED="0",
         PWD=str(sandbox / "work"),
     )
+    subprocess.run(
+        [str(binary), "setup", "--shell", "bash", "--non-interactive", "--from", str(REPO)],
+        env=env, check=True,
+    )
+    return sandbox, env
+
+
+def record(binary: Path, out: Path, runs: int, rate: int) -> Path:
+    sandbox, env = setup_sandbox(binary, out)
     # samply must launch a non-system executable (system binaries block its
     # injection), so it runs gpy itself, `--iteration-count` times, into one profile.
     profile = out / "prompt.json.gz"

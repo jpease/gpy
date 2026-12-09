@@ -115,6 +115,7 @@ EOF
 ENV_ARGS=(env -i "HOME=$SB/home" "USER=${USER:-bench}" "PATH=$SB/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     "TERM=xterm-256color" "LANG=${LANG:-en_US.UTF-8}"
     "XDG_CONFIG_HOME=$SB/config" "XDG_CACHE_HOME=$SB/cache" "XDG_RUNTIME_DIR=$SB/run"
+    "XDG_DATA_HOME=$SB/data"
     "GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_SYSTEM=/dev/null" "GIT_OPTIONAL_LOCKS=0"
     "STARSHIP_CONFIG=$SB/starship.toml" "STARSHIP_CACHE=$SB/cache/starship")
 
@@ -123,6 +124,8 @@ cleanup() {
     rm -rf "$SB"
 }
 trap cleanup EXIT INT TERM
+
+"${ENV_ARGS[@]}" "$GPY_DIR/gpy" setup --shell bash --non-interactive --from "$ROOT"
 
 # Fixtures: a private copy of each (a clone on APFS), so neither tool's index
 # writes reach the cached repositories. A copy has new file times, so its

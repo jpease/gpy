@@ -21,12 +21,16 @@ pub fn load_theme(theme_name: &str) -> Result<ThemeConfig> {
 /// # Errors
 /// Returns an error if the theme is unresolvable or fails to parse.
 pub fn load_named_theme(theme_name: &str) -> Result<LoadedTheme> {
+    use crate::profiling::{Tallied, Tally};
     // Same resolver as the daemon so oneshot agrees on plugin themes.
+    let resolve = Tally::start(Tallied::ThemeResolve);
     let top = overlay::resolve_top(theme_name).ok_or_else(|| {
         Error::config(format!(
             "theme '{theme_name}' not found (no user theme, plugin theme, or builtin matches this name)"
         ))
     })?;
+    drop(resolve);
+    let _parse = Tally::start(Tallied::ThemeParse);
     load_top_annotated(top)
 }
 

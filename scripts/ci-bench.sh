@@ -982,6 +982,13 @@ generate_report() {
   bench_info "Report written to $report"
 }
 
+setup_sandbox() {
+  export HOME="$BENCH_TMP/home"
+  export XDG_CONFIG_HOME="$BENCH_TMP/config" XDG_DATA_HOME="$BENCH_TMP/data"
+  mkdir -p "$HOME"
+  "$AGENT_DIR/target/release/gpy" setup --shell bash --non-interactive --from "$PROJECT_ROOT"
+}
+
 main() {
   bench_info "Starting GPY prompt & memory benchmark (mode: $([[ "$CI_MODE" == true ]] && echo CI || echo local))"
   mkdir -p "$RESULTS_DIR"
@@ -989,6 +996,7 @@ main() {
   require_tools || { print_summary; return $?; }
   load_budgets
   bench_build_release_agent "$AGENT_DIR"
+  setup_sandbox || { record_hard "sandbox setup failed"; print_summary; return 1; }
 
   scenario_prompt_latency
   scenario_script_segments

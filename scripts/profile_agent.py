@@ -74,6 +74,10 @@ class Sandbox:
             XDG_RUNTIME_DIR=str(root / "run"),
             GPY_AGENT_SOCKET_PATH=str(self.socket),
         )
+        self.run(
+            [bin_dir / "gpy", "setup", "--shell", "bash", "--non-interactive", "--from", base.REPO],
+            check=True,
+        )
         self.pid = None
         self.started = False
 

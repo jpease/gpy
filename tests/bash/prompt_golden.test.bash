@@ -100,24 +100,49 @@ golden() {
     fi
 }
 
+CACHE="$XDG_CACHE_HOME/gpy/instant-prompts"
+
+# NAME: have the agent apply the config just written, then delete the git
+# entries of its instant-prompt cache. A reload re-renders a repository's
+# entries only while a registered shell is in it, which this test's shell
+# never is when it reloads, and `gpy prompt` draws an entry it finds without
+# asking the agent. An entry's name does not say which theme rendered it and
+# its mtime moves without a render, so only an entry written after the
+# deletion is known to come from the new config.
+apply_config() {
+    "$SHELL_E2E_AGENT_BIN" config reload >/dev/null 2>&1 ||
+        fail "$1: the agent did not apply the config"
+    [[ ! -d $CACHE ]] || find "$CACHE" -type f -name '*.git*' -exec rm -f {} +
+}
+
+# One git colour entry per shell; the agent writes all three whenever it
+# renders the git segment.
+git_entries_written() {
+    local entries
+    entries="$(find "$CACHE" -type f -name '*.git_bg.none.*' 2>/dev/null | wc -l)"
+    ((entries >= 3))
+}
+
+# NAME WHERE: draw each shell's prompt once. In the repository the first one
+# finds no git entry (`apply_config`) and asks the agent, which renders the
+# entries of all three shells; wait for them, so that each golden is drawn
+# from the cache.
 warm() {
     local shell
     for shell in bash zsh fish; do render "$shell" 0 "" >/dev/null; done
-    marker() {
-        ls "$XDG_CACHE_HOME"/gpy/instant-prompts/*.git_bg.none.* >/dev/null 2>&1
-    }
-    shell_e2e_poll 5 marker
-    sleep 1
+    [[ $2 == repo ]] || return 0
+    shell_e2e_poll 5 git_entries_written ||
+        fail "$1-$2: the agent wrote no git entries after the reload"
 }
 
 for theme in default text starship pills scripts; do
     segments=$SEGMENTS
     [[ $theme == scripts ]] && segments='"pseg", "directory", "pvar", "git"'
     write_config "$theme" "$segments"
-    "$SHELL_E2E_AGENT_BIN" config reload >/dev/null 2>&1
+    apply_config "$theme"
     for where in repo plain; do
         if [[ $where == repo ]]; then cd "$SHELL_E2E_REPO" || exit 1; else cd "$HOME/plain" || exit 1; fi
-        warm
+        warm "$theme" "$where"
         for shell in bash zsh fish; do
             golden "$theme-$where-success" "$shell" 0 ""
             golden "$theme-$where-failure" "$shell" 1 ""
@@ -127,10 +152,10 @@ for theme in default text starship pills scripts; do
 done
 
 write_config default "$SEGMENTS" 'show_icons = false'
-"$SHELL_E2E_AGENT_BIN" config reload >/dev/null 2>&1
+apply_config default-noicons
 for where in repo plain; do
     if [[ $where == repo ]]; then cd "$SHELL_E2E_REPO" || exit 1; else cd "$HOME/plain" || exit 1; fi
-    warm
+    warm default-noicons "$where"
     for shell in bash zsh fish; do
         golden "default-noicons-$where-success" "$shell" 0 ""
         golden "default-noicons-$where-failure" "$shell" 1 ""

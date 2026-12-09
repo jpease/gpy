@@ -7,10 +7,13 @@
 //! entering `render` (fork, exec, dynamic loading, argument parsing), split
 //! at `main` entry into `spawn_us` (before `main`) and `args_us` (argument
 //! parsing up to `render`);
-//! `total_us` runs from there to the end of `render`. Disabled, every call is
+//! `total_us` runs from there to the end of `render`. The process-wide
+//! [`crate::profiling::tally`] follows as `<name>_us` and `<name>_calls`
+//! (`theme_resolve` and `theme_parse` within `theme_load`, `plugin_discovery`
+//! within whichever phase ran it). Disabled, every call is
 //! a branch on `None`: no clock read, no allocation.
 
-use crate::profiling::is_profile_enabled;
+use crate::profiling::{TallyTotal, is_profile_enabled};
 use std::cell::RefCell;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -61,7 +64,7 @@ impl Run {
         }
     }
 
-    fn line(&self, shell: &str, pid: u32) -> String {
+    fn line(&self, shell: &str, pid: u32, tally: &[TallyTotal]) -> String {
         let mut parts = vec![
             format!("ts_us={}", self.started_us),
             format!("shell={shell}"),
@@ -89,6 +92,11 @@ impl Run {
                 .iter()
                 .map(|(name, elapsed)| format!("{name}_us={}", micros(*elapsed))),
         );
+        for total in tally {
+            let name = total.span.name();
+            parts.push(format!("{name}_us={}", total.elapsed_us));
+            parts.push(format!("{name}_calls={}", total.calls));
+        }
         parts.extend(
             self.tags
                 .borrow()
@@ -147,7 +155,7 @@ impl Phases {
     /// Write this prompt's line to the profile log.
     pub(super) fn finish(&self, shell: &str, pid: u32) {
         if let Some(run) = &self.run {
-            crate::debug::append_profile_line(&run.line(shell, pid));
+            crate::debug::append_profile_line(&run.line(shell, pid, &crate::profiling::tally()));
         }
     }
 }
@@ -173,7 +181,7 @@ mod tests {
         ]);
         run.tags.borrow_mut().push(("git", "stale"));
 
-        let line = run.line("zsh", 42);
+        let line = run.line("zsh", 42, &[]);
 
         assert_eq!(field(&line, "ipc_wait_us"), Some("1000"));
         assert_eq!(field(&line, "render_us"), Some("10"));
@@ -181,6 +189,35 @@ mod tests {
         assert_eq!(field(&line, "shell"), Some("zsh"));
         assert_eq!(field(&line, "pid"), Some("42"));
         assert_eq!(field(&line, "startup_us"), None);
+    }
+
+    #[test]
+    fn tallied_spans_follow_the_phases_with_their_calls() {
+        use crate::profiling::Tallied;
+        let run = Run::new(None);
+        run.spans
+            .borrow_mut()
+            .push(("theme_load", Duration::from_micros(900)));
+        let tally = [
+            TallyTotal {
+                span: Tallied::PluginDiscovery,
+                elapsed_us: 0,
+                calls: 0,
+            },
+            TallyTotal {
+                span: Tallied::ThemeResolve,
+                elapsed_us: 700,
+                calls: 2,
+            },
+        ];
+
+        let line = run.line("bash", 1, &tally);
+
+        assert_eq!(field(&line, "theme_load_us"), Some("900"));
+        assert_eq!(field(&line, "plugin_discovery_us"), Some("0"));
+        assert_eq!(field(&line, "plugin_discovery_calls"), Some("0"));
+        assert_eq!(field(&line, "theme_resolve_us"), Some("700"));
+        assert_eq!(field(&line, "theme_resolve_calls"), Some("2"));
     }
 
     #[test]
@@ -201,7 +238,7 @@ mod tests {
             run.spawn_us.zip(run.args_us).map(|(a, b)| a + b),
             Some(startup)
         );
-        let line = run.line("bash", 1);
+        let line = run.line("bash", 1, &[]);
         assert_eq!(field(&line, "spawn_us"), Some("999"));
         assert!(field(&line, "args_us").is_some());
 
