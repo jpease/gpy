@@ -28,9 +28,14 @@ Observed counts varied by up to about 0.5% between runs; the cause has not
 been established.
 `prompt_binary_size.max_bytes` and `prompt_instructions.max_instructions` in
 `benchmarks/perf-budgets.json` are hard ceilings without the shared-runner
-`measurement_variance_percent` headroom. Targets record the Linux baseline;
-size maxima round up to 64 KiB plus 128 KiB, instruction maxima round up
-to 10,000 after adding 5%.
+`measurement_variance_percent` headroom. Targets record the baseline measured
+on the `ubuntu-latest` runner (an emulated amd64 container on an arm64 Mac
+counted about 10% more instructions, so local Docker figures are not
+comparable). The size maximum is the baseline plus 32 KiB: making language
+detection reachable from `gpy prompt` again adds about 47 KB and fails it,
+while adding no instructions outside a repository. A change that needs more
+room raises the maximum in the same pull request. The instruction maximum is
+the baseline plus 5%, rounded up to 10,000.
 
 `--ci` enforces the maxima in the PR performance job and `just bench-ci`.
 Install `valgrind` and `jq` on Linux; missing Valgrind fails Linux CI.
