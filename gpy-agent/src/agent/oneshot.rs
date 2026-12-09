@@ -283,33 +283,16 @@ fn warn_theme_fallback(config: &Config, error: &crate::Error) {
     );
 }
 
-/// Why the `default` theme stands in for the configured one, when it does.
-/// Kept by a caller that loads the theme before it knows whether a oneshot
-/// will render with it, so the warning is raised only when one does.
-#[cfg(unix)]
-#[derive(Debug, Default)]
-pub(crate) struct ThemeFallback(Option<crate::Error>);
-
-#[cfg(unix)]
-impl ThemeFallback {
-    /// Raise the warning a oneshot request raises for the fallback, if any.
-    pub(crate) fn warn(&self, config: &Config) {
-        if let Some(error) = &self.0 {
-            warn_theme_fallback(config, error);
-        }
-    }
-}
-
-/// The theme [`render_git`] renders with: the configured one, else the
-/// `default` one with the reason it stands in.
+/// The theme a `gpy prompt` renders with: the configured one, else the
+/// `default` one, with the same warning a oneshot raises for the fallback.
+/// `gpy prompt` loads it before it knows which path draws the prompt, and
+/// every path renders with it, so the warning is raised here, once per prompt.
 ///
 /// # Errors
 /// Returns an error if neither the configured nor the `default` theme loads.
 #[cfg(unix)]
-pub(crate) fn configured_theme(config: &Config) -> Result<(ThemeConfig, ThemeFallback)> {
-    let mut failure = None;
-    let theme = theme_or_default(config, |error| failure = Some(error))?;
-    Ok((theme, ThemeFallback(failure)))
+pub(crate) fn configured_theme(config: &Config) -> Result<ThemeConfig> {
+    theme_or_default(config, |error| warn_theme_fallback(config, &error))
 }
 
 /// The chain position a oneshot request asks for.
@@ -358,8 +341,9 @@ mod tests {
         config.ui.theme =
             ThemeName::new(MISSING_THEME.to_owned()).expect("the name is a safe theme name");
 
-        let (theme, fallback) =
-            super::configured_theme(&config).expect("the default theme must stand in");
+        let (theme, lines) = crate::debug::capture_warnings(|| {
+            super::configured_theme(&config).expect("the default theme must stand in")
+        });
 
         let default_theme = super::load_theme("default").expect("the default theme loads");
         assert_eq!(
@@ -368,7 +352,6 @@ mod tests {
             "the fallback must be the `default` theme"
         );
 
-        let ((), lines) = crate::debug::capture_warnings(|| fallback.warn(&config));
         let [warning] = lines.as_slice() else {
             panic!("expected exactly one warning, got {lines:?}");
         };
@@ -385,12 +368,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn configured_theme_carries_no_warning_when_the_configured_theme_loads() {
+    fn configured_theme_raises_no_warning_when_the_configured_theme_loads() {
         let config = crate::config::Config::default();
 
-        let (result, lines) = crate::debug::capture_warnings(|| {
-            super::configured_theme(&config).map(|(_theme, fallback)| fallback.warn(&config))
-        });
+        let (result, lines) = crate::debug::capture_warnings(|| super::configured_theme(&config));
 
         result.expect("the default theme loads");
         assert!(lines.is_empty(), "no fallback, no warning: {lines:?}");

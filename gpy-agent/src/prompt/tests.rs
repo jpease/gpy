@@ -25,7 +25,6 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         link: Link::new(false, 1),
         config: &config,
         theme,
-        theme_fallback: crate::agent::oneshot::ThemeFallback::default(),
         palette: Palette::default(),
         vars,
         args: PromptArgs {

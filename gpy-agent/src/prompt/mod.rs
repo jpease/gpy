@@ -154,7 +154,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     } else {
         session.script_duration(args.duration_ms)
     };
-    let (theme, theme_fallback) = phases
+    let theme = phases
         .time("theme_load", || oneshot::configured_theme(&config))
         .inspect_err(|_| phases.finish(dialect.request_shell(), args.pid))?;
     let (palette, vars) = phases.time("palette", || {
@@ -198,7 +198,6 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         link: Link::new(enabled, args.pid),
         config: &config,
         theme: &theme,
-        theme_fallback,
         palette,
         vars,
         args,
@@ -273,8 +272,6 @@ struct Render<'a> {
     link: Link,
     config: &'a Config,
     theme: &'a ThemeConfig,
-    /// Why `theme` is the `default` one, for the oneshot's warning.
-    theme_fallback: oneshot::ThemeFallback,
     palette: Palette,
     vars: ShellVars,
     args: PromptArgs,
@@ -669,7 +666,6 @@ impl Render<'_> {
             success: None,
         };
         let lap = self.phases.start();
-        self.theme_fallback.warn(self.config);
         let result = oneshot::render_git(&request, self.config, self.theme, self.palette.clone());
         self.phases.stop("oneshot", lap);
         Drawn {
