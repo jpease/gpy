@@ -103,25 +103,30 @@ struct GitStatusJob {
 /// Write the instant-prompt cache for `status` and repaint live shells only when
 /// the rendered output changed. `prev_bg` is `None` for background work.
 ///
+/// Rendered with the inputs current at write time, the config of the latest
+/// reload included, which its manager stores only once that reload returns;
+/// see [`InstantPromptCache::publish_git`](crate::cache::InstantPromptCache::publish_git).
 /// A suppression left by an exclusion that has since lapsed is released when
-/// the config, read here at write time, enables `git_root`; an exclusion a
-/// reload applied meanwhile keeps it.
+/// that config enables `git_root`; an exclusion a reload applied meanwhile
+/// keeps it.
 pub(super) fn publish_and_repaint(
     deps: &RenderDeps,
     git_root: &Path,
     status: &git::RepositoryStatus,
     prev_bg: Option<&str>,
 ) {
-    let config = deps.config_manager.get();
-    let theme = deps.theme_manager.get();
-    let palette = deps.palette_cache.get();
-
+    let config = deps.instant_cache.render_config(deps.config_manager.get());
     if config.git_enabled_for(git_root) {
         deps.instant_cache.release_git_suppression_for(git_root);
     }
-    let result = deps
-        .instant_cache
-        .write_git(git_root, status, &config, &theme, prev_bg, &palette);
+    let result = deps.instant_cache.publish_git(
+        git_root,
+        status,
+        &config,
+        &deps.theme_manager,
+        &deps.palette_cache,
+        prev_bg,
+    );
     notify_if_changed(deps, git_root, result, "git");
 }
 

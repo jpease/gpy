@@ -326,9 +326,11 @@ pub(in crate::agent) fn handle_config_reload(
     let refresh_required =
         theme_changed || palette_changed || config_refresh_required(old_config, new_config);
 
-    // Re-render cached data with the new theme before the doorbell to avoid flicker.
-    // No synchronous detection on this path.
+    // Re-render cached data with the new theme before the doorbell to avoid
+    // flicker, under the gate a theme reload re-renders under, so the two
+    // never interleave. No synchronous detection on this path.
     if refresh_required {
+        let _announcing = ctx.announce_gate.lock_or_recover();
         regenerate_instant_caches_for_theme_change(ctx, new_config);
     }
     if disable_watcher {
@@ -357,7 +359,9 @@ pub(in crate::agent) fn handle_theme_reload(ctx: &AgentContext, reload: &dyn Fn(
     if !reload() {
         return;
     }
-    let config = ctx.config_manager.get();
+    // The latest config reload's config, which its manager stores only once
+    // that reload returns.
+    let config = ctx.instant_cache.render_config(ctx.config_manager.get());
     adopt_disk_palette(ctx, &config);
     regenerate_instant_caches_for_theme_change(ctx, &config);
     ctx.registry.notify_reload();
@@ -412,10 +416,17 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 /// it, or it has no cached status): its entries carry the old rendering, and
 /// `gpy prompt` would draw them without asking for as long as they are fresh.
 ///
+/// Begins a render epoch with `config` first
+/// ([`InstantPromptCache::begin_render_epoch`](crate::cache::InstantPromptCache::begin_render_epoch)),
+/// so a refresh that read its render inputs earlier renders again with these
+/// instead of writing over this pass. Callers hold
+/// [`AgentContext::announce_gate`].
+///
 /// Renders both the context-free fallback and the new theme's `prev_bg` token the
 /// shell will send. Language rendering runs version detection, so it is deferred
 /// to a background job rather than blocking the reload handler.
 pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, config: &Config) {
+    ctx.instant_cache.begin_render_epoch(config);
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
     // prev_bg for git under the new theme: the directory segment drawn before it.

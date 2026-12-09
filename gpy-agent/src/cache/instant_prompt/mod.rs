@@ -7,6 +7,7 @@
 //! the [`PromptDialect::cache_ext`]. The `git_bg` variant holds the colour the git
 //! pill leaves for the next chevron, in the dialect's shell spelling.
 
+mod epoch;
 pub(crate) mod files;
 mod key;
 mod name;
@@ -26,6 +27,7 @@ use crate::template::{Color, Palette, parse_color};
 use crate::theme::export::resolve_shell_color;
 use crate::theme::{GitState, ThemeConfig};
 use crate::{Error, Result};
+use epoch::{GitRendering, RenderEpoch};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
 use name::{
@@ -62,10 +64,13 @@ struct Written {
     tick: u64,
 }
 
-/// Write records plus the tick counter that orders them for eviction.
+/// Write records plus the tick counter that orders them for eviction, and
+/// the render epoch checked git writes must belong to.
 struct LastWritten {
     entries: HashMap<String, Written>,
     tick: u64,
+    /// Here so that checking a write against it and making the write are one step.
+    epoch: RenderEpoch,
 }
 
 impl LastWritten {
@@ -120,6 +125,7 @@ impl InstantPromptCache {
             last_written: Mutex::new(LastWritten {
                 entries: HashMap::new(),
                 tick: 0,
+                epoch: RenderEpoch::default(),
             }),
             seen_contexts: RwLock::new(SeenContexts {
                 entries: HashMap::new(),
@@ -206,8 +212,10 @@ impl InstantPromptCache {
         Ok(Self::with_dir(cache_dir))
     }
 
-    /// Write every git variant, dialect and known `prev_bg` context; returns
-    /// `true` when any content changed.
+    /// Write every git variant, dialect and known `prev_bg` context rendered
+    /// with exactly these inputs; returns `true` when any content changed.
+    /// Unchecked against the render epoch, so for a reload's re-render, which
+    /// owns the current epoch; a refresh publishes through [`Self::publish_git`].
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails.
     pub fn write_git(
@@ -219,20 +227,13 @@ impl InstantPromptCache {
         prev_bg: Option<&str>,
         palette: &Palette,
     ) -> Result<bool> {
-        let key = path_to_cache_key(&find_project_root(path));
-        let rendered = if config.git.show_upstream {
-            status.clone()
-        } else {
-            status.clone().without_upstream()
+        let rendering = GitRendering {
+            generation: None,
+            config,
+            theme,
+            palette,
         };
-        // Before the variants: a shell woken by their write finds the colour.
-        let bg_changed = self.write_git_bg(&key, &rendered, theme, palette);
-        let response = Response::RepositoryStatus(rendered);
-        let variants_changed =
-            self.write_variants(&key, CacheKind::Git, prev_bg, |position, prev_bg_color| {
-                render_all_dialects(&response, config, theme, palette, position, prev_bg_color)
-            })?;
-        Ok(bg_changed || variants_changed)
+        self.write_git_as(path, status, &rendering, prev_bg)
     }
 
     /// Record the background the git pill of `rendered` is drawn with, per
@@ -242,10 +243,10 @@ impl InstantPromptCache {
         &self,
         key: &str,
         rendered: &RepositoryStatus,
-        theme: &ThemeConfig,
-        palette: &Palette,
+        rendering: &GitRendering<'_>,
     ) -> bool {
-        let bg = theme
+        let bg = rendering
+            .theme
             .segments
             .git
             .get_bg_color(GitState::from_status(rendered));
@@ -263,7 +264,8 @@ impl InstantPromptCache {
                 token: NO_PREV_BG_TOKEN,
                 dialect,
             };
-            match self.write_cache_file(&name, &resolve_shell_color(shell, palette, bg)) {
+            let color = resolve_shell_color(shell, rendering.palette, bg);
+            match self.write_cache_file(&name, &color, rendering.generation) {
                 Ok(wrote) => changed |= wrote,
                 Err(e) => debug_log!("cache", "Could not write git background cache: {e}"),
             }
@@ -367,15 +369,21 @@ impl InstantPromptCache {
             languages: languages.to_vec(),
         };
         let key = path_to_cache_key(&find_project_root(path));
-        self.write_variants(&key, CacheKind::Lang, prev_bg, |position, prev_bg_color| {
-            render_all_dialects(&response, config, theme, palette, position, prev_bg_color)
-        })
+        self.write_variants(
+            &key,
+            CacheKind::Lang,
+            prev_bg,
+            None,
+            |position, prev_bg_color| {
+                render_all_dialects(&response, config, theme, palette, position, prev_bg_color)
+            },
+        )
     }
 
     /// Write `kind`'s cache for the project keyed `key` in every position, as
     /// `render` renders it, for each known `prev_bg` context: background
-    /// writers pass `None` but must refresh them all. Returns `true` when any
-    /// content changed.
+    /// writers pass `None` but must refresh them all. `generation` is checked
+    /// as in [`Self::write_cache_file`]. Returns `true` when any content changed.
     /// # Errors
     /// Returns the first render or write error when no file was written;
     /// errors beside a successful write are logged.
@@ -384,6 +392,7 @@ impl InstantPromptCache {
         key: &str,
         kind: CacheKind,
         prev_bg: Option<&str>,
+        generation: Option<u64>,
         render: impl Fn(SegmentPosition, Option<Color>) -> Result<DialectPrompts>,
     ) -> Result<bool> {
         let mut wrote_any = false;
@@ -417,7 +426,7 @@ impl InstantPromptCache {
                         token: &token,
                         dialect,
                     };
-                    match self.write_cache_file(&name, &prompt) {
+                    match self.write_cache_file(&name, &prompt, generation) {
                         Ok(wrote) => {
                             wrote_any |= wrote;
                             on_disk = true;
@@ -448,7 +457,7 @@ impl InstantPromptCache {
     /// next write.
     fn write_lang_markers(&self, key: &str) {
         for dialect in PromptDialect::ALL {
-            if let Err(e) = self.write_cache_file(&lang_marker(key, dialect), "") {
+            if let Err(e) = self.write_cache_file(&lang_marker(key, dialect), "", None) {
                 debug_log!(
                     "cache",
                     "Could not write instant cache presence marker: {e}"
@@ -567,10 +576,17 @@ impl InstantPromptCache {
             .retain(|_key, root| !enabled(root));
     }
 
-    /// Atomically write a cache file unless already current; returns `true` if written.
+    /// Atomically write a cache file unless already current; returns `true` if
+    /// written. With a `generation`, a write rendered in another render epoch
+    /// than the current one is skipped (see [`RenderEpoch`]).
     /// # Errors
     /// Returns an error if the cache file cannot be written.
-    fn write_cache_file(&self, name: &CacheFileName<'_>, content: &str) -> Result<bool> {
+    fn write_cache_file(
+        &self,
+        name: &CacheFileName<'_>,
+        content: &str,
+        generation: Option<u64>,
+    ) -> Result<bool> {
         let tail = name.tail();
         let map_key = format!("{}.{tail}", name.key);
         let (dir, file_name) = cache_file_parts(&self.cache_dir, name.key, &tail);
@@ -583,6 +599,9 @@ impl InstantPromptCache {
         // Held across check, touch, write and record so the record equals disk.
         let mut cache = self.last_written.lock_or_recover();
         if name.kind.is_git() && self.suppressed_git.lock_or_recover().contains_key(name.key) {
+            return Ok(false);
+        }
+        if generation.is_some_and(|read_in| read_in != cache.epoch.generation) {
             return Ok(false);
         }
         if cache
@@ -731,6 +750,8 @@ fn render_all_dialects(
         .collect()
 }
 
+#[cfg(test)]
+mod epoch_tests;
 #[cfg(test)]
 mod git_bg_tests;
 #[cfg(all(test, unix))]
