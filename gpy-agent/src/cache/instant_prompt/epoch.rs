@@ -56,6 +56,17 @@ use std::sync::Arc;
 /// ([`InstantPromptCache::adopt_render_config`]), including one that changes
 /// nothing rendered and so begins no epoch, so the epoch's config is never
 /// older than the manager's.
+///
+/// The same config decides whether a repository's git entries may be
+/// written at all ([`Config::git_enabled_for`]): a reload suppresses only
+/// the repositories shells are in, and a writer admitted under the old
+/// config (a status job for a repository no shell is in) would otherwise
+/// publish a repository the reload excludes. A writer checks it for each
+/// attempt, against the epoch that attempt took. A reload that changes
+/// which repositories are enabled adopts its config before it begins its
+/// epoch, so an attempt that took an earlier epoch and passed the check
+/// writes only until that epoch begins; the reload's cleanup then deletes
+/// what it wrote, and its next attempt takes the new epoch and its config.
 #[derive(Clone, Default)]
 pub(super) struct RenderEpoch {
     /// Advanced by each [`InstantPromptCache::begin_render_epoch`].
@@ -180,6 +191,8 @@ impl InstantPromptCache {
     /// any content. A reload that re-renders meanwhile makes it render again
     /// with that reload's inputs ([`RenderEpoch`]); a status the status cache
     /// replaced meanwhile makes it render the newer one ([`CachedStatus`]).
+    /// Writes nothing while that config does not enable git for `path`, the
+    /// repository root ([`Config::git_enabled_for`]).
     ///
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails.
@@ -212,11 +225,15 @@ impl InstantPromptCache {
         let mut status = Cow::Borrowed(cached.status);
         loop {
             let epoch = self.render_epoch();
+            let render_config = epoch.config.as_deref().unwrap_or(config);
+            if !render_config.git_enabled_for(path) {
+                return Ok(false);
+            }
             let (theme, palette) = read_inputs();
             let rendering = GitRendering {
                 generation: Some(epoch.generation),
                 newest: Some(cached.newest),
-                config: epoch.config.as_deref().unwrap_or(config),
+                config: render_config,
                 theme: &theme,
                 palette: &palette,
             };

@@ -141,7 +141,10 @@ pub(super) fn git_refresh_required(
         || old_stash_enabled != new_stash_enabled
 }
 
-/// Detection-time fields are excluded; `filter` is render-time and included.
+/// Detection-time fields (`cache_ttl_hours`, `detection_mode`) are excluded.
+/// `filter` and `confidence_threshold` are render-time: they select among
+/// the languages already detected when the entries render
+/// (`select_display_languages`), so they are included.
 pub(super) fn language_refresh_required(
     old: &crate::config::LanguageSettings,
     new: &crate::config::LanguageSettings,
@@ -153,7 +156,7 @@ pub(super) fn language_refresh_required(
         display: old_display,
         filter: old_filter,
         detection_mode: _old_detection_mode,
-        confidence_threshold: _old_confidence_threshold,
+        confidence_threshold: old_confidence_threshold,
         icons: old_icons,
     } = old;
     let crate::config::LanguageSettings {
@@ -163,7 +166,7 @@ pub(super) fn language_refresh_required(
         display: new_display,
         filter: new_filter,
         detection_mode: _new_detection_mode,
-        confidence_threshold: _new_confidence_threshold,
+        confidence_threshold: new_confidence_threshold,
         icons: new_icons,
     } = new;
 
@@ -171,6 +174,7 @@ pub(super) fn language_refresh_required(
         || old_enabled_languages != new_enabled_languages
         || old_display != new_display
         || old_filter != new_filter
+        || old_confidence_threshold != new_confidence_threshold
         || old_icons != new_icons
 }
 

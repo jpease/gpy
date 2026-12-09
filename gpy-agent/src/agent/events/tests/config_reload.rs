@@ -426,9 +426,8 @@ fn agent_live_updates_change_triggers_refresh_required() {
 
 /// A config reload that changes nothing rendered begins no render epoch but
 /// must still become the render config: the manager stores it, and a later
-/// theme reload re-renders with the render config (its language caches
-/// with the new `language.confidence_threshold`, say), so an older one left
-/// there would undo it.
+/// theme reload re-renders with the render config, so an older one left
+/// there would undo the reload's changes.
 #[test]
 #[serial_test::serial(global_ttl)]
 fn every_accepted_config_reload_becomes_the_render_config() {
@@ -448,22 +447,115 @@ fn every_accepted_config_reload_becomes_the_render_config() {
     let original = Config::default();
     let mut rendered = original.clone();
     rendered.ui.show_icons = !original.ui.show_icons;
-    let mut threshold = rendered.clone();
-    threshold.language.confidence_threshold =
-        crate::config::types::ConfidenceThreshold::new(0.5).expect("valid threshold");
+    let mut timeout = rendered.clone();
+    timeout.git.timeout_seconds =
+        crate::config::types::GitTimeout::new(rendered.git.timeout_seconds.get() + 1)
+            .expect("valid git timeout");
     assert!(
         config_refresh_required(&original, &rendered)
-            && !config_refresh_required(&rendered, &threshold),
+            && !config_refresh_required(&rendered, &timeout),
         "control: only the first reload changes what is rendered"
     );
 
     reload(&original, &rendered);
-    reload(&rendered, &threshold);
+    reload(&rendered, &timeout);
 
     let render_config = ctx.instant_cache.render_config(Arc::new(original));
     assert_eq!(
-        render_config.language.confidence_threshold, threshold.language.confidence_threshold,
+        render_config.git.timeout_seconds, timeout.git.timeout_seconds,
         "the render config must be the latest accepted one"
     );
-    assert_eq!(render_config.ui.show_icons, threshold.ui.show_icons);
+    assert_eq!(render_config.ui.show_icons, timeout.ui.show_icons);
+}
+
+/// `language.confidence_threshold` selects among the detected languages when
+/// the entries render, so a reload changing only it re-renders the language
+/// entries of a project a shell is in with the new selection, and rings the
+/// doorbell so the shell redraws them.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(global_ttl)]
+fn a_confidence_threshold_reload_rerenders_language_entries() {
+    use crate::agent::events::reload::regen_language_caches;
+    use crate::language::DetectedLanguage;
+    use crate::language::display::background_display_info;
+
+    let (_tmp, repo) = create_temp_repo();
+    let cache_tmp = tempdir().expect("cache dir");
+    let mut ctx = make_hermetic_ctx(cache_tmp.path());
+    let rings = count_rings(&mut ctx);
+    ctx.registry
+        .register(std::process::id(), Some(repo.clone()));
+    let detected = vec![
+        DetectedLanguage {
+            name: "rust".to_owned(),
+            confidence: 1.0,
+            file_count: 3,
+            total_bytes: 384,
+        },
+        DetectedLanguage {
+            name: "python".to_owned(),
+            confidence: 0.4,
+            file_count: 1,
+            total_bytes: 128,
+        },
+    ];
+    ctx.language_cache.set(&repo, detected.clone());
+    let mut original = Config::default();
+    // Cached data only: no version probe runs.
+    original.language.show_versions = false;
+    let mut raised = original.clone();
+    raised.language.confidence_threshold =
+        crate::config::types::ConfidenceThreshold::new(0.9).expect("valid threshold");
+
+    let theme = ctx.theme_manager.get();
+    let selected =
+        |config: &Config| background_display_info(&detected, &theme, &config.language, &repo);
+    let (before, after) = (selected(&original), selected(&raised));
+    assert!(
+        before.len() == 2 && after.len() == 1,
+        "control: the raised threshold drops python: {before:?} -> {after:?}"
+    );
+    assert!(
+        regen_language_caches(&ctx, &repo, &repo, &original),
+        "control: the entries exist before the reload"
+    );
+
+    let rung_before = rung(&rings);
+    // The language job is spawned on this runtime's blocking pool; dropping
+    // the runtime waits for it.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let entered = runtime.enter();
+    handle_config_reload(
+        &ctx,
+        &Arc::new(Mutex::new(None)),
+        WatcherConfig::default(),
+        true,
+        &original,
+        &raised,
+    )
+    .expect("config reload should succeed");
+    drop(entered);
+    drop(runtime);
+
+    assert!(
+        rung(&rings) > rung_before,
+        "a confidence_threshold reload must ring the doorbell"
+    );
+    let palette = ctx.palette_cache.get();
+    let rewrite_with = |languages: &[crate::ipc::LanguageInfo], config: &Config| {
+        ctx.instant_cache
+            .write_language_variants(&repo, languages, config, &theme, None, &palette)
+            .expect("write language cache")
+    };
+    assert!(
+        !rewrite_with(&after, &raised),
+        "the reload must re-render the entries with the raised threshold's selection"
+    );
+    assert!(
+        rewrite_with(&before, &original),
+        "control: the two selections render differently"
+    );
 }

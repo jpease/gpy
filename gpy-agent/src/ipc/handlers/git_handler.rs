@@ -138,9 +138,12 @@ struct GitStatusJob {
 /// see [`InstantPromptCache::publish_git`](crate::cache::InstantPromptCache::publish_git).
 /// Written only while `git_cache` still holds the status rendered: one a
 /// watcher refresh or another job replaced meanwhile never lands after the
-/// newer one, which is rendered instead ([`CachedStatus`]). A suppression
-/// left by an exclusion that has since lapsed is released when that config
-/// enables `git_root`; an exclusion a reload applied meanwhile keeps it.
+/// newer one, which is rendered instead ([`CachedStatus`]). Nothing is
+/// written while that config excludes `git_root`, which covers a job a
+/// request started under the config a reload has since replaced. A
+/// suppression left by an exclusion that has since lapsed is released when
+/// that config enables `git_root`; an exclusion a reload applied meanwhile
+/// keeps it.
 pub(super) fn publish_and_repaint(
     deps: &RenderDeps,
     git_cache: &GitStatusCache,
@@ -1089,6 +1092,54 @@ mod tests {
         assert!(
             !git_cache_files(&cache_dir).is_empty(),
             "an enabled repository must publish its git segment again"
+        );
+    }
+
+    /// A status job admitted under the old config (no shell is in its
+    /// repository, so the reload neither re-renders nor suppresses it) can
+    /// publish after a reload that excludes the repository has adopted its
+    /// config and deleted the entries it did not re-render, while the
+    /// manager still holds the old config. The reload's config refuses the
+    /// write, so no file outlives the exclusion.
+    #[test]
+    fn a_job_publishing_after_a_reload_excluded_its_repository_writes_nothing() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let cache_dir = temp_dir.path().join("instant");
+        let handler = handler_caching_in(&cache_dir, crate::config::Config::default());
+        let repo = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+        let git_root = std::fs::canonicalize(&repo).expect("canonical repo");
+        let scanned = status(1);
+        let cache = &handler.git_cache;
+        cache.set_canonical(&git_root, scanned.clone(), HashMap::new());
+        publish_and_repaint(&handler.render, cache, &git_root, &scanned, None);
+        assert!(
+            !git_cache_files(&cache_dir).is_empty(),
+            "control: the repository publishes under the old config"
+        );
+
+        // What `handle_config_reload` does before it returns when no shell
+        // is in the repository.
+        let mut excluding = crate::config::Config::default();
+        excluding.git.skip_paths = vec![git_root.to_string_lossy().into_owned()];
+        let instant_cache = &handler.render.instant_cache;
+        instant_cache.adopt_render_config(&excluding);
+        instant_cache.begin_render_epoch();
+        instant_cache.remove_git_rendered_before_epoch();
+        assert!(
+            handler
+                .render
+                .config_manager
+                .get()
+                .git_enabled_for(&git_root),
+            "control: the manager still holds the old config"
+        );
+
+        publish_and_repaint(&handler.render, cache, &git_root, &scanned, None);
+        assert_eq!(
+            git_cache_files(&cache_dir),
+            Vec::<String>::new(),
+            "a repository the reload excludes must not get git files"
         );
     }
 
