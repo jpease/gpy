@@ -1,6 +1,7 @@
 //! IPC handler for language detection requests; detection lives in [`crate::language`].
 
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
+use crate::config::Config;
 use crate::git::cache::GitStatusCache;
 use crate::ipc::single_flight::{JobGuard, SharedJob, SingleFlight};
 use crate::ipc::{LanguageInfo, Response};
@@ -8,6 +9,7 @@ use crate::language::DetectionCache;
 use crate::language::detection_cache::LANGUAGE_REFRESH_INTERVAL;
 use crate::language::display::{DisplayRequest, Versions, background_display_info, display_info};
 use crate::language::venv::PythonVenv;
+use crate::theme::ThemeConfig;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -147,8 +149,32 @@ impl LanguageHandler {
         };
 
         // Refresh the instant cache and repaint other live shells on change.
+        // The reply's entries are reused only when the inputs current at
+        // write time are the very ones they were computed from; otherwise (a
+        // reload landed, or an earlier config reload's config is the one
+        // rendered with) they are computed again from the cached versions.
         if !published {
-            Self::publish_languages(&self.render, cache_path, &languages, prev_bg);
+            Self::publish_languages(
+                &self.render,
+                cache_path,
+                prev_bg,
+                &config,
+                |render_config, render_theme| {
+                    if std::ptr::eq(render_config, Arc::as_ptr(&config))
+                        && std::ptr::eq(render_theme, Arc::as_ptr(&theme))
+                    {
+                        return languages.clone();
+                    }
+                    let display = DisplayRequest::new(
+                        &detected_languages,
+                        render_theme,
+                        &render_config.language,
+                    )
+                    .with_cwd(Some(&repo_root))
+                    .with_venv(python_venv.as_ref());
+                    display_info(&display, Versions::Settled).unwrap_or_default()
+                },
+            );
         }
 
         Ok(Response::Language { languages })
@@ -181,16 +207,18 @@ impl LanguageHandler {
             started = true;
             spawn_detached(move || {
                 let config = render.config_manager.get();
-                let theme = render.theme_manager.get();
-                let request = DisplayRequest::new(&detected_owned, &theme, &config.language)
-                    .with_cwd(Some(&repo_root_owned))
-                    .with_venv(python_venv_owned.as_ref());
-                let languages = display_info(&request, Versions::Probe).unwrap_or_default();
                 Self::publish_languages(
                     &render,
                     &cache_path_owned,
-                    &languages,
                     prev_bg_owned.as_deref(),
+                    &config,
+                    |render_config, theme| {
+                        let display =
+                            DisplayRequest::new(&detected_owned, theme, &render_config.language)
+                                .with_cwd(Some(&repo_root_owned))
+                                .with_venv(python_venv_owned.as_ref());
+                        display_info(&display, Versions::Probe).unwrap_or_default()
+                    },
                 );
                 guard.finish(());
             });
@@ -275,27 +303,39 @@ impl LanguageHandler {
         cache_path: &Path,
         detected: &[crate::language::DetectedLanguage],
     ) {
-        let config = deps.config_manager.get();
-        let theme = deps.theme_manager.get();
         // No request context, so prev_bg is None.
-        let languages = background_display_info(detected, &theme, &config.language, repo_root);
-        Self::publish_languages(deps, cache_path, &languages, None);
+        Self::publish_languages(
+            deps,
+            cache_path,
+            None,
+            &deps.config_manager.get(),
+            |render_config, theme| {
+                background_display_info(detected, theme, &render_config.language, repo_root)
+            },
+        );
     }
 
-    /// Write `languages` into the instant cache for `cache_path` and repaint
-    /// live shells there on change.
+    /// Write the language entries `render` computes into the instant cache
+    /// for `cache_path` (and `prev_bg`), and repaint live shells there on
+    /// change. They render with the inputs current at write time, the latest
+    /// config reload's config included, else `config`, and `render` computes
+    /// them for those inputs; see
+    /// [`InstantPromptCache::publish_language`](crate::cache::InstantPromptCache::publish_language).
     fn publish_languages(
         deps: &RenderDeps,
         cache_path: &Path,
-        languages: &[LanguageInfo],
         prev_bg: Option<&str>,
+        config: &Config,
+        render: impl FnMut(&Config, &ThemeConfig) -> Vec<LanguageInfo>,
     ) {
-        let config = deps.config_manager.get();
-        let theme = deps.theme_manager.get();
-        let palette = deps.palette_cache.get();
-        let result = deps
-            .instant_cache
-            .write_language_variants(cache_path, languages, &config, &theme, prev_bg, &palette);
+        let result = deps.instant_cache.publish_language(
+            cache_path,
+            &[prev_bg],
+            config,
+            &deps.theme_manager,
+            &deps.palette_cache,
+            render,
+        );
         notify_if_changed(deps, cache_path, result, "language");
     }
 }

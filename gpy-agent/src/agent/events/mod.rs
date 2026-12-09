@@ -1,6 +1,7 @@
 //! Event handlers for git, config, and theme file changes.
 
 use crate::cache::InstantPromptCache;
+use crate::cache::instant_prompt::CachedStatus;
 use crate::config::Config;
 use crate::debug_log;
 use crate::git::cache::GitStatusCache;
@@ -11,7 +12,7 @@ use crate::ipc::ClientDirectory;
 use crate::language::detection_cache::LANGUAGE_REFRESH_INTERVAL;
 use crate::language::display::background_display_info;
 use crate::palette::PaletteCache;
-use crate::theme::{ThemeConfig, ThemeManager};
+use crate::theme::ThemeManager;
 use crate::watcher::{DebouncedEvent, FileEvent, GitPaths, multi_repo::MultiRepoWatcher};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -100,17 +101,17 @@ pub fn handle_file_event(ctx: &AgentContext, event: &DebouncedEvent, config: &Co
             // A language marker changed, so version-release data may be stale too.
             invalidate_language_caches(ctx, &repo_root);
             // Re-detection probes the now-cold versions (up to 10 s with mise),
-            // so it must not hold the event thread.
+            // so it must not hold the event thread. The job renders with the
+            // inputs current when it writes, not `config` (see
+            // `refresh_language_for`).
             let refresh_ctx = ctx.clone();
             let refresh_config = config.clone();
             crate::ipc::handlers::spawn_detached(move || {
-                let theme = refresh_ctx.theme_manager.get();
                 refresh_language_for(
                     &refresh_ctx,
                     LanguagePaths::at(&repo_root),
                     &refresh_config,
                     LanguageRefreshMode::Immediate,
-                    &theme,
                     None,
                 );
             });
@@ -199,15 +200,19 @@ impl<'a> LanguagePaths<'a> {
 /// variants under `paths.cache_path`, and repaint on change. Returns whether
 /// anything was written.
 ///
-/// `theme` is passed in so callers deriving `extra_prev_bg` render from the same
-/// snapshot (no torn read). `extra_prev_bg` seeds a render context no shell has
-/// requested yet; known contexts are always refreshed.
+/// Detection runs first; the entries are computed and rendered after, through
+/// [`InstantPromptCache::publish_language`], with the inputs current at write
+/// time: the active theme and palette, and the latest reload's config, else
+/// `config`. A job scheduled before a reload therefore never lands the old
+/// rendering after it. `extra_prev_bg` seeds a render context no shell has
+/// requested yet; it names a file only, so one read from an older theme
+/// costs an unused entry, never a wrong one. Known contexts are always
+/// refreshed.
 fn refresh_language_for(
     ctx: &AgentContext,
     paths: LanguagePaths<'_>,
     config: &Config,
     mode: LanguageRefreshMode,
-    theme: &ThemeConfig,
     extra_prev_bg: Option<&str>,
 ) -> bool {
     let LanguagePaths { root, cache_path } = paths;
@@ -215,26 +220,27 @@ fn refresh_language_for(
         return false;
     };
 
-    let palette = ctx.palette_cache.get();
-    let languages = background_display_info(&detected, theme, &config.language, root);
-
-    let mut wrote = false;
-    for prev_bg in std::iter::once(None).chain(extra_prev_bg.map(Some)) {
-        match ctx
-            .instant_cache
-            .write_language_variants(cache_path, &languages, config, theme, prev_bg, &palette)
-        {
-            Ok(changed) => wrote |= changed,
-            Err(e) => {
-                debug_log!(
-                    "agent",
-                    "Failed to write language instant cache for {}: {}",
-                    cache_path.display(),
-                    e
-                );
-            }
+    let wrote = match ctx.instant_cache.publish_language(
+        cache_path,
+        &[None, extra_prev_bg],
+        config,
+        &ctx.theme_manager,
+        &ctx.palette_cache,
+        |render_config, theme| {
+            background_display_info(&detected, theme, &render_config.language, root)
+        },
+    ) {
+        Ok(changed) => changed,
+        Err(e) => {
+            debug_log!(
+                "agent",
+                "Failed to write language instant cache for {}: {}",
+                cache_path.display(),
+                e
+            );
+            false
         }
-    }
+    };
 
     if wrote {
         ctx.registry.notify_repaint(Some(cache_path));
@@ -289,11 +295,12 @@ fn detect_languages(ctx: &AgentContext, root: &Path) -> Vec<crate::language::Det
 enum CacheWriteOutcome {
     /// No write attempted (repo unavailable, or the scan failed with no last good status).
     NotAttempted,
-    /// `write_git` returned `Err`; on-disk file unchanged.
+    /// `publish_git` returned `Err`; on-disk file unchanged.
     Failed,
-    /// `write_git` returned `Ok(false)`; content already matched.
+    /// `publish_git` returned `Ok(false)`: the files already held what its
+    /// last attempt rendered (the newer status, if one replaced this one).
     Unchanged,
-    /// `write_git` returned `Ok(true)`; fresh content on disk.
+    /// `publish_git` returned `Ok(true)`; fresh content on disk.
     Written,
 }
 
@@ -613,17 +620,24 @@ fn publish_stale_status(ctx: &AgentContext, git_root: &Path, config: &Config) ->
 /// The entries render with the inputs current at write time, not the config
 /// the refresh started with: a reload that landed during the scan has
 /// re-rendered them, and `publish_git` renders `status` with that reload's
-/// config, theme and palette.
+/// config, theme and palette. They are written only while the status cache
+/// still holds the status rendered: one a writer replaced meanwhile (an IPC
+/// scan job or another refresh) never lands after the newer one, which is
+/// rendered instead ([`CachedStatus`]).
 fn write_status_caches(
     ctx: &AgentContext,
     git_root: &Path,
     config: &Config,
     status: &RepositoryStatus,
 ) -> CacheWriteOutcome {
+    let newest = || ctx.cache.get_any_canonical(git_root);
     // No IPC request context, so prev_bg is None.
     let cache_write = match ctx.instant_cache.publish_git(
         git_root,
-        status,
+        CachedStatus {
+            status,
+            newest: &newest,
+        },
         config,
         &ctx.theme_manager,
         &ctx.palette_cache,
@@ -660,13 +674,11 @@ fn schedule_language_refresh_from_git_status(
     let refresh_repo_root = repo_root.to_path_buf();
     let refresh_config = config.clone();
     let job = move || {
-        let theme = refresh_ctx.theme_manager.get();
         refresh_language_for(
             &refresh_ctx,
             LanguagePaths::at(&refresh_repo_root),
             &refresh_config,
             LanguageRefreshMode::Throttled { signature },
-            &theme,
             None,
         );
     };

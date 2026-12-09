@@ -4,6 +4,7 @@
 
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
 use crate::cache::bounded::GIT_STATUS_CACHE_CAPACITY;
+use crate::cache::instant_prompt::CachedStatus;
 use crate::cache::ttl_map::TtlMap;
 use crate::config::Config;
 use crate::git::{self, cache::GitStatusCache};
@@ -100,17 +101,21 @@ struct GitStatusJob {
     guard: JobGuard<PathBuf, SharedGitStatusResult>,
 }
 
-/// Write the instant-prompt cache for `status` and repaint live shells only when
-/// the rendered output changed. `prev_bg` is `None` for background work.
+/// Write the instant-prompt cache for `status`, which `git_cache` holds for
+/// `git_root`, and repaint live shells only when the rendered output changed.
+/// `prev_bg` is `None` for background work.
 ///
 /// Rendered with the inputs current at write time, the config of the latest
 /// reload included, which its manager stores only once that reload returns;
 /// see [`InstantPromptCache::publish_git`](crate::cache::InstantPromptCache::publish_git).
-/// A suppression left by an exclusion that has since lapsed is released when
-/// that config enables `git_root`; an exclusion a reload applied meanwhile
-/// keeps it.
+/// Written only while `git_cache` still holds the status rendered: one a
+/// watcher refresh or another job replaced meanwhile never lands after the
+/// newer one, which is rendered instead ([`CachedStatus`]). A suppression
+/// left by an exclusion that has since lapsed is released when that config
+/// enables `git_root`; an exclusion a reload applied meanwhile keeps it.
 pub(super) fn publish_and_repaint(
     deps: &RenderDeps,
+    git_cache: &GitStatusCache,
     git_root: &Path,
     status: &git::RepositoryStatus,
     prev_bg: Option<&str>,
@@ -119,9 +124,13 @@ pub(super) fn publish_and_repaint(
     if config.git_enabled_for(git_root) {
         deps.instant_cache.release_git_suppression_for(git_root);
     }
+    let newest = || git_cache.get_any_canonical(git_root);
     let result = deps.instant_cache.publish_git(
         git_root,
-        status,
+        CachedStatus {
+            status,
+            newest: &newest,
+        },
         &config,
         &deps.theme_manager,
         &deps.palette_cache,
@@ -298,7 +307,13 @@ impl GitHandler {
             // Whatever changed the cached status already published its files, so a hit
             // only refreshes their mtime; a missing file takes the write path.
             if !self.render.instant_cache.touch_git(&git_root, prev_bg) {
-                publish_and_repaint(&self.render, &git_root, &cached_status, prev_bg);
+                publish_and_repaint(
+                    &self.render,
+                    &self.git_cache,
+                    &git_root,
+                    &cached_status,
+                    prev_bg,
+                );
             }
 
             // The watcher may have missed an event (submodules, dropped FSEvents),
@@ -331,7 +346,7 @@ impl GitHandler {
             || self.handle_git_status_timeout(&job, &git_root, &config, prev_bg, watch),
             |result| match result {
                 Ok(Some(status)) => {
-                    publish_and_repaint(&self.render, &git_root, &status, prev_bg);
+                    publish_and_repaint(&self.render, &self.git_cache, &git_root, &status, prev_bg);
 
                     Ok(Self::make_git_response(status, config.git.show_upstream))
                 }
@@ -363,7 +378,7 @@ impl GitHandler {
             && let Some((stale, age)) = self.git_cache.get_any_with_age_canonical(git_root)
             && age <= MAX_IMMEDIATE_STALE_AGE
         {
-            publish_and_repaint(&self.render, git_root, &stale, prev_bg);
+            publish_and_repaint(&self.render, &self.git_cache, git_root, &stale, prev_bg);
 
             return Ok(Self::make_git_response(stale, config.git.show_upstream));
         }
@@ -373,7 +388,7 @@ impl GitHandler {
             .saturating_add(Duration::from_millis(500));
         match job.wait_timeout(hard_timeout) {
             Some(Ok(Some(status))) => {
-                publish_and_repaint(&self.render, git_root, &status, prev_bg);
+                publish_and_repaint(&self.render, &self.git_cache, git_root, &status, prev_bg);
 
                 Ok(Self::make_git_response(status, config.git.show_upstream))
             }
@@ -384,7 +399,13 @@ impl GitHandler {
                 self.git_cache.get_any_canonical(git_root).map_or_else(
                     || Err(HandlerError::TimedOut("Git status")),
                     |stale| {
-                        publish_and_repaint(&self.render, git_root, &stale, prev_bg);
+                        publish_and_repaint(
+                            &self.render,
+                            &self.git_cache,
+                            git_root,
+                            &stale,
+                            prev_bg,
+                        );
 
                         Ok(Self::make_git_response(stale, config.git.show_upstream))
                     },
@@ -482,14 +503,23 @@ impl GitHandler {
                         }
                         // The request path may have served stale data; publish the
                         // fresh status. No request context, so prev_bg is None.
-                        publish_and_repaint(&job_spec.render, &job_spec.git_root, &published, None);
+                        publish_and_repaint(
+                            &job_spec.render,
+                            &job_spec.cache,
+                            &job_spec.git_root,
+                            &published,
+                            None,
+                        );
                         Ok(Some(published))
                     } else if job_spec
                         .cache
                         .changed_since_canonical(&job_spec.git_root, started)
                     {
                         // Changes kept coming past the rescan cap: this scan is
-                        // still the newest view, though too old to cache.
+                        // still the newest view, though too old to cache. The
+                        // reply carries it; the instant cache does not, since
+                        // the status cache does not hold it, and the refresh
+                        // the noted change brings publishes its successor.
                         Ok(Some(status))
                     } else {
                         // A full scan that started later was already published.
@@ -506,7 +536,13 @@ impl GitHandler {
                     // Serve and publish the last good status with unknown
                     // upstream counts (`↑?`); no last good status keeps the error.
                     if let Some(stale) = job_spec.cache.mark_stale_error(&job_spec.git_root, None) {
-                        publish_and_repaint(&job_spec.render, &job_spec.git_root, &stale, None);
+                        publish_and_repaint(
+                            &job_spec.render,
+                            &job_spec.cache,
+                            &job_spec.git_root,
+                            &stale,
+                            None,
+                        );
                         Ok(Some(stale))
                     } else {
                         let message = e.to_string();
@@ -663,26 +699,82 @@ mod tests {
 
         let clean = status(0);
         let dirty = status(3);
+        let cache = &handler.git_cache;
 
-        publish_and_repaint(&render, &git_root, &clean, None);
+        cache.set_canonical(&git_root, clean.clone(), HashMap::new());
+        publish_and_repaint(&render, cache, &git_root, &clean, None);
         assert_eq!(
             rings.load(Ordering::SeqCst),
             1,
             "first write should repaint live shells"
         );
 
-        publish_and_repaint(&render, &git_root, &clean, None);
+        publish_and_repaint(&render, cache, &git_root, &clean, None);
         assert_eq!(
             rings.load(Ordering::SeqCst),
             1,
             "an unchanged refresh must not wake terminals"
         );
 
-        publish_and_repaint(&render, &git_root, &dirty, None);
+        cache.set_canonical(&git_root, dirty.clone(), HashMap::new());
+        publish_and_repaint(&render, cache, &git_root, &dirty, None);
         assert_eq!(
             rings.load(Ordering::SeqCst),
             2,
             "a changed status should repaint live shells"
+        );
+    }
+
+    /// A watcher refresh applies its scan to the status cache and stalls
+    /// before publishing; a scan job that started later applies and
+    /// publishes the newer status meanwhile. The refresh's older status must
+    /// not then replace it on disk.
+    #[test]
+    fn an_older_status_published_after_a_newer_one_does_not_replace_it() {
+        let (handler, _registry) = make_handler();
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let git_root = temp_dir.path().join("repo");
+        std::fs::create_dir_all(git_root.join(".git")).expect("git dir");
+        let (older, newer) = (status(0), status(3));
+        let cache = &handler.git_cache;
+        let refresh_started = Instant::now();
+        let job_started = Instant::now();
+
+        let refreshed =
+            cache.apply_full_scan(&git_root, refresh_started, older.clone(), HashMap::new());
+        assert_eq!(
+            refreshed.as_ref(),
+            Some(&older),
+            "control: the refresh's scan is cached"
+        );
+        let scanned = cache.apply_full_scan(&git_root, job_started, newer.clone(), HashMap::new());
+        assert_eq!(
+            scanned.as_ref(),
+            Some(&newer),
+            "control: the later scan replaces it"
+        );
+        publish_and_repaint(&handler.render, cache, &git_root, &newer, None);
+        publish_and_repaint(&handler.render, cache, &git_root, &older, None);
+
+        let config = crate::config::Config::default();
+        let rewrite = |written: &RepositoryStatus| {
+            handler
+                .render
+                .instant_cache
+                .write_git(
+                    &git_root,
+                    written,
+                    &config,
+                    &handler.render.theme_manager.get(),
+                    None,
+                    &handler.render.palette_cache.get(),
+                )
+                .expect("write git cache")
+        };
+        assert!(!rewrite(&newer), "the newer status must stay on disk");
+        assert!(
+            rewrite(&older),
+            "control: the two statuses render differently"
         );
     }
 
