@@ -80,7 +80,7 @@ lowered with `python3 scripts/check-file-size.py --update` in the same commit
   `wait_for_socket`. When nothing signals readiness (an OS file watch
   arming), write a sentinel the code under test reports, repeating it until
   it arrives, as `prime_watch` in `watcher_tests.rs` and `arm_watch` in
-  `multi_repo_integration_tests.rs` do.
+  `multi_repo_integration_tests/main.rs` do.
 - A fixed sleep is only right when the test proves that something does
   *not* happen. Name the duration (`ABSENCE_WINDOW`, `SEVERAL_TICKS`) or
   say so in a comment.
