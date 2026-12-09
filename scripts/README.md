@@ -86,6 +86,7 @@ variant so its paired differences still isolate the fixture segments.
 | `lib/bench-common.sh` | Sourced by both bench scripts: reads every budget in one `jq` call, rebuilds the release agent and prints the `info:`/`PASS:`/`warn:`/`FAIL:` log lines. |
 | `perf-canary.sh` | Compare the `canary_ipc_roundtrip` and `canary_git_status_cold` benchmarks against an upstream commit on the same machine. |
 | `prompt_overhead_ab.py` | Paired base-vs-head timing of `gpy prompt` with `GPY_PROFILE` off and on; run by `prompt-overhead-ab.yml`. |
+| `prompt-footprint.sh [--ci] [--binary PATH]` | Build the release CLI with `--locked` (or measure the supplied binary), report its bytes and the minimum of three Linux Cachegrind prompt instruction counts. Hard maxima have no variance headroom; `--ci` gates overages and requires Valgrind on Linux. `just prompt-footprint`; also runs in `just bench-ci`. Uses `PERF_BUDGETS_FILE` and appends its table to `GITHUB_STEP_SUMMARY` when set. |
 | `build-release-binaries.sh` | Build release binaries for every supported platform into `bin/`. |
 | `check-glibc-floor.sh <binary> <floor>` | Fail when a Linux binary needs a `GLIBC_` version above `<floor>`. |
 | `check-macos-dylibs.sh <binary>` | Fail when a macOS binary (the `gpy` CLI, from a fat-LTO `release-dist` build) links anything but libSystem; dyld loads every linked framework at each start. |

@@ -99,6 +99,12 @@ jobs:
           shared-key: rust
           save-if: "false"
 
+      - name: Install Valgrind for prompt footprint
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+
+      - name: Prompt footprint budgets
+        run: ./scripts/prompt-footprint.sh --ci
+
       - name: Absolute performance budgets
         run: ./scripts/bench.sh --ci
 

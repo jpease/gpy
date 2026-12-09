@@ -120,7 +120,13 @@ bench-ci:
     fail=0
     ./{{scripts_dir}}/bench.sh --ci || fail=1
     ./{{scripts_dir}}/ci-bench.sh --ci || fail=1
+    ./{{scripts_dir}}/prompt-footprint.sh --ci || fail=1
     exit $fail
+
+# Report release CLI size and Linux prompt instruction count
+[group('bench')]
+prompt-footprint *args:
+    ./{{scripts_dir}}/prompt-footprint.sh {{args}}
 
 # Compare canary benchmarks against an upstream commit on the same machine
 [group('bench')]
