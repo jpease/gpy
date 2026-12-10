@@ -291,6 +291,56 @@ fn a_language_write_whose_detection_was_replaced_renders_the_newer_one() {
     );
 }
 
+/// A language writer's first attempt changes the entries; before its end
+/// check another job stores a detection with the same languages (whose
+/// publish changes nothing, so it rings no shell). The writer renders that
+/// one again and finds every file current, but must still report the
+/// change its first attempt made, or nobody repaints the shells.
+#[test]
+fn a_language_write_replaced_by_an_equal_detection_after_writing_reports_its_change() {
+    let (_dir, cache, repo) = cache_with_repo();
+    let theme = ThemeManager::builtin("default")
+        .expect("builtin theme")
+        .get();
+    let palette = Palette::default();
+    let config = Config::default();
+    let detections = DetectionCache::new();
+    let held = detect(&detections, &repo, &["rust"]);
+    let other_job = detections.clone();
+    let hook_repo = repo.clone();
+    *cache.after_language_writes.lock_or_recover() = Some(Box::new(move || {
+        let _equal = detect(&other_job, &hook_repo, &["rust"]);
+    }));
+    let rendered = Cell::new(0_u32);
+    let render = |_config: &Config, _theme: &ThemeConfig, detected: &[DetectedLanguage]| {
+        rendered.set(rendered.get().saturating_add(1));
+        entries(detected)
+    };
+    let cached = CachedDetection {
+        detection: &held,
+        cache: &detections,
+        root: &repo,
+    };
+
+    let changed = cache
+        .publish_language_reading(
+            &repo,
+            &[None],
+            cached,
+            &config,
+            || (Arc::clone(&theme), palette.clone()),
+            render,
+        )
+        .expect("publish");
+
+    assert_eq!(
+        rendered.get(),
+        2,
+        "control: the replaced detection is rendered again"
+    );
+    assert!(changed, "the first attempt's change must be reported");
+}
+
 /// A `language.detection_mode` reload keeps the detection of a project a
 /// shell is in until its re-detection replaces it, and drops the others. A
 /// writer holding a kept detection still writes it, presence marker

@@ -232,12 +232,21 @@ impl InstantPromptCache {
         self.last_written.lock_or_recover().epoch.generation == generation
     }
 
+    /// Run the hook a test set for after a language attempt's writes, once.
+    #[cfg(test)]
+    fn run_after_language_writes(&self) {
+        let taken = self.after_language_writes.lock_or_recover().take();
+        if let Some(hook) = taken {
+            hook();
+        }
+    }
+
     /// Write the status the status cache holds for the repository at `path`,
     /// from `cached.status` on, as every git variant, dialect and known
     /// `prev_bg` context, rendered with the inputs current at write time:
     /// the active theme and palette, and the config of the latest config
-    /// reload, else `config`. Returns `true` when the last attempt changed
-    /// any content. A reload that re-renders meanwhile makes it render again
+    /// reload, else `config`. Returns `true` when any attempt changed any
+    /// content. A reload that re-renders meanwhile makes it render again
     /// with that reload's inputs ([`RenderEpoch`]); a status the status cache
     /// replaced meanwhile makes it render the newer one ([`CachedStatus`]).
     /// Writes nothing while that config does not enable git for `path`, the
@@ -272,11 +281,12 @@ impl InstantPromptCache {
         mut read_inputs: impl FnMut() -> (Arc<ThemeConfig>, Palette),
     ) -> Result<bool> {
         let mut status = Cow::Borrowed(cached.status);
+        let mut changed = false;
         loop {
             let epoch = self.render_epoch();
             let render_config = epoch.config.as_deref().unwrap_or(config);
             if !render_config.git_enabled_for(path) {
-                return Ok(false);
+                return Ok(changed);
             }
             let (theme, palette) = read_inputs();
             let rendering = GitRendering {
@@ -286,7 +296,7 @@ impl InstantPromptCache {
                 theme: &theme,
                 palette: &palette,
             };
-            let changed = self.write_git_as(path, &status, &rendering, prev_bg)?;
+            changed |= self.write_git_as(path, &status, &rendering, prev_bg)?;
             match (cached.newest)() {
                 // A writer put a newer status in its place: render that.
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
@@ -303,7 +313,7 @@ impl InstantPromptCache {
     /// Write the status the status cache holds for the repository at `path`,
     /// from `cached.status` on, as every git variant, dialect and known
     /// `prev_bg` context, rendered with exactly these inputs; returns `true`
-    /// when the last attempt changed any content. Unchecked against the
+    /// when any attempt changed any content. Unchecked against the
     /// render epoch: only for a reload's re-render, which holds the agent's
     /// announce gate and has just begun the current epoch, so no other epoch
     /// can start meanwhile. Checked against the status cache like every git
@@ -328,8 +338,9 @@ impl InstantPromptCache {
             palette,
         };
         let mut status = Cow::Borrowed(cached.status);
+        let mut changed = false;
         loop {
-            let changed = self.write_git_as(path, &status, &rendering, prev_bg)?;
+            changed |= self.write_git_as(path, &status, &rendering, prev_bg)?;
             match (cached.newest)() {
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
                 _ => return Ok(changed),
@@ -394,7 +405,7 @@ impl InstantPromptCache {
     /// compute and render again with that reload's inputs ([`RenderEpoch`]);
     /// a detection the cache replaced meanwhile makes it render the newer
     /// one, and one the cache dropped is not written ([`CachedDetection`]).
-    /// Returns `true` when the last attempt changed any content.
+    /// Returns `true` when any attempt changed any content.
     ///
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails with no
@@ -448,6 +459,7 @@ impl InstantPromptCache {
             let _known = self.known_contexts(&key, prev_bg);
         }
         let mut detection = Cow::Borrowed(cached.detection);
+        let mut changed = false;
         loop {
             let epoch = self.render_epoch();
             let (theme, palette) = read_inputs();
@@ -463,7 +475,7 @@ impl InstantPromptCache {
                     ..cached
                 }),
             };
-            let changed = self.write_variants(
+            changed |= self.write_variants(
                 &key,
                 CacheKind::Lang,
                 written_with,
@@ -479,6 +491,8 @@ impl InstantPromptCache {
                     )
                 },
             )?;
+            #[cfg(test)]
+            self.run_after_language_writes();
             if !cached.cache.holds(cached.root, &detection) {
                 // A writer stored a newer detection: render that. One the
                 // cache dropped leaves nothing to write.

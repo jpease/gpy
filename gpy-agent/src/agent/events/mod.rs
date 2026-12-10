@@ -323,8 +323,8 @@ enum CacheWriteOutcome {
     NotAttempted,
     /// `publish_git` returned `Err`; on-disk file unchanged.
     Failed,
-    /// `publish_git` returned `Ok(false)`: the files already held what its
-    /// last attempt rendered (the newer status, if one replaced this one).
+    /// `publish_git` returned `Ok(false)`: no attempt changed a file; they
+    /// already held what it rendered (the newer status, if one replaced this one).
     Unchanged,
     /// `publish_git` returned `Ok(true)`; fresh content on disk.
     Written,
