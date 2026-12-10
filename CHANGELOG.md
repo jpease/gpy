@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - YYYY-MM-DD
+
 ### Added
 - The performance gate checks release `gpy` binary size and Linux Cachegrind prompt instruction counts against hard budgets; `just prompt-footprint` reports them locally.
 - `just bench-compare` also times `gpy prompt` with the agent off and only the git segment, the path a shell takes when no agent is reachable, next to `gpy-agent oneshot git` and Starship. It needs the `gpy` binary beside `gpy-agent` (release asset, build output or a sibling of a `PATH` binary) and skips the row without one.
@@ -1345,7 +1347,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/jpease/gpy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
