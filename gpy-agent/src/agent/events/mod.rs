@@ -250,41 +250,45 @@ fn refresh_language_for(
 
 /// Languages to render under `mode`, updating the detection cache on re-detect.
 /// `None` means write nothing (throttled, or no cached data for `CachedOnly`).
+/// The signature is taken before the walk, so a status change during it
+/// leaves the result due.
 fn detected_languages_for(
     ctx: &AgentContext,
     root: &Path,
     mode: LanguageRefreshMode,
 ) -> Option<Vec<crate::language::DetectedLanguage>> {
-    match mode {
-        LanguageRefreshMode::Immediate => {
-            let seen = ctx.language_cache.stamp(root);
-            let detected = detect_languages(ctx, root);
-            let signature = ctx
-                .cache
-                .get_any(root)
-                .map(|status| git_status_signature(&status));
-            ctx.language_cache
-                .set_detected(root, detected.clone(), signature, seen);
-            Some(detected)
-        }
+    let signature = match mode {
+        LanguageRefreshMode::Immediate => ctx
+            .cache
+            .get_any(root)
+            .map(|status| git_status_signature(&status)),
         LanguageRefreshMode::Throttled { signature } => {
             // Re-checked: another job may have refreshed this repo since scheduling.
             if !language_refresh_due(ctx, root, signature) {
                 return None;
             }
-            let seen = ctx.language_cache.stamp(root);
-            let detected = detect_languages(ctx, root);
-            ctx.language_cache
-                .set_detected(root, detected.clone(), Some(signature), seen);
-            Some(detected)
+            Some(signature)
         }
-        LanguageRefreshMode::CachedOnly => ctx.language_cache.get(root),
-    }
+        LanguageRefreshMode::CachedOnly => return ctx.language_cache.get(root),
+    };
+    Some(
+        ctx.language_cache
+            .detect_and_store(root, signature, || detect_languages(ctx, root)),
+    )
 }
 
-/// Run language detection for `root` with the configured detection mode.
+/// Run language detection for `root` with the detection mode of the render
+/// config: a config reload adopts its config there before it restarts the
+/// detections ([`DetectionCache::restart_detections`]), and the config
+/// manager stores it only after the reload.
+///
+/// [`DetectionCache::restart_detections`]: crate::language::DetectionCache::restart_detections
 fn detect_languages(ctx: &AgentContext, root: &Path) -> Vec<crate::language::DetectedLanguage> {
-    let detection_mode = ctx.config_manager.get().language.detection_mode;
+    let detection_mode = ctx
+        .instant_cache
+        .render_config(ctx.config_manager.get())
+        .language
+        .detection_mode;
     crate::language::Detector::detect_directory_bounded(root, detection_mode)
 }
 

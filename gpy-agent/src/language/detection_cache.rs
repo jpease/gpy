@@ -54,6 +54,9 @@ struct DetectionEntry {
 struct CacheState {
     entries: HashMap<PathBuf, DetectionEntry>,
     marks: HashMap<PathBuf, RepoMarks>,
+    /// Advanced by each [`DetectionCache::restart_detections`]; a detection
+    /// is stored only in the generation its walk began in.
+    generation: u64,
 }
 
 impl CacheState {
@@ -81,6 +84,29 @@ impl CacheState {
         );
         evict_to_capacity(&mut self.marks, DETECTION_CACHE_CAPACITY, |marks| {
             marks.touched
+        });
+    }
+
+    /// Store `results` for `path`, detected from a walk that began when the
+    /// repository's stamp was `seen`.
+    fn insert(
+        &mut self,
+        path: &Path,
+        results: Vec<DetectedLanguage>,
+        signature: Option<u64>,
+        seen: ContentStamp,
+    ) {
+        self.entries.insert(
+            path.to_path_buf(),
+            DetectionEntry {
+                languages: results,
+                last_refresh: Instant::now(),
+                signature,
+                seen,
+            },
+        );
+        evict_to_capacity(&mut self.entries, DETECTION_CACHE_CAPACITY, |entry| {
+            entry.last_refresh
         });
     }
 }
@@ -125,6 +151,7 @@ impl DetectionCache {
     /// Store `results` for `path` from a detection whose walk started when
     /// the repository's stamp was `seen` (see [`Self::stamp`]), so a change
     /// reported during the walk still counts as newer than the results.
+    #[cfg(test)]
     pub(crate) fn set_detected(
         &self,
         path: &Path,
@@ -132,23 +159,52 @@ impl DetectionCache {
         signature: Option<u64>,
         seen: ContentStamp,
     ) {
-        let mut state = self.state.write_or_recover();
-        state.entries.insert(
-            path.to_path_buf(),
-            DetectionEntry {
-                languages: results,
-                last_refresh: Instant::now(),
-                signature,
-                seen,
-            },
-        );
-        evict_to_capacity(&mut state.entries, DETECTION_CACHE_CAPACITY, |entry| {
-            entry.last_refresh
-        });
-        drop(state);
+        self.state
+            .write_or_recover()
+            .insert(path, results, signature, seen);
     }
 
-    /// The stamp of `path` now; take it before a detection walk starts.
+    /// Detect the languages of `path` with `detect`, store them with
+    /// `signature`, and return them. The repository's stamp is taken before
+    /// the walk, so a change reported during it still counts as newer than
+    /// the results. A [`Self::restart_detections`] during the walk makes it
+    /// walk again rather than store what it found: `detect` reads how to
+    /// detect (the detection mode) when it runs, and the walk that was under
+    /// way may have read it before the restart.
+    pub(crate) fn detect_and_store(
+        &self,
+        path: &Path,
+        signature: Option<u64>,
+        mut detect: impl FnMut() -> Vec<DetectedLanguage>,
+    ) -> Vec<DetectedLanguage> {
+        loop {
+            let (seen, generation) = {
+                let state = self.state.read_or_recover();
+                (state.stamp(path), state.generation)
+            };
+            let detected = detect();
+            let mut state = self.state.write_or_recover();
+            if state.generation == generation {
+                state.insert(path, detected.clone(), signature, seen);
+                return detected;
+            }
+        }
+    }
+
+    /// Restart detection after a change of how languages are detected: drop
+    /// every entry `keep` rejects, and make every walk under way detect
+    /// again ([`Self::detect_and_store`]). A kept entry is served until a
+    /// detection replaces it; the caller starts that detection. Call it after
+    /// the new detection settings are readable by `detect`.
+    pub(crate) fn restart_detections(&self, keep: impl Fn(&Path) -> bool) {
+        let mut state = self.state.write_or_recover();
+        state.generation = state.generation.wrapping_add(1);
+        state.entries.retain(|path, _entry| keep(path));
+    }
+
+    /// The stamp of `path` now: what has been reported about its content.
+    /// [`Self::detect_and_store`] takes it before each walk.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn stamp(&self, path: &Path) -> ContentStamp {
         self.state.read_or_recover().stamp(path)
@@ -368,6 +424,43 @@ mod tests {
 
         cache.note_head(repo(), None);
         assert!(due_at(&cache, PAST_INTERVAL, true), "unborn is a move too");
+    }
+
+    /// A walk that began before a restart may have read the old detection
+    /// mode, so it walks again and stores only the second result.
+    #[test]
+    fn restart_during_a_walk_makes_it_detect_again() {
+        let cache = DetectionCache::new();
+        let mut walks = 0_u32;
+        let stored = cache.detect_and_store(repo(), Some(SIGNATURE), || {
+            walks = walks.saturating_add(1);
+            if walks == 1 {
+                cache.restart_detections(|_path| true);
+                return Vec::new();
+            }
+            sample_lang()
+        });
+
+        assert_eq!(walks, 2, "the walk the restart overtook must run again");
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(
+            cache.get(repo()).map(|languages| languages.len()),
+            Some(1),
+            "the cache must hold the walk that began after the restart"
+        );
+    }
+
+    #[test]
+    fn restart_drops_the_entries_it_does_not_keep() {
+        let cache = DetectionCache::new();
+        let other = Path::new("/tmp/other");
+        cache.set(repo(), sample_lang());
+        cache.set(other, sample_lang());
+
+        cache.restart_detections(|path| path == repo());
+
+        assert!(cache.get(repo()).is_some(), "a kept entry is still served");
+        assert!(cache.get(other).is_none(), "an entry not kept is dropped");
     }
 
     #[test]

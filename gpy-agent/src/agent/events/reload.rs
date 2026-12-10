@@ -18,7 +18,7 @@ use crate::theme::manager::ThemeCheckFn;
 use crate::theme::{LoadedTheme, ThemeConfig, ThemeManager};
 use crate::watcher::{DebouncedEvent, WatcherConfig, multi_repo::MultiRepoWatcher};
 use crate::{Error, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Create the filesystem watcher used for live updates.
@@ -329,12 +329,27 @@ pub(in crate::agent) fn handle_config_reload(
         crate::language::version::set_version_cache_ttl(new_config.language.cache_ttl_hours.get());
         refresh::apply_watch_settings(&ctx.watch_registry, new_config);
 
+        // After the config is adopted: detection reads its mode from there.
+        let redetect = old_config.language.detection_mode != new_config.language.detection_mode;
+        let languages = if redetect {
+            restart_language_detection(ctx, new_config);
+            LanguageRefreshMode::Immediate
+        } else {
+            LanguageRefreshMode::CachedOnly
+        };
+
         let refresh_required =
             theme_changed || palette_changed || config_refresh_required(old_config, new_config);
         // Re-render cached data with the new theme before the doorbell to
         // avoid flicker. No synchronous detection on this path.
         if refresh_required {
-            regenerate_instant_caches_for_theme_change(ctx, new_config);
+            regenerate_instant_caches_for_theme_change(ctx, new_config, languages);
+        } else if redetect {
+            // Nothing else changed: the re-detection rings only for entries
+            // it changes.
+            for project in shell_projects(ctx) {
+                schedule_language_cache_regen(ctx, &project, new_config, languages);
+            }
         }
         refresh_required
     };
@@ -368,7 +383,7 @@ pub(in crate::agent) fn handle_theme_reload(ctx: &AgentContext, reload: &dyn Fn(
     // that reload returns.
     let config = ctx.instant_cache.render_config(ctx.config_manager.get());
     adopt_disk_palette(ctx, &config);
-    regenerate_instant_caches_for_theme_change(ctx, &config);
+    regenerate_instant_caches_for_theme_change(ctx, &config, LanguageRefreshMode::CachedOnly);
     ctx.registry.notify_reload();
 }
 
@@ -412,6 +427,60 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
     }
 }
 
+/// A project a shell is in. Languages are detected and cached at
+/// `lang_root` (the git root, else the nearest marker ancestor) but, outside
+/// git, published under the shell's directory, `cache_path`, as the
+/// language handler does.
+struct ShellProject {
+    lang_root: PathBuf,
+    cache_path: PathBuf,
+    in_git: bool,
+}
+
+/// The projects shells are in, each once: several shells may share one.
+fn shell_projects(ctx: &AgentContext) -> Vec<ShellProject> {
+    let mut seen_keys = std::collections::HashSet::new();
+    ctx.registry
+        .get_registered_repos()
+        .into_iter()
+        .filter_map(|(_pid, cwd)| {
+            let project_root = crate::language::project_root(&cwd);
+            let in_git = project_root.is_git();
+            let lang_root = project_root.into_path();
+            let cache_path = if in_git { lang_root.clone() } else { cwd };
+            seen_keys
+                .insert(cache_path.clone())
+                .then_some(ShellProject {
+                    lang_root,
+                    cache_path,
+                    in_git,
+                })
+        })
+        .collect()
+}
+
+/// After a reload changed `language.detection_mode`: drop the detections of
+/// projects no shell is in, so their next request detects under the new
+/// mode, and make detections under way walk again
+/// ([`DetectionCache::restart_detections`]). Projects a shell is in keep
+/// theirs until the caller's re-detection replaces it, so their prompts keep
+/// a language segment meanwhile. Call after the reload adopted `config` as
+/// the render config, where detection reads the mode.
+///
+/// [`DetectionCache::restart_detections`]: crate::language::DetectionCache::restart_detections
+fn restart_language_detection(ctx: &AgentContext, config: &Config) {
+    let kept: std::collections::HashSet<_> = if config.segment_enabled("language") {
+        shell_projects(ctx)
+            .into_iter()
+            .map(|project| project.lang_root)
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    ctx.language_cache
+        .restart_detections(|path| kept.contains(path));
+}
+
 /// Re-render instant-prompt caches for every registered repo from cached data
 /// with the new theme, so the post-reload repaint is warm and flicker-free.
 /// A status past its TTL is rendered too: the shell shows that status already,
@@ -420,7 +489,7 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 /// nothing refreshes. So is every other git entry not written in this pass's
 /// epoch (no shell is in its repo, or the repo has no cached status): it
 /// carries the old rendering, and `gpy prompt` would draw it without asking
-/// for as long as it is fresh. An entry a refresh published in the epoch,
+/// for as long as it is fresh. An entry a refresh published in this epoch,
 /// after the loop below, stays
 /// ([`InstantPromptCache::remove_git_rendered_before_epoch`](crate::cache::InstantPromptCache::remove_git_rendered_before_epoch)).
 ///
@@ -433,8 +502,14 @@ fn adopt_disk_palette(ctx: &AgentContext, config: &Config) {
 ///
 /// Renders both the context-free fallback and the new theme's `prev_bg` token the
 /// shell will send. Language rendering runs version detection, so it is deferred
-/// to a background job rather than blocking the reload handler.
-pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, config: &Config) {
+/// to a background job rather than blocking the reload handler; `languages`
+/// says whether that job renders the cached detection (`CachedOnly`) or
+/// detects again (`Immediate`, after a detection-mode change).
+pub(super) fn regenerate_instant_caches_for_theme_change(
+    ctx: &AgentContext,
+    config: &Config,
+    languages: LanguageRefreshMode,
+) {
     ctx.instant_cache.begin_render_epoch();
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
@@ -442,21 +517,9 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
     ctx.instant_cache
         .release_git_suppression(|root| config.git_enabled_for(root));
 
-    // Dedup: several clients may share one repo.
-    let mut seen_keys = std::collections::HashSet::new();
-    for (_pid, cwd) in ctx.registry.get_registered_repos() {
-        // Languages are detected and cached at the project root (the git
-        // root, else the nearest marker ancestor) but, outside git, published
-        // under the request path, as the language handler does.
-        let project_root = crate::language::project_root(&cwd);
-        let in_git = project_root.is_git();
-        let lang_root = project_root.into_path();
-        let cache_path = if in_git { lang_root.clone() } else { cwd };
-        if !seen_keys.insert(cache_path.clone()) {
-            continue;
-        }
-        if in_git {
-            let root = &lang_root;
+    for project in shell_projects(ctx) {
+        if project.in_git {
+            let root = &project.lang_root;
             if config.git_enabled_for(root) {
                 let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
                 if let Some(status) = ctx.cache.get_any_canonical(&key) {
@@ -470,9 +533,7 @@ pub(super) fn regenerate_instant_caches_for_theme_change(ctx: &AgentContext, con
             }
         }
 
-        if config.segment_enabled("language") && ctx.language_cache.get(&lang_root).is_some() {
-            schedule_language_cache_regen(ctx, &lang_root, &cache_path, config);
-        }
+        schedule_language_cache_regen(ctx, &project, config, languages);
     }
     ctx.instant_cache.remove_git_rendered_before_epoch();
 }
@@ -516,35 +577,42 @@ pub(super) fn rerender_git(
     }
 }
 
-/// Re-render a project's language caches off the event loop and repaint on change.
+/// Refresh the language caches of a project a shell is in per `mode` off the
+/// event loop and repaint on change, when the language segment is on and the
+/// project has a cached detection: a cold one is detected by its next
+/// request, and re-detection walks the tree and may probe versions.
 fn schedule_language_cache_regen(
     ctx: &AgentContext,
-    lang_root: &Path,
-    cache_path: &Path,
+    project: &ShellProject,
     config: &Config,
+    mode: LanguageRefreshMode,
 ) {
+    if !config.segment_enabled("language") || ctx.language_cache.get(&project.lang_root).is_none() {
+        return;
+    }
     let regen_ctx = ctx.clone();
-    let root = lang_root.to_path_buf();
-    let published_at = cache_path.to_path_buf();
+    let root = project.lang_root.clone();
+    let published_at = project.cache_path.clone();
     let regen_config = config.clone();
 
     let job = move || {
-        regen_language_caches(&regen_ctx, &root, &published_at, &regen_config);
+        regen_language_caches(&regen_ctx, &root, &published_at, &regen_config, mode);
     };
 
     crate::ipc::handlers::spawn_detached(job);
 }
 
 /// Synchronous body of [`schedule_language_cache_regen`]: render the languages
-/// cached for `lang_root` into the files of `cache_path`; returns `true` when
-/// a cache file changed. The theme read here only names the context of the
-/// git pill's background to seed; the render reads the inputs current when it
-/// writes (see `refresh_language_for`).
+/// of `lang_root`, cached or detected again per `mode`, into the files of
+/// `cache_path`; returns `true` when a cache file changed. The theme read
+/// here only names the context of the git pill's background to seed; the
+/// render reads the inputs current when it writes (see `refresh_language_for`).
 pub(super) fn regen_language_caches(
     ctx: &AgentContext,
     lang_root: &Path,
     cache_path: &Path,
     config: &Config,
+    mode: LanguageRefreshMode,
 ) -> bool {
     let theme = ctx.theme_manager.get();
     let lang_prev_bg = git_segment_bg(ctx, lang_root, config, &theme);
@@ -556,7 +624,7 @@ pub(super) fn regen_language_caches(
             cache_path,
         },
         config,
-        LanguageRefreshMode::CachedOnly,
+        mode,
         Some(lang_prev_bg),
     )
 }

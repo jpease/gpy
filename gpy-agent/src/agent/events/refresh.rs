@@ -141,7 +141,9 @@ pub(super) fn git_refresh_required(
         || old_stash_enabled != new_stash_enabled
 }
 
-/// Detection-time fields (`cache_ttl_hours`, `detection_mode`) are excluded.
+/// Detection-time fields (`cache_ttl_hours`, `detection_mode`) are excluded:
+/// they render nothing themselves. A `detection_mode` change re-detects
+/// instead (`handle_config_reload`), and rings only for entries that change.
 /// `filter` and `confidence_threshold` are render-time: they select among
 /// the languages already detected when the entries render
 /// (`select_display_languages`), so they are included.
