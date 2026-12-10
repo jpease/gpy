@@ -1,14 +1,15 @@
 //! IPC handler for language detection requests; detection lives in [`crate::language`].
 
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
+use crate::cache::instant_prompt::CachedDetection;
 use crate::config::Config;
 use crate::git::cache::GitStatusCache;
 use crate::ipc::single_flight::{JobGuard, SharedJob, SingleFlight};
 use crate::ipc::{LanguageInfo, Response};
-use crate::language::DetectionCache;
-use crate::language::detection_cache::LANGUAGE_REFRESH_INTERVAL;
+use crate::language::detection_cache::{Detection, LANGUAGE_REFRESH_INTERVAL};
 use crate::language::display::{DisplayRequest, Versions, background_display_info, display_info};
 use crate::language::venv::PythonVenv;
+use crate::language::{DetectedLanguage, DetectionCache};
 use crate::theme::ThemeConfig;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,15 +23,15 @@ pub struct LanguageHandler {
     /// Status the detection job records its signature from, so the first
     /// status refresh does not find the fresh result due and walk again.
     git_cache: Arc<GitStatusCache>,
-    in_flight: SingleFlight<PathBuf, Vec<crate::language::DetectedLanguage>>,
+    in_flight: SingleFlight<PathBuf, Detection>,
     /// Version probes running off the request path, one per project root and
     /// venv: a probe renders its starter's venv, so a request forwarding a
     /// different one must not join it.
     probes_in_flight: SingleFlight<(PathBuf, Option<PathBuf>), ()>,
 }
 
-type LanguageJob = SharedJob<Vec<crate::language::DetectedLanguage>>;
-type LanguageJobGuard = JobGuard<PathBuf, Vec<crate::language::DetectedLanguage>>;
+type LanguageJob = SharedJob<Detection>;
+type LanguageJobGuard = JobGuard<PathBuf, Detection>;
 
 impl LanguageHandler {
     /// Create a new `LanguageHandler`.
@@ -121,7 +122,7 @@ impl LanguageHandler {
 
         // Versions come from the caches; a cold one is probed by a background
         // job, waited on only for what is left of the budget.
-        let request = DisplayRequest::new(&detected_languages, &theme, &config.language)
+        let request = DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
             .with_cwd(Some(&repo_root))
             .with_venv(python_venv.as_ref());
         let (languages, published) = if let Ok(languages) = display_info(&request, Versions::Cached)
@@ -149,48 +150,76 @@ impl LanguageHandler {
         };
 
         // Refresh the instant cache and repaint other live shells on change.
-        // The entries are computed again for the inputs current at write time
-        // (the cached versions only): a config reload's config, which the
-        // manager has not stored yet while the reload runs, may differ from
-        // the one the reply used, and no cheap test tells them apart.
         if !published {
-            Self::publish_languages(
-                &self.render,
+            self.publish_request_languages(
                 cache_path,
                 prev_bg,
                 &config,
-                |render_config, render_theme| {
-                    let display = DisplayRequest::new(
-                        &detected_languages,
-                        render_theme,
-                        &render_config.language,
-                    )
-                    .with_cwd(Some(&repo_root))
-                    .with_venv(python_venv.as_ref());
-                    display_info(&display, Versions::Settled).unwrap_or_default()
-                },
+                &detected_languages,
+                &repo_root,
+                python_venv.as_ref(),
             );
         }
 
         Ok(Response::Language { languages })
     }
 
+    /// Publish the entries of `detected`, the detection a request served for
+    /// `repo_root`, under `cache_path` (and `prev_bg`), with the cached
+    /// versions and the request's `python_venv`. The entries are computed
+    /// again for the inputs current at write time: a config reload's config,
+    /// which the manager has not stored yet while the reload runs, may
+    /// differ from the one the reply used, and no cheap test tells them
+    /// apart. A detection stored after `detected` is published instead
+    /// ([`CachedDetection`]).
+    fn publish_request_languages(
+        &self,
+        cache_path: &Path,
+        prev_bg: Option<&str>,
+        config: &Config,
+        detected: &Detection,
+        repo_root: &Path,
+        python_venv: Option<&PythonVenv>,
+    ) {
+        let cached = CachedDetection {
+            detection: detected,
+            cache: &self.language_cache,
+            root: repo_root,
+        };
+        Self::publish_languages(
+            &self.render,
+            cache_path,
+            prev_bg,
+            cached,
+            config,
+            |render_config, render_theme, languages| {
+                let display = DisplayRequest::new(languages, render_theme, &render_config.language)
+                    .with_cwd(Some(repo_root))
+                    .with_venv(python_venv);
+                display_info(&display, Versions::Settled).unwrap_or_default()
+            },
+        );
+    }
+
     /// Probe `detected`'s cold versions off the request path, publish them for
     /// `cache_path` (and `prev_bg`), repainting on change, then complete. One
     /// job per project root and venv; a request that finds another request's
-    /// job running waits for it, and is `false` in the returned pair.
+    /// job running waits for it, and is `false` in the returned pair. A
+    /// detection stored after `detected` is probed and published instead
+    /// ([`CachedDetection`]).
     fn version_probe_job(
         &self,
         cache_path: &Path,
         repo_root: &Path,
-        detected: &[crate::language::DetectedLanguage],
+        detected: &Detection,
         python_venv: Option<&PythonVenv>,
         prev_bg: Option<&str>,
     ) -> (Arc<SharedJob<()>>, bool) {
         let render = self.render.clone();
+        let language_cache = self.language_cache.clone();
         let cache_path_owned = cache_path.to_path_buf();
         let repo_root_owned = repo_root.to_path_buf();
-        let detected_owned = detected.to_vec();
+        let detected_owned = detected.clone();
         let python_venv_owned = python_venv.cloned();
         let prev_bg_owned = prev_bg.map(str::to_owned);
         let mut started = false;
@@ -202,14 +231,20 @@ impl LanguageHandler {
             started = true;
             spawn_detached(move || {
                 let config = render.config_manager.get();
+                let cached = CachedDetection {
+                    detection: &detected_owned,
+                    cache: &language_cache,
+                    root: &repo_root_owned,
+                };
                 Self::publish_languages(
                     &render,
                     &cache_path_owned,
                     prev_bg_owned.as_deref(),
+                    cached,
                     &config,
-                    |render_config, theme| {
+                    |render_config, theme, languages| {
                         let display =
-                            DisplayRequest::new(&detected_owned, theme, &render_config.language)
+                            DisplayRequest::new(languages, theme, &render_config.language)
                                 .with_cwd(Some(&repo_root_owned))
                                 .with_venv(python_venv_owned.as_ref());
                         display_info(&display, Versions::Probe).unwrap_or_default()
@@ -248,9 +283,12 @@ impl LanguageHandler {
         let render = self.render.clone();
         let repo_root_owned = repo_root.to_path_buf();
         let cache_path_owned = cache_path.to_path_buf();
-        // Fallback if the job panics before finishing.
-        self.in_flight
-            .get_or_start(repo_root_owned.clone(), Vec::new(), move |guard| {
+        // Fallback if the job panics before finishing: a detection the cache
+        // never holds, so publishing it writes nothing.
+        self.in_flight.get_or_start(
+            repo_root_owned.clone(),
+            Detection::default(),
+            move |guard| {
                 Self::spawn_language_detection_job(
                     repo_root_owned,
                     cache_path_owned,
@@ -259,7 +297,8 @@ impl LanguageHandler {
                     render,
                     guard,
                 );
-            })
+            },
+        )
     }
 
     fn spawn_language_detection_job(
@@ -290,7 +329,13 @@ impl LanguageHandler {
                 )
             });
             guard.finish(detected.clone());
-            Self::publish_language_status(&render, &repo_root, &cache_path, &detected);
+            Self::publish_language_status(
+                &render,
+                &language_cache,
+                &repo_root,
+                &cache_path,
+                &detected,
+            );
         };
 
         spawn_detached(job);
@@ -298,41 +343,53 @@ impl LanguageHandler {
 
     /// Write the instant-prompt cache under `cache_path` and repaint live
     /// shells when the detected languages change the rendered output.
-    /// Versions are probed in `repo_root`.
+    /// Versions are probed in `repo_root`, where `language_cache` holds
+    /// `detected`; a detection stored after it is published instead
+    /// ([`CachedDetection`]).
     fn publish_language_status(
         deps: &RenderDeps,
+        language_cache: &DetectionCache,
         repo_root: &Path,
         cache_path: &Path,
-        detected: &[crate::language::DetectedLanguage],
+        detected: &Detection,
     ) {
+        let cached = CachedDetection {
+            detection: detected,
+            cache: language_cache,
+            root: repo_root,
+        };
         // No request context, so prev_bg is None.
         Self::publish_languages(
             deps,
             cache_path,
             None,
+            cached,
             &deps.config_manager.get(),
-            |render_config, theme| {
-                background_display_info(detected, theme, &render_config.language, repo_root)
+            |render_config, theme, languages| {
+                background_display_info(languages, theme, &render_config.language, repo_root)
             },
         );
     }
 
-    /// Write the language entries `render` computes into the instant cache
-    /// for `cache_path` (and `prev_bg`), and repaint live shells there on
-    /// change. They render with the inputs current at write time, the latest
-    /// config reload's config included, else `config`, and `render` computes
-    /// them for those inputs; see
+    /// Write the language entries `render` computes from `cached` into the
+    /// instant cache for `cache_path` (and `prev_bg`), and repaint live
+    /// shells there on change. They render with the inputs current at write
+    /// time, the latest config reload's config included, else `config`, and
+    /// `render` computes them for those inputs, from the detection the
+    /// detection cache holds; see
     /// [`InstantPromptCache::publish_language`](crate::cache::InstantPromptCache::publish_language).
     fn publish_languages(
         deps: &RenderDeps,
         cache_path: &Path,
         prev_bg: Option<&str>,
+        cached: CachedDetection<'_>,
         config: &Config,
-        render: impl FnMut(&Config, &ThemeConfig) -> Vec<LanguageInfo>,
+        render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
     ) {
         let result = deps.instant_cache.publish_language(
             cache_path,
             &[prev_bg],
+            cached,
             config,
             &deps.theme_manager,
             &deps.palette_cache,
@@ -1073,5 +1130,125 @@ mod tests {
             Vec::<String>::new(),
             "a removed ancestor marker is dropped"
         );
+    }
+
+    /// Languages named `names`, as a detection finds them.
+    fn languages(names: &[&str]) -> Vec<DetectedLanguage> {
+        names
+            .iter()
+            .map(|name| DetectedLanguage {
+                name: (*name).to_owned(),
+                confidence: 1.0,
+                file_count: 1,
+                total_bytes: 128,
+            })
+            .collect()
+    }
+
+    /// A project holds a detection made under `markers` (Rust and a stray
+    /// Python script), published; then a `language.detection_mode` reload to
+    /// `hybrid` lands as `handle_config_reload` applies it to the caches the
+    /// handler shares: it adopts its config, keeps the detection of the
+    /// project a shell is in, and its re-detection (Rust only) is stored and
+    /// published. `publish` then publishes the detection made before the
+    /// reload, as a job that held it does late. The re-detection's entries
+    /// must stay on disk (#230).
+    fn assert_a_late_publish_leaves_the_redetection(
+        publish: impl FnOnce(&LanguageHandler, &Path, &Detection),
+    ) {
+        let mut markers = Config::default();
+        // Cached data only: no version probe runs.
+        markers.language.show_versions = false;
+        markers.language.detection_mode = crate::config::types::DetectionMode::Markers;
+        let mut hybrid = markers.clone();
+        hybrid.language.detection_mode = crate::config::types::DetectionMode::Hybrid;
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            markers,
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonicalize repo root");
+        let detect_and_publish = |names: &[&str]| {
+            let detected = handler
+                .language_cache
+                .detect_and_store(&root, None, || languages(names));
+            LanguageHandler::publish_language_status(
+                &handler.render,
+                &handler.language_cache,
+                &root,
+                &root,
+                &detected,
+            );
+            detected
+        };
+        let held = detect_and_publish(&["rust", "python"]);
+        handler.render.instant_cache.adopt_render_config(&hybrid);
+        handler
+            .language_cache
+            .restart_detections(|path| path == root.as_path());
+        let redetected = detect_and_publish(&["rust"]);
+
+        publish(&handler, &root, &held);
+
+        let theme = handler.render.theme_manager.get();
+        let palette = handler.render.palette_cache.get();
+        let holds = |detection: &Detection| {
+            let entries =
+                background_display_info(&detection.languages, &theme, &hybrid.language, &root);
+            !handler
+                .render
+                .instant_cache
+                .write_language_variants(&root, &entries, &hybrid, &theme, None, &palette)
+                .expect("write language cache")
+        };
+        assert!(
+            holds(&redetected),
+            "the re-detection's entries must stay on disk"
+        );
+        assert!(
+            !holds(&held),
+            "control: the two detections render differently"
+        );
+    }
+
+    /// A detection job that stored its result before the reload publishes it
+    /// after the re-detection did.
+    #[test]
+    fn a_detection_job_publishing_after_a_mode_reload_leaves_the_redetection() {
+        assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
+            LanguageHandler::publish_language_status(
+                &handler.render,
+                &handler.language_cache,
+                root,
+                root,
+                held,
+            );
+        });
+    }
+
+    /// A version probe a request started before the reload finishes after
+    /// the re-detection published.
+    #[test]
+    fn a_version_probe_finishing_after_a_mode_reload_leaves_the_redetection() {
+        assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
+            let (probe, started) = handler.version_probe_job(root, root, held, None, None);
+            assert!(started, "control: no other probe runs");
+            probe
+                .wait_timeout(Duration::from_secs(30))
+                .expect("the probe finishes");
+        });
+    }
+
+    /// A request that read its detection before the reload publishes after
+    /// the re-detection did.
+    #[test]
+    fn a_request_publishing_after_a_mode_reload_leaves_the_redetection() {
+        assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
+            let config = handler.render.config_manager.get();
+            handler.publish_request_languages(root, None, &config, held, root, None);
+        });
     }
 }

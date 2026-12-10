@@ -464,10 +464,14 @@ fn shell_projects(ctx: &AgentContext) -> Vec<ShellProject> {
 /// mode, and make detections under way walk again
 /// ([`DetectionCache::restart_detections`]). Projects a shell is in keep
 /// theirs until the caller's re-detection replaces it, so their prompts keep
-/// a language segment meanwhile. Call after the reload adopted `config` as
-/// the render config, where detection reads the mode.
+/// a language segment meanwhile. A job still holding a detection made before
+/// the reload publishes it only while the cache holds it, and the one the
+/// cache holds instead once the re-detection stored it ([`CachedDetection`]).
+/// Call after the reload adopted `config` as the render config, where
+/// detection reads the mode.
 ///
 /// [`DetectionCache::restart_detections`]: crate::language::DetectionCache::restart_detections
+/// [`CachedDetection`]: crate::cache::instant_prompt::CachedDetection
 fn restart_language_detection(ctx: &AgentContext, config: &Config) {
     let kept: std::collections::HashSet<_> = if config.segment_enabled("language") {
         shell_projects(ctx)

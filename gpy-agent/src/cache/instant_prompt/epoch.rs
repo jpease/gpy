@@ -1,6 +1,8 @@
-//! Render epochs and status order: an instant entry rendered with inputs
-//! read before a reload re-rendered never lands after it, and a git entry
-//! never lands with a status older than the one the status cache holds.
+//! Render epochs, status and detection order: an instant entry rendered
+//! with inputs read before a reload re-rendered never lands after it, a git
+//! entry never lands with a status older than the one the status cache
+//! holds, and a language entry never with a detection older than the one
+//! the detection cache holds.
 
 use super::key::{cache_file_parts, find_project_root, path_to_cache_key};
 use super::name::{CacheKind, parse_cache_file_name};
@@ -10,6 +12,8 @@ use crate::Result;
 use crate::config::Config;
 use crate::git::RepositoryStatus;
 use crate::ipc::{LanguageInfo, Response};
+use crate::language::detection_cache::Detection;
+use crate::language::{DetectedLanguage, DetectionCache};
 use crate::palette::PaletteCache;
 use crate::sync_ext::MutexExt;
 use crate::template::Palette;
@@ -99,7 +103,8 @@ pub(super) struct RenderEpoch {
 /// `newest` reads [`GitStatusCache`](crate::git::cache::GitStatusCache),
 /// whose entries lock is such a leaf: while holding it the status cache takes
 /// only its own `changed` lock. In full: announce gate, then `last_written`,
-/// then `suppressed_git` or the status cache's locks, never both at once.
+/// then `suppressed_git`, the status cache's locks or the detection cache's
+/// lock ([`CachedDetection`]), never two at once.
 #[derive(Clone, Copy)]
 pub struct CachedStatus<'a> {
     /// The status to render first.
@@ -109,8 +114,47 @@ pub struct CachedStatus<'a> {
     pub newest: &'a dyn Fn() -> Option<RepositoryStatus>,
 }
 
+/// A detection read from the detection cache, with the cache and the
+/// directory it holds the detection under (the project root).
+///
+/// Invariant: a language file, the presence marker included, is written
+/// only while the detection cache holds the detection it renders
+/// ([`DetectionCache::holds`]), checked under the `last_written` lock. The
+/// cache numbers each detection it stores, and every writer that stores one
+/// publishes it after storing it, so a detection never lands after a newer
+/// one, whichever writer holds it: a refresh, a re-render a reload queued,
+/// or a request, its detection job or its version probe. That covers a
+/// `language.detection_mode` reload: no walk under the old mode is stored
+/// after it (`DetectionCache::detect_and_store`), so the re-detection's
+/// store replaces each detection under the old mode the reload kept. A
+/// writer whose detection was replaced renders the one the cache holds
+/// instead: its own writer may have published before this one recorded a
+/// render context only it knows. One the cache no longer holds at all is
+/// not written: a marker change dropped it, and its re-detection publishes;
+/// or a detection-mode reload dropped it from a project no shell is in, or
+/// the cache evicted it, and the project's next request detects again. A
+/// detection the reload kept for a project a shell is in is still written
+/// until the re-detection replaces it, so that project is never left
+/// without entries meanwhile. The check compares stores, not content: equal
+/// detections render alike, so a writer refused for an equal one changes
+/// nothing when it renders that.
+///
+/// Lock order: `last_written` is held while the check reads the detection
+/// cache, whose lock is a leaf ([`DetectionCache::holds`]): nothing takes
+/// `last_written` while holding it.
+#[derive(Clone, Copy)]
+pub struct CachedDetection<'a> {
+    /// The detection to render first.
+    pub detection: &'a Detection,
+    /// The cache it was read from.
+    pub cache: &'a DetectionCache,
+    /// The directory `cache` holds it under.
+    pub root: &'a Path,
+}
+
 /// What each file write of one render is checked against, under the
-/// `last_written` lock; see [`RenderEpoch`] and [`CachedStatus`].
+/// `last_written` lock; see [`RenderEpoch`], [`CachedStatus`] and
+/// [`CachedDetection`].
 #[derive(Clone, Copy)]
 pub(super) struct WriteGate<'a> {
     /// The render epoch the inputs were read in; `None` for a reload's own
@@ -118,6 +162,8 @@ pub(super) struct WriteGate<'a> {
     pub(super) generation: Option<u64>,
     /// The git status rendered; `None` for language files.
     pub(super) status: Option<CachedStatus<'a>>,
+    /// The detection rendered; `None` for git files.
+    pub(super) detection: Option<CachedDetection<'a>>,
 }
 
 impl WriteGate<'_> {
@@ -128,6 +174,9 @@ impl WriteGate<'_> {
             && self
                 .status
                 .is_none_or(|cached| (cached.newest)().as_ref() == Some(cached.status))
+            && self
+                .detection
+                .is_none_or(|cached| cached.cache.holds(cached.root, cached.detection))
     }
 }
 
@@ -183,12 +232,21 @@ impl InstantPromptCache {
         self.last_written.lock_or_recover().epoch.generation == generation
     }
 
+    /// Run the hook a test set for after a language attempt's writes, once.
+    #[cfg(test)]
+    fn run_after_language_writes(&self) {
+        let taken = self.after_language_writes.lock_or_recover().take();
+        if let Some(hook) = taken {
+            hook();
+        }
+    }
+
     /// Write the status the status cache holds for the repository at `path`,
     /// from `cached.status` on, as every git variant, dialect and known
     /// `prev_bg` context, rendered with the inputs current at write time:
     /// the active theme and palette, and the config of the latest config
-    /// reload, else `config`. Returns `true` when the last attempt changed
-    /// any content. A reload that re-renders meanwhile makes it render again
+    /// reload, else `config`. Returns `true` when any attempt changed any
+    /// content. A reload that re-renders meanwhile makes it render again
     /// with that reload's inputs ([`RenderEpoch`]); a status the status cache
     /// replaced meanwhile makes it render the newer one ([`CachedStatus`]).
     /// Writes nothing while that config does not enable git for `path`, the
@@ -223,11 +281,12 @@ impl InstantPromptCache {
         mut read_inputs: impl FnMut() -> (Arc<ThemeConfig>, Palette),
     ) -> Result<bool> {
         let mut status = Cow::Borrowed(cached.status);
+        let mut changed = false;
         loop {
             let epoch = self.render_epoch();
             let render_config = epoch.config.as_deref().unwrap_or(config);
             if !render_config.git_enabled_for(path) {
-                return Ok(false);
+                return Ok(changed);
             }
             let (theme, palette) = read_inputs();
             let rendering = GitRendering {
@@ -237,7 +296,7 @@ impl InstantPromptCache {
                 theme: &theme,
                 palette: &palette,
             };
-            let changed = self.write_git_as(path, &status, &rendering, prev_bg)?;
+            changed |= self.write_git_as(path, &status, &rendering, prev_bg)?;
             match (cached.newest)() {
                 // A writer put a newer status in its place: render that.
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
@@ -254,7 +313,7 @@ impl InstantPromptCache {
     /// Write the status the status cache holds for the repository at `path`,
     /// from `cached.status` on, as every git variant, dialect and known
     /// `prev_bg` context, rendered with exactly these inputs; returns `true`
-    /// when the last attempt changed any content. Unchecked against the
+    /// when any attempt changed any content. Unchecked against the
     /// render epoch: only for a reload's re-render, which holds the agent's
     /// announce gate and has just begun the current epoch, so no other epoch
     /// can start meanwhile. Checked against the status cache like every git
@@ -279,8 +338,9 @@ impl InstantPromptCache {
             palette,
         };
         let mut status = Cow::Borrowed(cached.status);
+        let mut changed = false;
         loop {
-            let changed = self.write_git_as(path, &status, &rendering, prev_bg)?;
+            changed |= self.write_git_as(path, &status, &rendering, prev_bg)?;
             match (cached.newest)() {
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
                 _ => return Ok(changed),
@@ -311,6 +371,7 @@ impl InstantPromptCache {
                 status,
                 newest: current,
             }),
+            detection: None,
         };
         let key = path_to_cache_key(&find_project_root(path));
         let rendered = if config.git.show_upstream {
@@ -333,31 +394,40 @@ impl InstantPromptCache {
         Ok(bg_changed || variants_changed)
     }
 
-    /// Write the language entries `render` computes as every variant,
-    /// dialect and known `prev_bg` context of the project at `path`, after
-    /// recording each of `contexts`, rendered with the inputs current at
-    /// write time: the active theme and palette, and the config of the latest
-    /// config reload, else `config`. `render` computes the entries for one
-    /// such config and theme, which set their colours and versions. A reload
-    /// that re-renders meanwhile makes it compute and render again with that
-    /// reload's inputs; see [`RenderEpoch`]. Returns `true` when any content
-    /// changed.
+    /// Write the language entries `render` computes from the detection the
+    /// detection cache holds for the project, from `cached.detection` on, as
+    /// every variant, dialect and known `prev_bg` context of the project at
+    /// `path`, after recording each of `contexts`, rendered with the inputs
+    /// current at write time: the active theme and palette, and the config
+    /// of the latest config reload, else `config`. `render` computes the
+    /// entries of a detection for one such config and theme, which set their
+    /// colours and versions. A reload that re-renders meanwhile makes it
+    /// compute and render again with that reload's inputs ([`RenderEpoch`]);
+    /// a detection the cache replaced meanwhile makes it render the newer
+    /// one, and one the cache dropped is not written ([`CachedDetection`]).
+    /// Returns `true` when any attempt changed any content.
     ///
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails with no
     /// file written.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the theme and palette are read per attempt, after its epoch, so they come as their managers beside the target, the detection and how to render it"
+    )]
     pub fn publish_language(
         &self,
         path: &Path,
         contexts: &[Option<&str>],
+        cached: CachedDetection<'_>,
         config: &Config,
         theme_manager: &ThemeManager,
         palette_cache: &PaletteCache,
-        render: impl FnMut(&Config, &ThemeConfig) -> Vec<LanguageInfo>,
+        render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
     ) -> Result<bool> {
         self.publish_language_reading(
             path,
             contexts,
+            cached,
             config,
             || (theme_manager.get(), palette_cache.get()),
             render,
@@ -374,9 +444,10 @@ impl InstantPromptCache {
         &self,
         path: &Path,
         contexts: &[Option<&str>],
+        cached: CachedDetection<'_>,
         config: &Config,
         mut read_inputs: impl FnMut() -> (Arc<ThemeConfig>, Palette),
-        mut render: impl FnMut(&Config, &ThemeConfig) -> Vec<LanguageInfo>,
+        mut render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
     ) -> Result<bool> {
         let key = path_to_cache_key(&find_project_root(path));
         // A write renders every known context of its key, so the other
@@ -387,18 +458,24 @@ impl InstantPromptCache {
         for &prev_bg in recorded {
             let _known = self.known_contexts(&key, prev_bg);
         }
+        let mut detection = Cow::Borrowed(cached.detection);
+        let mut changed = false;
         loop {
             let epoch = self.render_epoch();
             let (theme, palette) = read_inputs();
             let render_config = epoch.config.as_deref().unwrap_or(config);
             let response = Response::Language {
-                languages: render(render_config, &theme),
+                languages: render(render_config, &theme, &detection.languages),
             };
             let gate = WriteGate {
                 generation: Some(epoch.generation),
                 status: None,
+                detection: Some(CachedDetection {
+                    detection: &detection,
+                    ..cached
+                }),
             };
-            let changed = self.write_variants(
+            changed |= self.write_variants(
                 &key,
                 CacheKind::Lang,
                 written_with,
@@ -414,7 +491,16 @@ impl InstantPromptCache {
                     )
                 },
             )?;
-            if self.epoch_is(epoch.generation) {
+            #[cfg(test)]
+            self.run_after_language_writes();
+            if !cached.cache.holds(cached.root, &detection) {
+                // A writer stored a newer detection: render that. One the
+                // cache dropped leaves nothing to write.
+                match cached.cache.detection(cached.root) {
+                    Some(newest) => detection = Cow::Owned(newest),
+                    None => return Ok(changed),
+                }
+            } else if self.epoch_is(epoch.generation) {
                 return Ok(changed);
             }
         }

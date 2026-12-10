@@ -29,7 +29,7 @@ use crate::template::{Color, Palette, parse_color};
 use crate::theme::export::resolve_shell_color;
 use crate::theme::{GitState, ThemeConfig};
 use crate::{Error, Result};
-pub use epoch::CachedStatus;
+pub use epoch::{CachedDetection, CachedStatus};
 use epoch::{GitRendering, RenderEpoch, WriteGate};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
@@ -106,6 +106,10 @@ pub struct InstantPromptCache {
     /// Temp directory backing `cache_dir` for [`Self::new_for_test`]; removed on drop.
     #[cfg(any(test, feature = "test-support"))]
     _temp_dir: Option<test_dir::TestDir>,
+    /// Run once after the writes of the next language publish attempt,
+    /// before its end check, so a test can interleave another writer there.
+    #[cfg(test)]
+    after_language_writes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl InstantPromptCache {
@@ -126,6 +130,8 @@ impl InstantPromptCache {
             last_written_capacity: INSTANT_PROMPT_LAST_WRITTEN_CAPACITY,
             #[cfg(any(test, feature = "test-support"))]
             _temp_dir: None,
+            #[cfg(test)]
+            after_language_writes: Mutex::new(None),
         }
     }
 

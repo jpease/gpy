@@ -48,6 +48,21 @@ struct DetectionEntry {
     signature: Option<u64>,
     /// The repository's stamp when this detection's walk started.
     seen: ContentStamp,
+    /// The store that made it ([`Detection`]).
+    stored: u64,
+}
+
+/// Languages the cache stored for a directory, numbered by the store that
+/// made them, so whoever renders them can tell whether the cache still holds
+/// them ([`DetectionCache::holds`]) or a later store replaced them. The
+/// default is a detection the cache never stored, so never holds.
+#[derive(Debug, Clone, Default)]
+pub struct Detection {
+    /// The detected languages.
+    pub languages: Vec<DetectedLanguage>,
+    /// The store that made it: unique among the cache's stores, which count
+    /// from 1; 0 for the default.
+    stored: u64,
 }
 
 #[derive(Default)]
@@ -57,6 +72,8 @@ struct CacheState {
     /// Advanced by each [`DetectionCache::restart_detections`]; a detection
     /// is stored only in the generation its walk began in.
     generation: u64,
+    /// Stores so far; numbers each stored [`Detection`].
+    stores: u64,
 }
 
 impl CacheState {
@@ -88,14 +105,19 @@ impl CacheState {
     }
 
     /// Store `results` for `path`, detected from a walk that began when the
-    /// repository's stamp was `seen`.
+    /// repository's stamp was `seen`, and return the stored detection.
     fn insert(
         &mut self,
         path: &Path,
         results: Vec<DetectedLanguage>,
         signature: Option<u64>,
         seen: ContentStamp,
-    ) {
+    ) -> Detection {
+        self.stores = self.stores.wrapping_add(1);
+        let stored = Detection {
+            languages: results.clone(),
+            stored: self.stores,
+        };
         self.entries.insert(
             path.to_path_buf(),
             DetectionEntry {
@@ -103,11 +125,13 @@ impl CacheState {
                 last_refresh: Instant::now(),
                 signature,
                 seen,
+                stored: self.stores,
             },
         );
         evict_to_capacity(&mut self.entries, DETECTION_CACHE_CAPACITY, |entry| {
             entry.last_refresh
         });
+        stored
     }
 }
 
@@ -131,14 +155,44 @@ impl DetectionCache {
         state.entries.get(path).map(|entry| entry.languages.clone())
     }
 
-    /// Get cached detection results plus time since last refresh.
+    /// The detection held for `path` now.
     #[must_use]
-    pub fn get_with_age(&self, path: &Path) -> Option<(Vec<DetectedLanguage>, Duration)> {
+    pub fn detection(&self, path: &Path) -> Option<Detection> {
+        let state = self.state.read_or_recover();
+        state.entries.get(path).map(|entry| Detection {
+            languages: entry.languages.clone(),
+            stored: entry.stored,
+        })
+    }
+
+    /// The detection held for `path` now, plus the time since it was stored.
+    #[must_use]
+    pub fn get_with_age(&self, path: &Path) -> Option<(Detection, Duration)> {
+        let state = self.state.read_or_recover();
+        state.entries.get(path).map(|entry| {
+            let detection = Detection {
+                languages: entry.languages.clone(),
+                stored: entry.stored,
+            };
+            (detection, entry.last_refresh.elapsed())
+        })
+    }
+
+    /// Whether the cache holds `detection` for `path`: no store has replaced
+    /// it and nothing dropped it since it was stored.
+    ///
+    /// Lock order: the cache's lock is a leaf. While holding it the cache
+    /// takes no other lock and calls only closures that take none (the
+    /// `keep` of `restart_detections`); `detect_and_store` walks without it.
+    /// So this may run under a lock of the caller's, as the instant cache
+    /// checks each language write under its `last_written`.
+    #[must_use]
+    pub fn holds(&self, path: &Path, detection: &Detection) -> bool {
         let state = self.state.read_or_recover();
         state
             .entries
             .get(path)
-            .map(|entry| (entry.languages.clone(), entry.last_refresh.elapsed()))
+            .is_some_and(|entry| entry.stored == detection.stored)
     }
 
     /// Store `results` for `path` without a refresh signature.
@@ -165,18 +219,18 @@ impl DetectionCache {
     }
 
     /// Detect the languages of `path` with `detect`, store them with
-    /// `signature`, and return them. The repository's stamp is taken before
-    /// the walk, so a change reported during it still counts as newer than
-    /// the results. A [`Self::restart_detections`] during the walk makes it
-    /// walk again rather than store what it found: `detect` reads how to
-    /// detect (the detection mode) when it runs, and the walk that was under
-    /// way may have read it before the restart.
+    /// `signature`, and return the stored detection. The repository's stamp
+    /// is taken before the walk, so a change reported during it still counts
+    /// as newer than the results. A [`Self::restart_detections`] during the
+    /// walk makes it walk again rather than store what it found: `detect`
+    /// reads how to detect (the detection mode) when it runs, and the walk
+    /// that was under way may have read it before the restart.
     pub(crate) fn detect_and_store(
         &self,
         path: &Path,
         signature: Option<u64>,
         mut detect: impl FnMut() -> Vec<DetectedLanguage>,
-    ) -> Vec<DetectedLanguage> {
+    ) -> Detection {
         loop {
             let (seen, generation) = {
                 let state = self.state.read_or_recover();
@@ -185,8 +239,7 @@ impl DetectionCache {
             let detected = detect();
             let mut state = self.state.write_or_recover();
             if state.generation == generation {
-                state.insert(path, detected.clone(), signature, seen);
-                return detected;
+                return state.insert(path, detected, signature, seen);
             }
         }
     }
@@ -195,7 +248,8 @@ impl DetectionCache {
     /// every entry `keep` rejects, and make every walk under way detect
     /// again ([`Self::detect_and_store`]). A kept entry is served until a
     /// detection replaces it; the caller starts that detection. Call it after
-    /// the new detection settings are readable by `detect`.
+    /// the new detection settings are readable by `detect`. `keep` runs
+    /// under the cache's lock, so it must take no lock ([`Self::holds`]).
     pub(crate) fn restart_detections(&self, keep: impl Fn(&Path) -> bool) {
         let mut state = self.state.write_or_recover();
         state.generation = state.generation.wrapping_add(1);
@@ -442,7 +496,7 @@ mod tests {
         });
 
         assert_eq!(walks, 2, "the walk the restart overtook must run again");
-        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored.languages.len(), 1, "{stored:?}");
         assert_eq!(
             cache.get(repo()).map(|languages| languages.len()),
             Some(1),

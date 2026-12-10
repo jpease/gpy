@@ -1,7 +1,7 @@
 //! Event handlers for git, config, and theme file changes.
 
 use crate::cache::InstantPromptCache;
-use crate::cache::instant_prompt::CachedStatus;
+use crate::cache::instant_prompt::{CachedDetection, CachedStatus};
 use crate::config::Config;
 use crate::debug_log;
 use crate::git::cache::GitStatusCache;
@@ -9,7 +9,7 @@ use crate::git::native::NativeGitBackend;
 use crate::git::status::GitBackend;
 use crate::git::{CompleteStatus, RepositoryStatus};
 use crate::ipc::ClientDirectory;
-use crate::language::detection_cache::LANGUAGE_REFRESH_INTERVAL;
+use crate::language::detection_cache::{Detection, LANGUAGE_REFRESH_INTERVAL};
 use crate::language::display::background_display_info;
 use crate::palette::PaletteCache;
 use crate::theme::ThemeManager;
@@ -198,16 +198,8 @@ impl<'a> LanguagePaths<'a> {
 
 /// Refresh the languages of `paths.root` per `mode`, write their instant-cache
 /// variants under `paths.cache_path`, and repaint on change. Returns whether
-/// anything was written.
-///
-/// Detection runs first; the entries are computed and rendered after, through
-/// [`InstantPromptCache::publish_language`], with the inputs current at write
-/// time: the active theme and palette, and the latest reload's config, else
-/// `config`. A job scheduled before a reload therefore never lands the old
-/// rendering after it. `extra_prev_bg` seeds a render context no shell has
-/// requested yet; it names a file only, so one read from an older theme
-/// costs an unused entry, never a wrong one. Known contexts are always
-/// refreshed.
+/// anything was written. Detection runs first; the entries are published
+/// after ([`publish_detected_languages`]).
 fn refresh_language_for(
     ctx: &AgentContext,
     paths: LanguagePaths<'_>,
@@ -215,19 +207,49 @@ fn refresh_language_for(
     mode: LanguageRefreshMode,
     extra_prev_bg: Option<&str>,
 ) -> bool {
-    let LanguagePaths { root, cache_path } = paths;
-    let Some(detected) = detected_languages_for(ctx, root, mode) else {
+    let Some(detected) = detected_languages_for(ctx, paths.root, mode) else {
         return false;
     };
+    publish_detected_languages(ctx, paths, config, &detected, extra_prev_bg)
+}
 
+/// Write the instant-cache variants of `detected`, read from the detection
+/// cache for `paths.root`, under `paths.cache_path`, and repaint on change.
+/// Returns whether anything was written.
+///
+/// The entries are computed and rendered through
+/// [`InstantPromptCache::publish_language`], with the inputs current at write
+/// time: the active theme and palette, and the latest reload's config, else
+/// `config`. A job scheduled before a reload therefore never lands the old
+/// rendering after it. They are written only while the detection cache still
+/// holds `detected`: a detection stored after it (a `language.detection_mode`
+/// reload's re-detection, or another job's) is rendered instead, and one the
+/// cache dropped is not written ([`CachedDetection`]). `extra_prev_bg` seeds
+/// a render context no shell has requested yet; it names a file only, so one
+/// read from an older theme costs an unused entry, never a wrong one. Known
+/// contexts are always refreshed.
+fn publish_detected_languages(
+    ctx: &AgentContext,
+    paths: LanguagePaths<'_>,
+    config: &Config,
+    detected: &Detection,
+    extra_prev_bg: Option<&str>,
+) -> bool {
+    let LanguagePaths { root, cache_path } = paths;
+    let cached = CachedDetection {
+        detection: detected,
+        cache: &ctx.language_cache,
+        root,
+    };
     let wrote = match ctx.instant_cache.publish_language(
         cache_path,
         &[None, extra_prev_bg],
+        cached,
         config,
         &ctx.theme_manager,
         &ctx.palette_cache,
-        |render_config, theme| {
-            background_display_info(&detected, theme, &render_config.language, root)
+        |render_config, theme, languages| {
+            background_display_info(languages, theme, &render_config.language, root)
         },
     ) {
         Ok(changed) => changed,
@@ -256,7 +278,7 @@ fn detected_languages_for(
     ctx: &AgentContext,
     root: &Path,
     mode: LanguageRefreshMode,
-) -> Option<Vec<crate::language::DetectedLanguage>> {
+) -> Option<Detection> {
     let signature = match mode {
         LanguageRefreshMode::Immediate => ctx
             .cache
@@ -269,7 +291,7 @@ fn detected_languages_for(
             }
             Some(signature)
         }
-        LanguageRefreshMode::CachedOnly => return ctx.language_cache.get(root),
+        LanguageRefreshMode::CachedOnly => return ctx.language_cache.detection(root),
     };
     Some(
         ctx.language_cache
@@ -301,8 +323,8 @@ enum CacheWriteOutcome {
     NotAttempted,
     /// `publish_git` returned `Err`; on-disk file unchanged.
     Failed,
-    /// `publish_git` returned `Ok(false)`: the files already held what its
-    /// last attempt rendered (the newer status, if one replaced this one).
+    /// `publish_git` returned `Ok(false)`: no attempt changed a file; they
+    /// already held what it rendered (the newer status, if one replaced this one).
     Unchanged,
     /// `publish_git` returned `Ok(true)`; fresh content on disk.
     Written,
