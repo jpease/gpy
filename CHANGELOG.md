@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
 ### Added
 - The performance gate checks release `gpy` binary size and Linux Cachegrind prompt instruction counts against hard budgets; `just prompt-footprint` reports them locally.
 - `just bench-compare` also times `gpy prompt` with the agent off and only the git segment, the path a shell takes when no agent is reachable, next to `gpy-agent oneshot git` and Starship. It needs the `gpy` binary beside `gpy-agent` (release asset, build output or a sibling of a `PATH` binary) and skips the row without one.
@@ -15,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Under `GPY_PROFILE=1` (#206), the `gpy prompt` line splits `theme_load_us` into `theme_resolve_us` and `theme_parse_us` and adds `plugin_discovery_us`, and each `timer=git_subprocess` line adds `git_main_us`, `git_startup_us` and `git_program`. GPY sets `GIT_TRACE2` on its git commands only while profiling; see `docs/dev/performance/benchmarking.md`.
 
 ### Security
+- `serde_json` is updated to 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (#195). GPY does not enable the `raw_value` feature the first two are in and deserializes no map with `bool` keys.
 - Hardening after Starship 1.28.0's advisories (#180, #181, #182): the agent skips the `rustc` version probe where `rust-toolchain(.toml)` names a local toolchain `path`, and its git commands set `GIT_NO_LAZY_FETCH=1` (honored by git 2.45, 2.39.4, 2.43.4 and 2.44.1 or later) so a promisor remote cannot run a program. A test pins that control characters in a directory name never reach the prompt.
 
 ### Changed
@@ -1345,7 +1348,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/jpease/gpy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/jpease/gpy/releases/tag/v0.13.0
