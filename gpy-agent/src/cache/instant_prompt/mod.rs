@@ -29,7 +29,7 @@ use crate::template::{Color, Palette, parse_color};
 use crate::theme::export::resolve_shell_color;
 use crate::theme::{GitState, ThemeConfig};
 use crate::{Error, Result};
-pub use epoch::CachedStatus;
+pub use epoch::{CachedDetection, CachedStatus};
 use epoch::{GitRendering, RenderEpoch, WriteGate};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
