@@ -1,6 +1,12 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-# GPY: Guppy Prompt, Yay!
+# GPY
+
+> Guppy Prompt, Yay!
+
+<p align="center">
+  <img src="./assets/gpy.jpg" alt="GPY: a guppy in sunglasses and a suit" width="320">
+</p>
 
 GPY is a shell prompt for Fish, Zsh and Bash. A small background agent watches
 your repositories, so the prompt shows git and language state without running
