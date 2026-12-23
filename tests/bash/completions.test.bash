@@ -136,6 +136,42 @@ echo "Checking disable..."
 check_dynamic "gpy disable" "git" gpy disable "" -- 2 gpy "" disable
 check_dynamic "gpy disable" "status" gpy disable "" -- 2 gpy "" disable
 
+echo "Checking dynamic values under set -u..."
+# The caches are unset on the first Tab of every line (__gpy_precmd drops
+# them); each subshell ends with its own failure count.
+(
+    set -u
+    unset __gpy_complete_cache_theme
+    check_dynamic "nounset gpy theme use" default gpy theme use "" -- 3 gpy "" use
+    exit "$failures"
+) || failures=$((failures + 1))
+(
+    set -u
+    unset __gpy_complete_cache_palette
+    check_dynamic "nounset gpy palette use" nord gpy palette use "" -- 3 gpy "" use
+    exit "$failures"
+) || failures=$((failures + 1))
+(
+    set -u
+    unset __gpy_complete_cache_segment
+    check_dynamic "nounset gpy enable" git gpy enable "" -- 2 gpy "" enable
+    exit "$failures"
+) || failures=$((failures + 1))
+(
+    gpy() { :; }
+    set -u
+    unset __gpy_complete_cache_theme
+    COMP_WORDS=(gpy theme use "")
+    COMP_CWORD=3
+    _gpy_dynamic gpy "" use
+    if [[ ${#COMPREPLY[@]} -eq 0 ]]; then
+        echo "PASS: nounset: an empty answer from gpy gives no candidates"
+    else
+        echo "FAIL: nounset: expected no candidates for an empty answer; got ${#COMPREPLY[@]}"
+        exit 1
+    fi
+) || failures=$((failures + 1))
+
 echo "Checking top-level delegation to structural completions..."
 COMP_WORDS=(gpy "")
 COMP_CWORD=1

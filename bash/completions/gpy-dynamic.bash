@@ -10,7 +10,8 @@
 __gpy_complete_cached() {
     local kind="$1"
     local cache_var="__gpy_complete_cache_$kind"
-    local cache_val="${!cache_var}"
+    # `-`: under `set -u` the cache is unset on the first Tab of a line.
+    local cache_val="${!cache_var-}"
 
     if [[ -z "$cache_val" ]]; then
         cache_val="$(gpy __complete "$kind" 2>/dev/null)"
