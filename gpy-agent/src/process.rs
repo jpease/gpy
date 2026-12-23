@@ -5,7 +5,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// Grace period after `SIGTERM` before escalating to `SIGKILL` on timeout.
-#[cfg(unix)]
 const TIMEOUT_KILL_GRACE: Duration = Duration::from_millis(250);
 
 /// Why a timed-waited child process didn't produce output.
@@ -58,6 +57,20 @@ pub fn spawn_in_own_process_group(command: &mut Command) {
 /// # Errors
 /// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
 pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, WaitError> {
+    wait_with_timeout_and_grace(child, timeout, TIMEOUT_KILL_GRACE)
+}
+
+/// [`wait_with_timeout`] with `grace` between `SIGTERM` and `SIGKILL`, for a
+/// child that holds `SIGTERM` off while it does something that must not be cut
+/// short. Returns as soon as the child exits.
+///
+/// # Errors
+/// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
+pub fn wait_with_timeout_and_grace(
+    child: Child,
+    timeout: Duration,
+    grace: Duration,
+) -> Result<Output, WaitError> {
     let raw_pid = child.id();
 
     // If the child somehow survives SIGKILL this thread leaks, but never blocks the caller.
@@ -69,25 +82,29 @@ pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, Wait
     match result_rx.recv_timeout(timeout) {
         Ok(outcome) => outcome.map_err(WaitError::Io),
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            terminate_timed_out_child(raw_pid, &result_rx);
+            terminate_timed_out_child(raw_pid, &result_rx, grace);
             Err(WaitError::TimedOut(timeout))
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(WaitError::WorkerDisconnected),
     }
 }
 
-/// `SIGTERM`, wait up to `TIMEOUT_KILL_GRACE`, then `SIGKILL`. No-op off Unix.
-fn terminate_timed_out_child(raw_pid: u32, result_rx: &mpsc::Receiver<std::io::Result<Output>>) {
+/// `SIGTERM`, wait up to `grace`, then `SIGKILL`. No-op off Unix.
+fn terminate_timed_out_child(
+    raw_pid: u32,
+    result_rx: &mpsc::Receiver<std::io::Result<Output>>,
+    grace: Duration,
+) {
     #[cfg(unix)]
     {
         signal_process_group(raw_pid, nix::sys::signal::Signal::SIGTERM);
-        if result_rx.recv_timeout(TIMEOUT_KILL_GRACE).is_err() {
+        if result_rx.recv_timeout(grace).is_err() {
             signal_process_group(raw_pid, nix::sys::signal::Signal::SIGKILL);
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (raw_pid, result_rx);
+        let _ = (raw_pid, result_rx, grace);
     }
 }
 
