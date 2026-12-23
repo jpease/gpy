@@ -17,6 +17,11 @@ else
     __gpy_bash_root=.
 fi
 
+# For "${...}" in double quotes: Bash 5 in POSIX mode keeps `$'\n'` literal
+# there. In a `for` list an unquoted `$__gpy_nl` would vanish, so those lists
+# and the other unquoted places keep `$'\n'`.
+__gpy_nl=$'\n'
+
 # Duration clock: EPOCHREALTIME on Bash 5+; on 4, `date +%s%N` only when
 # date is GNU (BSD date prints a literal `N`), else whole seconds; 3: none.
 if ((BASH_VERSINFO[0] >= 5)); then
@@ -151,6 +156,10 @@ __gpy_precmd() {
         # stderr stays the terminal: a tripped script segment says so there.
         local __gpy_pc_out
         if __gpy_pc_out="$("$__gpy_pc_bin" "${__gpy_pc_args[@]}")" && [[ -n $__gpy_pc_out ]]; then
+            # POSIX mode, which the user can switch at any prompt, expands
+            # `!` in PS1 to the history number and `!!` to `!`. Unquoted
+            # replacement: bash 3.2 keeps the quotes of a quoted one.
+            [[ ! -o posix ]] || __gpy_pc_out=${__gpy_pc_out//\!/!!}
             PS1="$__gpy_pc_out"
         else
             PS1='❯ '
@@ -203,7 +212,7 @@ __gpy_debug_trap() {
             # our own entry).
             local pc="${PROMPT_COMMAND-}"
             pc="${pc%%;*}"
-            pc="${pc%%$'\n'*}"
+            pc="${pc%%$__gpy_nl*}"
             if [[ $BASH_COMMAND != "${pc% && :}" ]]; then
                 ((__gpy_cmd_count += 1))
                 __gpy_now_into __gpy_cmd_start
@@ -217,10 +226,12 @@ __gpy_debug_trap() {
     fi
 }
 
-# Prints the body of `trap -p` output; eval undoes its quoting.
+# Prints the body of `trap -p` output; eval undoes its quoting. Bash 5 in
+# POSIX mode prints `trap -- - SIG` for a trap that is not set.
 __gpy_trap_body() {
     [[ -n $1 ]] || return 0
     eval "set -- $1"
+    [[ ${3-} != - ]] || return 0
     printf '%s' "${3-}"
 }
 
@@ -270,14 +281,14 @@ __gpy_keep_arm_last() {
     while [[ $pc == *[\;[:space:]] ]]; do pc="${pc%?}"; done
     [[ $pc != "$hook" ]] || pc=""
     pc="${pc//"; $hook"/}"
-    pc="${pc//$'\n'"$hook"/}"
+    pc="${pc//$__gpy_nl"$hook"/}"
     while [[ $pc == *[\;[:space:]] ]]; do pc="${pc%?}"; done
     # __bp_trap_string= and __bp_install close the string until bash-preexec
     # has installed itself, __bp_interactive_mode from then on.
     for mark in __bp_trap_string= __bp_install __bp_interactive_mode; do
         if [[ $pc == *$'\n'"$mark"* ]]; then
-            tail="$mark${pc##*$'\n'"$mark"}"
-            pc="${pc%$'\n'"$tail"}"
+            tail="$mark${pc##*$__gpy_nl"$mark"}"
+            pc="${pc%$__gpy_nl"$tail"}"
             break
         elif [[ $pc == *"; $mark"* ]]; then
             tail="$mark${pc##*"; $mark"}"
@@ -286,7 +297,7 @@ __gpy_keep_arm_last() {
         fi
     done
     # Newline, not ';': the user's string may end in '&'.
-    pc="${pc:+$pc$'\n'}$hook${tail:+$'\n'$tail}"
+    pc="${pc:+$pc$__gpy_nl}$hook${tail:+$__gpy_nl$tail}"
     # shellcheck disable=SC2128,SC2178
     [[ $pc == "${PROMPT_COMMAND:-}" ]] || PROMPT_COMMAND="$pc"
 }
@@ -299,8 +310,8 @@ __gpy_keep_arm_last() {
 __gpy_precmd_first_into() {
     local __gpy_pf_s="$1" __gpy_pf_h=$__gpy_hook __gpy_pf_lead="" __gpy_pf_t __gpy_pf_l __gpy_pf_r
     if [[ $__gpy_pf_s == __bp_precmd_invoke_cmd*$'\n'* ]]; then
-        __gpy_pf_lead="${__gpy_pf_s%%$'\n'*}"$'\n'
-        __gpy_pf_s="${__gpy_pf_s#*$'\n'}"
+        __gpy_pf_lead="${__gpy_pf_s%%$__gpy_nl*}$__gpy_nl"
+        __gpy_pf_s="${__gpy_pf_s#*$__gpy_nl}"
     fi
     if [[ $__gpy_pf_s == "$__gpy_debug_oneshot; "* ]]; then
         __gpy_pf_lead="$__gpy_pf_lead$__gpy_debug_oneshot; "

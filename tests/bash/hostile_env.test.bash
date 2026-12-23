@@ -321,6 +321,24 @@ exit'
     check "a nested bash that loads gpy holds one precmd hook" 1 "$(field nested)"
 }
 
+# POSIX mode on before gpy.bash loads: `$'\n'` inside "${...}" stays literal
+# there, and `trap -p` prints `trap -- - EXIT` for a trap that is not set.
+scenario_posix_mode() {
+    run_child 'set -o posix' 'true
+exit'
+    if [[ "$CHILD_OUT" == *"command not found"* ]]; then
+        fail "POSIX mode: gpy's hooks or traps ran a command that does not exist:"
+        printf '%s\n' "$CHILD_OUT" | grep 'command not found' | sort | uniq -c
+    else
+        pass "POSIX mode: no command-not-found error at the prompt or at exit"
+    fi
+    run_child 'set -o posix
+trap "echo posix-bye" EXIT' 'true
+exit'
+    check "POSIX mode: the user's EXIT trap runs once" 1 \
+        "$(printf '%s\n' "$CHILD_OUT" | grep -c '^posix-bye$')"
+}
+
 modes=("")
 ps0_path && modes+=(debug)
 for PREEXEC in "${modes[@]}"; do
@@ -337,6 +355,7 @@ for PREEXEC in "${modes[@]}"; do
     run_scenario preexec_hook_after_gpy
     run_scenario prompt_command_wrapper
     run_scenario exported_prompt_command
+    run_scenario posix_mode
 done
 
 test_finish
