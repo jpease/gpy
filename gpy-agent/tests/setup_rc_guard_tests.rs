@@ -22,8 +22,11 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const LEGACY_LOADER: &str = "[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
-const GUARDED_LOADER: &str =
+/// The loader up to 0.16.1: silent in `sh`, but without a re-entry check.
+const REENTRANT_LOADER: &str =
     "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
+const GUARDED_LOADER: &str = "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && \
+     case \":${BASH_SOURCE[*]}\" in *\"/.bashrc\"*) ;; *) . \"$HOME/.bashrc\" ;; esac";
 
 fn gpy_bash(home: &Path) -> String {
     home.join(".local/share/gpy/bash/gpy.bash")
@@ -164,6 +167,68 @@ fn setup_upgrades_an_unguarded_login_loader_in_place() {
     }
     let output = dash_login(home.path());
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
+fn setup_upgrades_the_reentrant_login_loader_in_place() {
+    let home = TempDir::new().unwrap();
+    let old = block("GPY: load ~/.bashrc in login shells", REENTRANT_LOADER);
+    let profile = home.path().join(".bash_profile");
+    fs::write(&profile, format!("export A=1\n{old}echo done\n")).unwrap();
+
+    let output = setup(home.path(), &["--shell", "bash"]);
+    assert_ok(&output);
+
+    let upgraded = block("GPY: load ~/.bashrc in login shells", GUARDED_LOADER);
+    assert_eq!(
+        fs::read_to_string(&profile).unwrap(),
+        format!("export A=1\n{upgraded}echo done\n")
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("to the current login loader"), "{stdout}");
+}
+
+/// A `.bashrc` that sources the login file (as `mathiasbynens/dotfiles` does)
+/// must not send the login loader round in circles until Bash crashes.
+#[test]
+fn bash_starts_when_bashrc_sources_the_login_file() {
+    for login in [".bash_profile", ".bash_login", ".profile"] {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join(".bashrc"),
+            format!(
+                "GPY_TEST_BASHRC_RUNS=$((${{GPY_TEST_BASHRC_RUNS:-0}} + 1))\n\
+                 [ -n \"$PS1\" ] && . ~/{login}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(home.path().join(login), "export EDITOR=vi\n").unwrap();
+        assert_ok(&setup(home.path(), &["--shell", "bash"]));
+        assert_eq!(block_count(&home.path().join(login)), 1, "{login}");
+
+        for flags in [&["-i"][..], &["--login", "-i"][..]] {
+            let output = Command::new("bash")
+                .args(flags)
+                .args([
+                    "-c",
+                    "declare -F __gpy_precmd >/dev/null && echo \"loaded $GPY_TEST_BASHRC_RUNS\"",
+                ])
+                .current_dir(home.path())
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("GPY_AGENT_ENABLED", "0")
+                .env("GPY_AGENT_SUPERVISOR_ENABLED", "0")
+                .output()
+                .expect("failed to spawn bash");
+            assert!(
+                output.status.success(),
+                "{login} {flags:?}: {}",
+                output.status
+            );
+            assert_eq!(stdout_of(&output), "loaded 1", "{login} {flags:?}");
+        }
+    }
 }
 
 #[test]

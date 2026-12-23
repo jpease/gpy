@@ -26,11 +26,16 @@ pub(super) fn legacy_bash_rc_bodies(gpy_bash: &Path, config_home: &Path) -> Vec<
         .into()
 }
 
-/// Login-file loader body; inert outside Bash.
-const BASH_LOGIN_LOADER: &str =
-    "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
-/// Login-file loader body earlier releases wrote.
-const LEGACY_BASH_LOGIN_LOADER: &str = "[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
+/// Login-file loader body; inert outside Bash, and while `.bashrc` is being
+/// read: a `.bashrc` that sources the login file would otherwise recurse
+/// until Bash crashes.
+const BASH_LOGIN_LOADER: &str = "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && \
+     case \":${BASH_SOURCE[*]}\" in *\"/.bashrc\"*) ;; *) . \"$HOME/.bashrc\" ;; esac";
+/// Login-file loader bodies earlier releases wrote.
+const LEGACY_BASH_LOGIN_LOADERS: [&str; 2] = [
+    "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"",
+    "[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"",
+];
 /// Header line of the login-file loader block.
 const BASH_LOGIN_HEADER: &str = "GPY: load ~/.bashrc in login shells";
 
@@ -60,14 +65,15 @@ pub(super) fn wire_bash(
     // Upgrade loaders earlier releases wrote before deciding whether one is
     // needed: `sources_bashrc` accepts the old loader as a working one.
     let login_files = [".bash_profile", ".bash_login", ".profile"].map(|name| home.join(name));
+    let legacy_loaders = LEGACY_BASH_LOGIN_LOADERS.map(str::to_owned);
     for path in login_files.iter().filter(|path| !is_rc(path)) {
         if has_block(path) {
             ensure_and_report(
                 path,
                 BASH_LOGIN_HEADER,
                 BASH_LOGIN_LOADER,
-                &[LEGACY_BASH_LOGIN_LOADER.to_owned()],
-                "so `sh` login shells skip it",
+                &legacy_loaders,
+                "to the current login loader",
             )?;
         }
     }
@@ -159,6 +165,7 @@ mod tests {
             "if [ -f ~/.bashrc ]; then\n    . ~/.bashrc\nfi",
             "test -f ${HOME}/.bashrc&&. ${HOME}/.bashrc",
             "case $- in *i*) . ~/.bashrc;; esac",
+            BASH_LOGIN_LOADER,
         ] {
             assert!(sources_bashrc(loader), "{loader}");
         }
