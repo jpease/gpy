@@ -218,7 +218,7 @@ impl Destination {
     /// # Errors
     /// Fails without a home directory, when the data and config roots overlap,
     /// when an rc file cannot safely source `shell`'s tree, or when a copy
-    /// would land on or in the source (see [`preflight`]).
+    /// would be refused (see [`preflight`]).
     pub(super) fn check(env: &Environment, source_root: &Path, shell: Shell) -> Result<Self> {
         let config_home = env.config_home()?;
         let root = install_root(env)?;
@@ -244,15 +244,18 @@ impl Destination {
 /// Fish the merged completion file.
 ///
 /// # Errors
-/// Fails when an install location aliases or overlaps the source, or the
-/// bundled plugin root is a symlink.
+/// Fails when an install location aliases or overlaps the source or exists as
+/// something other than a directory, or the bundled plugin root is a symlink.
 fn preflight(shell: Shell, source_root: &Path, root: &DataRoot, config_home: &Path) -> Result<()> {
-    guard(source_root, &shell_dir_for(root, shell))?;
+    let mut targets = vec![guard(source_root, &shell_dir_for(root, shell))?];
     if shell == Shell::Fish {
-        guard(source_root, &fish_completions_dir(config_home))?;
+        targets.push(guard(source_root, &fish_completions_dir(config_home))?);
     }
     if source_root.join(BUNDLED_PLUGINS_SOURCE).is_dir() {
-        guard_replace(source_root, &plugins_target(root))?;
+        targets.push(guard_replace(source_root, &plugins_target(root))?);
+    }
+    for target in &targets {
+        is_existing_dir(target)?;
     }
     Ok(())
 }
@@ -446,21 +449,27 @@ enum Swap {
     Whole,
 }
 
+/// Whether the resolved install location `live` exists.
+///
+/// # Errors
+/// Fails when it is not a directory, or cannot be inspected.
+fn is_existing_dir(live: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(live) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(io_at("inspect", live)(err)),
+        Ok(meta) if !meta.is_dir() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} exists and is not a directory", live.display()),
+        )),
+        Ok(_) => Ok(true),
+    }
+}
+
 /// Move the stage into `live`. The version stamp goes in last, so an
 /// interrupted swap is not stamped current.
 fn swap(mode: Swap, stage: &Path, live: &Path, backup: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(live) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return fs::rename(stage, live).map_err(io_at("install", live));
-        }
-        Err(err) => return Err(io_at("inspect", live)(err)),
-        Ok(meta) if !meta.is_dir() => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} exists and is not a directory", live.display()),
-            ));
-        }
-        Ok(_) => {}
+    if !is_existing_dir(live)? {
+        return fs::rename(stage, live).map_err(io_at("install", live));
     }
     let steps = match mode {
         Swap::Whole => vec![Step::new(

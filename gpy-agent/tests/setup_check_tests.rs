@@ -237,3 +237,42 @@ fn check_passes_for_an_existing_install_and_in_place() {
 
     assert_eq!(snapshot(home.path()), before);
 }
+
+/// Setup finds a file in place of a directory only when it swaps the new files
+/// in, which is after an installer has replaced the binaries.
+#[test]
+fn check_refuses_a_target_that_is_not_a_directory() {
+    for (shell, target) in [
+        ("zsh", ".local/share/gpy/zsh"),
+        ("bash", ".local/share/gpy/bash"),
+        ("fish", ".local/share/gpy/fish"),
+        ("fish", ".config/fish/completions"),
+        ("zsh", ".local/share/gpy/plugins"),
+    ] {
+        let home = TempDir::new().unwrap();
+        let source = complete_tree();
+        copy_dir(&repo_root().join("plugins"), &source.path().join("plugins"));
+        let file = home.path().join(target);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "mine\n").unwrap();
+
+        assert_check_refuses_like_setup(home.path(), source.path(), shell, &file);
+
+        let error = stderr(&check_from(source.path(), home.path(), shell, None));
+        assert!(error.contains("exists and is not a directory"), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine\n");
+    }
+}
+
+/// Another shell's target that is a file is a warning in setup.
+#[test]
+fn check_ignores_a_target_of_another_shell_that_is_not_a_directory() {
+    let home = TempDir::new().unwrap();
+    let data = home.path().join(".local/share/gpy");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("bash"), "mine\n").unwrap();
+
+    assert_ok(&check_from(&repo_root(), home.path(), "zsh", None));
+    assert_ok(&setup(home.path(), &["--shell", "zsh"]));
+    assert_eq!(fs::read_to_string(data.join("bash")).unwrap(), "mine\n");
+}
