@@ -50,8 +50,10 @@ Everything below runs on `main`, with a clean tree.
 
 4. **Bump `SECURITY.md`.** The Supported Versions table names one row, the
    released minor series (`0.4.x` for v0.4.0).
-   `tests/repo/release_version_consistency.test.bash`, run by `just check-shell`
-   in the `validate` job, fails unless it matches.
+   `tests/repo/release_version_consistency.test.bash` fails unless it matches.
+   The pull request gate runs it (`just check-shell`), and so does the release's
+   `gate-legs` job, which is skipped for a tree the pull request gate already
+   proved (step 9).
 
 5. **Preview the release body.** This is exactly what the workflow publishes:
 
@@ -82,7 +84,7 @@ Everything below runs on `main`, with a clean tree.
    `validate` job resolves the version once and passes it downstream as a job
    output, so the package and release jobs cannot disagree with what it checked.
    Dispatch takes the version as an input (`vX.Y.Z`) and validates it against
-   the same three files on the checked-out ref. A dispatch is a dry run: it
+   the same two files on the checked-out ref. A dispatch is a dry run: it
    validates, builds, packages and smoke-runs the artifacts on Linux, macOS
    and Windows, and publishes nothing unless `-f publish=true` is passed
    (`gh -R jpease/gpy workflow run release.yml --ref <branch> -f
