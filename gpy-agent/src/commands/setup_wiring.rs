@@ -141,6 +141,8 @@ pub struct InstalledIntegration {
     /// The file the rc block sources; `None` when the block is incomplete or
     /// names no file GPY can resolve without the shell.
     pub entry: Option<PathBuf>,
+    /// The block's text is not one `gpy setup` wrote, so setup leaves it alone.
+    pub edited: bool,
     /// The rc file has a start marker but no complete block, so the shell is
     /// not wired.
     pub incomplete: bool,
@@ -162,14 +164,15 @@ pub(super) fn installed_integrations_in(env: &Environment) -> Vec<InstalledInteg
         .into_iter()
         .filter_map(|shell| {
             let rc = rc_file_for(env, shell).ok()?;
-            let mut incomplete = false;
-            let entry = match block_state(&rc) {
+            let home = env.home.as_deref();
+            let (entry, edited, incomplete) = match block_state(&rc) {
                 BlockState::Missing => return None,
-                BlockState::Incomplete => {
-                    incomplete = true;
-                    None
-                }
-                BlockState::Present(body) => sourced_entry(&body, env.home.as_deref()),
+                BlockState::Incomplete => (None, false, true),
+                BlockState::Present(body) => (
+                    sourced_entry(&body, home),
+                    unedited_entry(shell, &body, home).is_none(),
+                    false,
+                ),
             };
             let dir = entry.as_deref().map_or_else(
                 || shell_dir_for(&root, shell),
@@ -182,6 +185,7 @@ pub(super) fn installed_integrations_in(env: &Environment) -> Vec<InstalledInteg
                 version,
                 rc,
                 entry,
+                edited,
                 incomplete,
             })
         })

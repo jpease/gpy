@@ -592,3 +592,49 @@ fn setup_never_repoints_an_edited_block_or_a_checkout() {
         }
     }
 }
+
+/// Doctor's advice for a block whose file is missing has to work: setup
+/// repoints only a block it wrote, so an edited one has to go first.
+#[test]
+fn doctor_tells_how_to_fix_a_block_whose_file_is_missing() {
+    let missing = "source \"/nonexistent/gpy/zsh/gpy.zsh\"";
+    for (body, edited) in [
+        (missing.to_owned(), false),
+        (format!("{missing} # mine"), true),
+        ("source \"$HOME/old/gpy/zsh/gpy.zsh\"".to_owned(), true),
+    ] {
+        let home = TempDir::new().unwrap();
+        fs::write(
+            home.path().join(".zshrc"),
+            block("GPY shell integration", &body),
+        )
+        .unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_gpy"))
+            .arg("doctor")
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output()
+            .expect("failed to spawn gpy doctor");
+
+        let report = String::from_utf8_lossy(&output.stdout);
+        let advice = report
+            .lines()
+            .skip_while(|line| !line.contains("which does not exist"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{body}: no advice: {report}"));
+        assert!(advice.contains("gpy setup --shell zsh"), "{body}: {advice}");
+        assert_eq!(
+            advice.contains("delete the lines"),
+            edited,
+            "{body}: {advice}"
+        );
+        assert_eq!(
+            advice.contains("update the block"),
+            !edited,
+            "{body}: {advice}"
+        );
+    }
+}
