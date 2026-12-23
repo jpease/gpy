@@ -282,8 +282,9 @@ prompt without plugin segments:
 uncached run. Shells: the first Bash 4.4 or later (`find_bench_bash`), `bash3`
 (`/bin/bash` when it is older than 4.4, i.e. macOS 3.2, or
 `GPY_BENCH_BASH3`), Zsh and Fish. Every shell runs the scripts in the same
-Bash 4+ child from `gpy prompt`; the `bash3` rows measure the wrapper (its
-DEBUG trap counts commands) on the oldest Bash GPY supports. Linux CI has no
+Bash 4+ child from `gpy prompt`; the `bash3` rows measure the wrapper on the
+oldest Bash GPY supports, where its DEBUG trap counts commands (Bash 4.4 and
+later count them from `PS0`). Linux CI has no
 Bash older than 4.4, so `bash3` runs on macOS only.
 
 Method, after the spike #1006 harness `bench`:
@@ -296,9 +297,10 @@ Method, after the spike #1006 harness `bench`:
   the integration, draws the first prompt, then draws `GPY_BENCH_G_ITERS`
   more (default 20), each after a simulated command. Per prompt =
   (median of those samples − median of 0-prompt samples) / ITERS, so startup
-  and the first prompt cancel out. Bash counts commands in its DEBUG trap,
-  which sees only a script's top-level commands, so its body is unrolled one
-  line per prompt.
+  and the first prompt cancel out. A script expands no `PS0` itself, so the
+  Bash body expands it before each simulated command (Bash 4.4+); older Bash
+  counts in its DEBUG trap, which sees only a script's top-level commands, so
+  the body is unrolled one line per prompt.
 - A variant's result is the median, and IQR, over the rounds of its
   difference to `base` in the same round. The budget check uses that median
   (plus `measurement_variance_percent`).
@@ -356,7 +358,8 @@ Numbers and their sources:
   one-process run (5.8 to 8.7 ms). Also: the runner's cost over
   `$(/bin/sh script)` (+0.67 to +2.41 ms on macOS, +0.4 to +0.9 ms on Linux),
   the clean environment (+0.07 to +0.30 ms), the scan child on Linux (+0.6 to
-  +0.9 ms), and the Bash 3.2 DEBUG trap (+5.94 µs per command, P4). The
+  +0.9 ms), and the Bash 3.2 DEBUG trap (+5.94 µs per command, P4; only Bash
+  older than 4.4 installs it). The
   benchmark measures the whole path, not the runner against a bare `$( )`,
   so those figures are not re-derived here.
 - **Linux and WSL:** not measured locally. The Linux figures come from CI:

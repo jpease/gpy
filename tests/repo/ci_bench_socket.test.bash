@@ -76,4 +76,29 @@ runtime="$(XDG_RUNTIME_DIR="$TMP/developer" probe '
 check "setup_sandbox replaces XDG_RUNTIME_DIR with a private one" "DIR=run MODE=drwx------" \
     "$(grep '^DIR=' <<<"$runtime")"
 
+# The script-segment Bash driver raises `--cmd` once per simulated command, on
+# the PS0 path (Bash 4.4+) and on the DEBUG-trap path (older Bash).
+mkdir -p "$TMP/g/stub" "$TMP/g/home"
+cat >"$TMP/g/stub/gpy" <<'EOF'
+#!/bin/sh
+while [ $# -gt 1 ]; do
+    [ "$1" != --cmd ] || echo "$2" >>"$STUB_CMD_LOG"
+    shift
+done
+echo '> '
+EOF
+chmod +x "$TMP/g/stub/gpy"
+# shellcheck disable=SC2016
+probe 'G_DIR="$TMPDIR/g"; g_write_bodies' >/dev/null
+for shell in "$(probe find_bench_bash)" "$(probe find_bench_bash3)"; do
+    [[ -n "$shell" ]] || continue
+    rm -f "$TMP/g/cmd.log"
+    env -i HOME="$TMP/g/home" PATH="$TMP/g/stub:$PATH" STUB_CMD_LOG="$TMP/g/cmd.log" \
+        "$shell" --noprofile --norc "$TMP/g/body-2.bash" "$ROOT" "$TMP/g/home" 2 due >/dev/null 2>&1
+    # shellcheck disable=SC2016
+    version="$("$shell" -c 'echo "$BASH_VERSION"')"
+    check "bash $version: --cmd rises with each simulated command" "0 1 2" \
+        "$(tr '\n' ' ' <"$TMP/g/cmd.log" | sed 's/ $//')"
+done
+
 test_finish "ci-bench.sh measures its own agent"

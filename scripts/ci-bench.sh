@@ -638,9 +638,11 @@ g_config() {
 # a command each, `idle` ITERS prompts without one (an empty Enter; a Fish
 # repaint calls only the function part of it); a `show-` prefix prints each
 # prompt followed by a @@P@@ line.
-# Bash counts commands in its DEBUG trap, which sees only top-level commands
-# of a script, so its body is unrolled: one line, one command, per prompt
-# (body-ITERS.bash; ITERS is 0, the preflight's or G_ITERS).
+# A script's lines expand no PS0 and run no PROMPT_COMMAND, so each simulated
+# command calls __gb_command: it expands PS0 as a real line would (Bash 4.4+),
+# else arms the DEBUG trap. The trap sees only top-level commands, so the Bash
+# body is unrolled: one line, one command, per prompt (body-ITERS.bash; ITERS
+# is 0, the preflight's or G_ITERS).
 g_write_bodies() {
   local n i
   # shellcheck disable=SC2016
@@ -656,16 +658,21 @@ g_write_bodies() {
     'fi' \
     '__gpy_precmd' \
     '__gb_draw' \
-    '# As the first interactive prompt does: install the DEBUG trap that counts' \
-    '# commands.' \
-    '__gpy_dbg_seen=""' \
-    '__gpy_install_debug_trap' >"$G_DIR/body-head.bash"
+    'if [[ -n $__gpy_ps0 ]]; then' \
+    '    eval '\''__gb_command() { : "${PS0@P}"; }'\''' \
+    'else' \
+    '    __gb_command() { __gpy_arm; }' \
+    '    # As the first interactive prompt does: install the DEBUG trap that' \
+    '    # counts commands.' \
+    '    __gpy_dbg_seen=""' \
+    '    __gpy_install_debug_trap' \
+    'fi' >"$G_DIR/body-head.bash"
   for n in 0 "$G_PREFLIGHT_ITERS" "$G_ITERS"; do
     {
       cat "$G_DIR/body-head.bash"
       for ((i = 0; i < n; i++)); do
         # shellcheck disable=SC2016
-        printf '%s\n' '__gpy_arm; true; __gpy_precmd; __gb_draw'
+        printf '%s\n' '__gb_command; true; __gpy_precmd; __gb_draw'
       done
       printf 'exit 0\n'
     } >"$G_DIR/body-$n.bash"
