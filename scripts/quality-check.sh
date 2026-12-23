@@ -79,27 +79,37 @@ fish_files() {
 # The check_* functions are dispatched through run_check's eval.
 # shellcheck disable=SC2329
 check_fish_syntax() {
-    local failed=0 file
+    local failed=0 checked=0 file
     while IFS= read -r -d '' file; do
+        checked=$((checked + 1))
         if ! fish -n "$file" 2>/dev/null; then
             err "syntax error in $file"
             fish -n "$file" 2>&1 | sed 's/^/    /'
             failed=1
         fi
     done < <(fish_files)
+    if [[ "$checked" -eq 0 ]]; then
+        err "found no .fish files"
+        failed=1
+    fi
     return "$failed"
 }
 
 # shellcheck disable=SC2329
 check_fish_formatting() {
     command -v fish_indent >/dev/null 2>&1 || { skip_tool fish_indent; return; }
-    local failed=0 file
+    local failed=0 checked=0 file
     while IFS= read -r -d '' file; do
+        checked=$((checked + 1))
         if ! diff -q "$file" <(fish_indent <"$file" 2>/dev/null) >/dev/null 2>&1; then
             err "needs formatting (run --fix): $file"
             failed=1
         fi
     done < <(fish_files -not -path "*/tests/*")
+    if [[ "$checked" -eq 0 ]]; then
+        err "found no .fish files"
+        failed=1
+    fi
     return "$failed"
 }
 
@@ -204,6 +214,12 @@ run_shell_suite() {
         fi
         files+=("$test_file")
     done
+    # Before the shard's own count: a small suite leaves a later shard empty.
+    if [[ "$position" -eq 0 ]]; then
+        err "$label: no test file matches $pattern"
+        CHECKS_FAILED=$((CHECKS_FAILED + 1))
+        return 0
+    fi
     [[ ${#files[@]} -gt 0 ]] || return 0
     if ! command -v "$runner" &>/dev/null; then
         err "$label: ${#files[@]} test file(s) not run: $runner not found"
@@ -466,6 +482,10 @@ case "${1:-}" in
                     SHELL_PARTS="${SHELL_PARTS:+$SHELL_PARTS,}$each"
                 done
             done
+            if [[ -z "$SHELL_PARTS" ]]; then
+                echo "--shell-only: '$2' names no part (one of $SHELL_PARTS_ALL, or bash for both Bash shards)" >&2
+                exit 1
+            fi
         fi
         if shell_part checks; then
             run_repo_checks

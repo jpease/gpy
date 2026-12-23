@@ -57,7 +57,8 @@ Python 3, standard library only, is used where Bash cannot do the job: PTY
 driving, Unix-socket stubs and line-accurate source scanning. Every Python file
 runs in the gate, so there is no separate Python lint.
 
-Exit status is 0 when every check passed, 1 otherwise.
+Exit status is 0 when every check passed, 1 otherwise. A suite or Fish lint that
+finds no file fails, as does a `--shell-only` list that names no part.
 
 The prompt benchmark and profiling sandboxes run `gpy setup --shell bash
 --non-interactive --from <checkout>` before measurement, installing the bundled
@@ -84,7 +85,7 @@ variant so its paired differences still isolate the fixture segments.
 | `bench.sh --ci` | Rebuild the release agent, run `cargo bench` and enforce the Rust micro-benchmark budgets from `benchmarks/perf-budgets.json` (part of `just bench-ci`; the PR gate's `perf` job runs it). Lists every benchmark ID first and fails when two bench targets register the same one. Exit 1 on an exceeded budget, a duplicate ID or a failed bench; exit 2 before benchmarking when `jq`, the budget file or a budget key is missing. `PERF_BUDGETS_FILE` points it at another budget file. |
 | `ci-bench.sh` | End-to-end prompt-latency, agent-memory and idle-CPU budgets (`just bench-ci`); same exit 2 and `PERF_BUDGETS_FILE` rules as `bench.sh`. |
 | `lib/bench-common.sh` | Sourced by both bench scripts: reads every budget in one `jq` call, rebuilds the release agent, finds Cargo's target directory (`CARGO_TARGET_DIR`, as Cargo resolves it) and prints the `info:`/`PASS:`/`warn:`/`FAIL:` log lines. |
-| `perf-canary.sh` | Compare the `canary_ipc_roundtrip` and `canary_git_status_cold` benchmarks against an upstream commit on the same machine. |
+| `perf-canary.sh` | Compare the `canary_ipc_roundtrip` and `canary_git_status_cold` benchmarks against an upstream commit on the same machine. With `--mode strict` it also fails when nothing was compared: no base, no canary there, a failed benchmark or an unreadable result. |
 | `prompt_overhead_ab.py` | Paired base-vs-head timing of `gpy prompt` with `GPY_PROFILE` off and on; run by `prompt-overhead-ab.yml`. |
 | `prompt-footprint.sh [--ci] [--binary PATH]` | Build the release CLI with `--locked` (or measure the supplied binary), report its bytes and the minimum of three Linux Cachegrind prompt instruction counts. Hard maxima have no variance headroom; `--ci` gates overages and requires Valgrind on Linux. `just prompt-footprint`; also runs in `just bench-ci`. Uses `PERF_BUDGETS_FILE` and appends its table to `GITHUB_STEP_SUMMARY` when set. |
 | `build-release-binaries.sh` | Build release binaries for every supported platform into `bin/`. |

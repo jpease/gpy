@@ -36,6 +36,7 @@ AGENT_DIR="$(cd "$(dirname "$AGENT_BIN")" && pwd)"
 # Collect all failures rather than stopping at the first.
 failed_tests=()
 skipped_tests=()
+ran=0
 run_log="$(mktemp "${TMPDIR:-/tmp}/gpy-fish-test.XXXXXX")"
 trap 'rm -f "$run_log"' EXIT
 
@@ -55,6 +56,7 @@ trap 'forward_signal 143' TERM
 for test_file in tests/fish/*.test.fish; do
     if [ -f "$test_file" ]; then
         base="$(basename "$test_file")"
+        ran=$((ran + 1))
         echo "=== Running $base ==="
 
         # --no-config keeps the developer's config.fish from changing exported
@@ -77,6 +79,11 @@ for test_file in tests/fish/*.test.fish; do
         fi
     fi
 done
+
+if [ "$ran" -eq 0 ]; then
+    echo "Error: no test file matches tests/fish/*.test.fish"
+    exit 1
+fi
 
 join_names() {
     local joined

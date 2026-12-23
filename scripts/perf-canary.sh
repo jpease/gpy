@@ -68,6 +68,12 @@ die() {
   exit 1
 }
 
+# A comparison that was not made passes only outside strict mode.
+not_compared() {
+  [[ "$MODE" != "strict" ]] || die "$1; nothing was compared"
+  warn "$1; skipping comparison"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --base)
@@ -112,7 +118,7 @@ fi
 
 BASE_COMMIT="$(git rev-parse --verify "${BASE_REF}" 2>/dev/null || true)"
 if [[ -z "$BASE_COMMIT" ]]; then
-  warn "base ref '${BASE_REF}' not found; skipping canary comparison"
+  not_compared "base ref '${BASE_REF}' not found"
   exit 0
 fi
 
@@ -212,11 +218,11 @@ BASE_STATUS=$?
 set -e
 if [[ "$BASE_STATUS" -ne 0 ]]; then
   if [[ "$BASE_STATUS" -eq 2 ]]; then
-    warn "base commit ${BASE_COMMIT:0:7} does not contain perf_canary_bench; skipping comparison"
+    not_compared "base commit ${BASE_COMMIT:0:7} does not contain perf_canary_bench"
     exit 0
   fi
-  warn "baseline canary bench failed; skipping comparison"
   printf '%s\n' "$BASE_OUTPUT" >&2
+  not_compared "baseline canary bench failed"
   exit 0
 fi
 log "running current canary benchmarks"
@@ -238,6 +244,7 @@ printf '%-24s %12s %12s %10s %s\n' "benchmark" "base" "current" "delta" "status"
 
 strict_failures=0
 warn_count=0
+unread=""
 
 for benchmark in "${BENCHMARKS[@]}"; do
   base_ns="$(parse_benchmark_ns "$BASE_OUTPUT" "$benchmark" || true)"
@@ -246,6 +253,7 @@ for benchmark in "${BENCHMARKS[@]}"; do
   if [[ -z "${base_ns:-}" || -z "${current_ns:-}" ]]; then
     printf '%-24s %12s %12s %10s %s\n' "$benchmark" "missing" "missing" "n/a" "unparsed"
     warn_count=$((warn_count + 1))
+    unread="${unread:+$unread }$benchmark"
     continue
   fi
 
@@ -280,5 +288,6 @@ fi
 if [[ "$strict_failures" -gt 0 ]]; then
   die "strict mode failed with ${strict_failures} regression(s)"
 fi
+[[ -z "$unread" ]] || not_compared "cannot read the result of $unread"
 
 log "canary comparison complete"
