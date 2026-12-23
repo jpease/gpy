@@ -112,6 +112,37 @@ fn make_lang(name: &str, version: Option<&str>, color: &str) -> crate::ipc::Lang
 }
 
 #[test]
+fn a_language_with_an_unknown_color_loses_only_its_own_pill() {
+    let theme = super::bundled_default_theme();
+    let config = Config::default();
+    let draw = |languages, position| {
+        let rc = RenderContext::new(&config, &theme, position);
+        PromptFormatter::default()
+            .render(&Response::Language { languages }, &rc)
+            .expect("render")
+    };
+    let rust = || make_lang("Rust", Some("1.0.0"), "red");
+    let go = || make_lang("Go", Some("2.0.0"), "cyan");
+    let swift = || make_lang("Swift", Some("3.0.0"), "orange");
+    for position in [
+        SegmentPosition::FIRST,
+        SegmentPosition::MIDDLE,
+        SegmentPosition::LAST,
+        SegmentPosition::ONLY,
+    ] {
+        let rust_alone = draw(vec![rust()], position);
+        assert!(rust_alone.contains("1.0.0"));
+        assert_eq!(draw(vec![rust(), swift()], position), rust_alone);
+        assert_eq!(draw(vec![swift(), rust()], position), rust_alone);
+        assert_eq!(
+            draw(vec![rust(), swift(), go()], position),
+            draw(vec![rust(), go()], position)
+        );
+        assert_eq!(draw(vec![swift()], position), "");
+    }
+}
+
+#[test]
 fn select_languages_show_versions_true_filters_versionless() {
     let mut config = Config::default();
     config.language.show_versions = true;

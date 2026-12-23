@@ -575,8 +575,11 @@ Also warned about (the theme still validates): keys the theme sets that have no
 effect (`unknown key ... (ignored)`), `[segments.<id>]` sections that no built-in,
 bundled or installed plugin segment owns, `[segments.language]` colour keys that
 are not `<lang>_bg_color`/`<lang>_text_color`, an enabled `directory`, `duration`,
-`git` or `language` segment with no `format` (it renders nothing), and control
-characters in a git icon override. `gpy doctor` prints the same warnings.
+`git` or `language` segment with no `format` (it renders nothing), control
+characters in a git icon override, and a segment color key (such as
+`segments.directory.bg_color`) naming a color the active palette lacks. The last
+one is also printed by `gpy theme use` and `gpy config set ui.theme`. `gpy doctor`
+prints the same warnings.
 
 **Examples:**
 ```bash
@@ -745,7 +748,7 @@ The `*` marker indicates the currently active palette. `[builtin]`/`[user]`/`[pl
 
 Switch to a different palette.
 
-Updates the configuration and reloads the running agent to apply changes immediately. Only the named-color set changes — the active theme's structure (segments, templates, delimiters) is unaffected. It warns once per segment of the active theme whose `format` would render empty with the new palette (for example a color role the palette lacks) and still switches.
+Updates the configuration and reloads the running agent to apply changes immediately. Only the named-color set changes — the active theme's structure (segments, templates, delimiters) is unaffected. It warns once per segment of the active theme that the new palette cannot draw, because its `format` or one of its color keys (such as `bg_color`) names a color role the palette lacks, and still switches.
 
 **Arguments:**
 - `<name>` - Palette name (without `.toml` extension)

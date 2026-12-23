@@ -311,6 +311,43 @@ fn palette_use_warns_about_each_segment_that_would_render_empty() {
 }
 
 #[test]
+fn palette_use_warns_about_a_theme_color_the_palette_lacks() {
+    let env = CliTestEnv::with_config("[ui]\ntheme = \"mine\"\npalette = \"default\"\n")
+        .expect("create isolated CLI test env");
+    std::fs::create_dir_all(env.themes_dir()).expect("themes dir");
+    std::fs::write(
+        env.themes_dir().join("mine.toml"),
+        "extends = \"default\"\n\n[segments.directory]\nbg_color = \"orange\"\ntext_color = \"orange\"\n",
+    )
+    .expect("write theme");
+    let palettes = env.config_dir().join("palettes");
+    std::fs::create_dir_all(&palettes).expect("palettes dir");
+    std::fs::write(
+        palettes.join("mini.toml"),
+        "name = \"mini\"\n[colors]\nred = \"#ff0000\"\n",
+    )
+    .expect("write palette");
+
+    let result = env.run_gpy(&["palette", "use", "mini"]).expect("spawn gpy");
+
+    result.assert_success("gpy palette use mini");
+    let warnings: Vec<&str> = result
+        .stdout
+        .lines()
+        .filter(|line| line.contains("orange"))
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("one warning per segment: {result:?}");
+    };
+    assert!(
+        warning.contains("segments.directory.bg_color") && warning.contains("palette mini"),
+        "{warning}"
+    );
+    let shown = env.run_gpy(&["palette", "show"]).expect("spawn gpy");
+    assert_eq!(shown.stdout.trim(), "mini", "it still switches: {shown:?}");
+}
+
+#[test]
 fn import_refuses_a_case_variant_of_a_builtin_palette_without_force() {
     let env = CliTestEnv::new().expect("create isolated CLI test env");
     let fixture = tokyo_night_fixture();

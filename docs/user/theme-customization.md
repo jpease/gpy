@@ -150,9 +150,10 @@ gpy theme use mytheme
 - a `[segments.<id>]` section that no built-in segment, bundled plugin (`username`, `hostname`) or installed plugin provides (usually a typo such as `[segments.gitt]`);
 - a `[segments.language]` colour key that is not `<lang>_bg_color` or `<lang>_text_color` (`rust_bgcolor` is ignored);
 - an enabled `directory`, `duration`, `git` or `language` segment with no `format`, which renders nothing (for example after `unset = ["segments.git.format"]`);
+- a segment color key naming a color the active palette lacks, such as `bg_color = "orange"` with a palette that has no `orange`: the segment cannot be drawn with it (for a Git state or language color, only in that state or for that language);
 - a control character in a git icon override (`staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon`, `stash_icon`), which is removed when the segment is drawn.
 
-`gpy palette use` checks the active theme's segment templates against the new palette and warns about each segment that would render empty, then switches anyway.
+`gpy palette use` checks the active theme's segment templates and color keys against the new palette and warns about each segment it cannot draw, then switches anyway.
 
 ---
 

@@ -159,19 +159,49 @@ fn render_segment(
     render_or_warn(component, build(template))
 }
 
-/// Render each selected language independently and concatenate.
+/// Render the selected languages, leaving out (with a warning) those whose pill
+/// fails on its own, such as one with a color the palette lacks.
+///
+/// # Errors
+/// Returns the first failure when no language renders.
 fn render_languages_via_template(
     languages: &[LanguageInfo],
     ctx: &RenderContext<'_>,
     dialect: PromptDialect,
     format: &str,
 ) -> crate::template::Result<String> {
-    let selected = select_languages(ctx.config, ctx.theme, languages);
+    let mut selected = select_languages(ctx.config, ctx.theme, languages);
+    render_language_pills(&selected, ctx, dialect, format).or_else(|error| {
+        selected.retain(|lang| {
+            let resolver =
+                LanguageResolver::new(lang, ctx.config, ctx.theme, SegmentPosition::MIDDLE);
+            render_via_template(&resolver, ctx, dialect, format).is_ok()
+        });
+        if selected.is_empty() {
+            return Err(error);
+        }
+        crate::debug::warn_fallback(
+            "language segment",
+            "leaving out the languages that failed",
+            &error,
+        );
+        // Drawn again so the caps and `prev_bg` fit the pills that are left.
+        render_language_pills(&selected, ctx, dialect, format)
+    })
+}
+
+/// Render each language independently and concatenate.
+fn render_language_pills(
+    selected: &[&LanguageInfo],
+    ctx: &RenderContext<'_>,
+    dialect: PromptDialect,
+    format: &str,
+) -> crate::template::Result<String> {
     let last_index = selected.len().saturating_sub(1);
     let mut output = String::with_capacity(160);
     // Pill N's `prev_bg` is pill N-1's background (its language color).
     let mut prev_bg = ctx.prev_bg.clone();
-    for (index, lang) in selected.into_iter().enumerate() {
+    for (index, lang) in selected.iter().enumerate() {
         // Only the first pill inherits `is_first`, only the last `is_last`.
         let pill_position = SegmentPosition::new(
             if index == last_index {

@@ -136,6 +136,47 @@ format = "[$branch](fg:does_not_exist)"
     );
 }
 
+/// A color key the palette lacks warns, where a bad `format` refuses.
+#[test]
+fn theme_commands_warn_about_a_color_the_palette_lacks_and_still_succeed() {
+    const CONFIG: &str = "[ui]\ntheme = \"default\"\npalette = \"mini\"\n";
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    fs::write(
+        env.themes_dir().join("t.toml"),
+        "extends = \"default\"\n[segments.directory]\nbg_color = \"orange\"\n",
+    )
+    .expect("write theme");
+    let palettes = env.config_dir().join("palettes");
+    fs::create_dir_all(&palettes).expect("palettes dir");
+    fs::write(
+        palettes.join("mini.toml"),
+        "name = \"mini\"\n[colors]\nred = \"#ff0000\"\n",
+    )
+    .expect("write palette");
+
+    for args in [
+        &["theme", "use", "t"][..],
+        &["config", "set", "ui.theme", "t"],
+        &["theme", "validate", "t"],
+    ] {
+        fs::write(env.config_path(), CONFIG).expect("write config");
+        let output = env.run_gpy(args).expect("spawn gpy");
+        output.assert_success(&args.join(" "));
+        assert_eq!(
+            output
+                .stdout
+                .matches("`segments.directory.bg_color`")
+                .count(),
+            1,
+            "{args:?}: {output:?}"
+        );
+        let switched = fs::read_to_string(env.config_path())
+            .expect("read config")
+            .contains("theme = \"t\"");
+        assert_eq!(switched, args != ["theme", "validate", "t"], "{args:?}");
+    }
+}
+
 #[test]
 fn test_theme_use_missing_config_environment() {
     let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");

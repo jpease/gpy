@@ -3,8 +3,13 @@
 use std::collections::HashMap;
 
 use super::{ValidationError, ValidationErrorKind};
-use crate::template::{EvalContext, Palette, VariableResolver, check_template_controls, render};
-use crate::theme::ThemeConfig;
+use crate::config::LanguageTheme;
+use crate::config::types::ColorSpec;
+use crate::template::{
+    Color, EvalContext, Palette, StyledPiece, TemplateError, VariableResolver,
+    check_template_controls, parse_color, render,
+};
+use crate::theme::{GitTheme, ThemeConfig};
 
 /// Resolver that returns a non-empty placeholder for every variable, so all
 /// conditional branches activate and every styled group is exercised.
@@ -85,6 +90,305 @@ pub fn segment_template_errors(theme: &ThemeConfig, palette: &Palette) -> Vec<Va
     errors
 }
 
+/// Where a theme color key reaches a segment's template.
+#[derive(Debug, Clone, Copy)]
+enum ColorRole {
+    /// The foreground of `$style`.
+    Text,
+    /// The background of `$style`, `$bg`, and a language's `$color`.
+    Background,
+    /// The foreground of the named variable alone.
+    Variable(&'static str),
+}
+
+/// [`PlaceholderResolver`] with one theme color key's value in its role.
+struct ColorProbe<'a> {
+    placeholders: PlaceholderResolver,
+    role: ColorRole,
+    value: &'a str,
+}
+
+impl VariableResolver for ColorProbe<'_> {
+    fn resolve(&self, name: &str) -> Option<String> {
+        let placeholder = self.placeholders.resolve(name)?;
+        Some(match (name, self.role) {
+            ("style", ColorRole::Text) => format!("fg:{} bg:black", self.value),
+            ("style", ColorRole::Background) => format!("fg:white bg:{}", self.value),
+            ("bg" | "color", ColorRole::Background) => self.value.to_owned(),
+            _ => placeholder,
+        })
+    }
+
+    fn resolve_pieces(&self, name: &str) -> Option<Vec<StyledPiece>> {
+        matches!(self.role, ColorRole::Variable(variable) if variable == name).then(|| {
+            vec![StyledPiece {
+                text: "x".to_owned(),
+                fg: parse_color(self.value).ok(),
+            }]
+        })
+    }
+}
+
+/// A color key of a segment: its name, its value and where the value is drawn.
+type ColorKey<'a> = (&'a str, &'a str, ColorRole);
+
+/// Every color key a segment's `format` draws whose value is a name `palette`
+/// lacks. Each error's `field_path` is the key, e.g. `segments.directory.bg_color`.
+///
+/// Such a theme loads and is accepted; the segment fails only when that color
+/// is needed (a Git state, one language). A segment without a `format`, or
+/// whose `format` fails [`segment_template_errors`], is skipped.
+#[must_use]
+pub fn segment_color_errors(theme: &ThemeConfig, palette: &Palette) -> Vec<ValidationError> {
+    let s = &theme.segments;
+    let (directory, duration, clock) = (&s.directory, &s.duration, &s.clock);
+    let mut errors = Vec::new();
+    for (segment, format, keys) in [
+        ("git", &s.git.format, git_color_keys(&s.git)),
+        (
+            "language",
+            &s.language.format,
+            language_color_keys(&s.language),
+        ),
+        (
+            "directory",
+            &directory.format,
+            pill_color_keys(&directory.bg_color, &directory.text_color),
+        ),
+        (
+            "duration",
+            &duration.format,
+            pill_color_keys(&duration.bg_color, &duration.text_color),
+        ),
+        (
+            "character",
+            &s.character.format,
+            vec![
+                (
+                    "success_color",
+                    &*s.character.success_color,
+                    ColorRole::Text,
+                ),
+                ("error_color", &*s.character.error_color, ColorRole::Text),
+            ],
+        ),
+        (
+            "clock",
+            &clock.format,
+            pill_color_keys(&clock.bg_color, &clock.text_color),
+        ),
+        (
+            "status",
+            &s.status.format,
+            vec![
+                ("ok_bg_color", &*s.status.ok_bg_color, ColorRole::Background),
+                ("ok_text_color", &*s.status.ok_text_color, ColorRole::Text),
+                (
+                    "fail_bg_color",
+                    &*s.status.fail_bg_color,
+                    ColorRole::Background,
+                ),
+                (
+                    "fail_text_color",
+                    &*s.status.fail_text_color,
+                    ColorRole::Text,
+                ),
+            ],
+        ),
+    ] {
+        if let Some(template) = format.as_deref() {
+            push_color_errors(segment, template, keys, palette, &mut errors);
+        }
+    }
+    errors
+}
+
+/// Render `template` once for each of `keys` that names a palette color,
+/// pushing each value `palette` lacks onto `errors`.
+fn push_color_errors(
+    segment: &'static str,
+    template: &str,
+    mut keys: Vec<ColorKey<'_>>,
+    palette: &Palette,
+    errors: &mut Vec<ValidationError>,
+) {
+    keys.retain(|(_, value, _)| matches!(parse_color(value), Ok(Color::Palette(_))));
+    if keys.is_empty() || validate_one(segment, "format", template, palette).is_err() {
+        return;
+    }
+    for (key, value, role) in keys {
+        let resolver = ColorProbe {
+            placeholders: PlaceholderResolver { segment },
+            role,
+            value,
+        };
+        let ctx = EvalContext::new(&resolver).with_palette(palette.clone());
+        if let Err(source @ TemplateError::UnknownColor { .. }) = render(template, &ctx) {
+            errors.push(ValidationError {
+                field_path: format!("segments.{segment}.{key}"),
+                kind: ValidationErrorKind::TemplateRenderFailed {
+                    segment,
+                    template: escape_controls(template),
+                    source,
+                },
+            });
+        }
+    }
+}
+
+/// The color keys of a segment with one background and one text color.
+fn pill_color_keys<'a>(bg_color: &'a str, text_color: &'a str) -> Vec<ColorKey<'a>> {
+    vec![
+        ("bg_color", bg_color, ColorRole::Background),
+        ("text_color", text_color, ColorRole::Text),
+    ]
+}
+
+/// The `[segments.git]` color keys some state draws: the segment-wide pair
+/// counts only while a state falls back to it.
+fn git_color_keys(git: &GitTheme) -> Vec<ColorKey<'_>> {
+    use ColorRole::{Background, Text};
+
+    // `untracked_only_*` and `in_progress_*` fall back to `dirty_*` first.
+    let falls_back = |pair: [&Option<ColorSpec>; 4]| pair.iter().any(|color| color.is_none());
+    let bg_color = falls_back([
+        &git.clean_bg_color,
+        &git.dirty_bg_color,
+        &git.ahead_behind_bg_color,
+        &git.conflicts_bg_color,
+    ])
+    .then_some(&git.bg_color);
+    let text_color = falls_back([
+        &git.clean_text_color,
+        &git.dirty_text_color,
+        &git.ahead_behind_text_color,
+        &git.conflicts_text_color,
+    ])
+    .then_some(&git.text_color);
+    [
+        ("bg_color", bg_color, Background),
+        ("text_color", text_color, Text),
+        ("clean_bg_color", git.clean_bg_color.as_ref(), Background),
+        ("clean_text_color", git.clean_text_color.as_ref(), Text),
+        ("dirty_bg_color", git.dirty_bg_color.as_ref(), Background),
+        ("dirty_text_color", git.dirty_text_color.as_ref(), Text),
+        (
+            "ahead_behind_bg_color",
+            git.ahead_behind_bg_color.as_ref(),
+            Background,
+        ),
+        (
+            "ahead_behind_text_color",
+            git.ahead_behind_text_color.as_ref(),
+            Text,
+        ),
+        (
+            "conflicts_bg_color",
+            git.conflicts_bg_color.as_ref(),
+            Background,
+        ),
+        (
+            "conflicts_text_color",
+            git.conflicts_text_color.as_ref(),
+            Text,
+        ),
+        (
+            "untracked_only_bg_color",
+            git.untracked_only_bg_color.as_ref(),
+            Background,
+        ),
+        (
+            "untracked_only_text_color",
+            git.untracked_only_text_color.as_ref(),
+            Text,
+        ),
+        (
+            "in_progress_bg_color",
+            git.in_progress_bg_color.as_ref(),
+            Background,
+        ),
+        (
+            "in_progress_text_color",
+            git.in_progress_text_color.as_ref(),
+            Text,
+        ),
+    ]
+    .into_iter()
+    .chain(git_element_color_keys(git))
+    .filter_map(|(key, color, role)| Some((key, color?.as_str(), role)))
+    .collect()
+}
+
+/// The `[segments.git]` color keys of single elements, with the variable each
+/// one colors.
+const fn git_element_color_keys(git: &GitTheme) -> [(&str, Option<&ColorSpec>, ColorRole); 7] {
+    use ColorRole::Variable;
+
+    [
+        (
+            "branch_text_color",
+            git.branch_text_color.as_ref(),
+            Variable("branch"),
+        ),
+        (
+            "arrows_text_color",
+            git.arrows_text_color.as_ref(),
+            Variable("ahead_behind"),
+        ),
+        (
+            "staged_text_color",
+            git.staged_text_color.as_ref(),
+            Variable("status"),
+        ),
+        (
+            "unstaged_text_color",
+            git.unstaged_text_color.as_ref(),
+            Variable("status"),
+        ),
+        (
+            "untracked_text_color",
+            git.untracked_text_color.as_ref(),
+            Variable("status"),
+        ),
+        (
+            "conflicts_indicator_text_color",
+            git.conflicts_indicator_text_color.as_ref(),
+            Variable("status"),
+        ),
+        (
+            "state_text_color",
+            git.state_text_color.as_ref(),
+            Variable("state"),
+        ),
+    ]
+}
+
+/// The `[segments.language]` color keys: the segment-wide pair, then the
+/// per-language ones in key order. Any other override is not a color key
+/// (`gpy theme validate` reports it).
+fn language_color_keys(language: &LanguageTheme) -> Vec<ColorKey<'_>> {
+    let mut keys: Vec<ColorKey<'_>> = language
+        .overrides
+        .iter()
+        .filter_map(|(key, color)| {
+            let role = if key.ends_with("_bg_color") {
+                ColorRole::Background
+            } else if key.ends_with("_text_color") {
+                ColorRole::Text
+            } else {
+                return None;
+            };
+            Some((key.as_str(), color.as_str(), role))
+        })
+        .collect();
+    keys.sort_unstable_by_key(|(key, ..)| *key);
+    keys.splice(
+        0..0,
+        pill_color_keys(&language.bg_color, &language.text_color),
+    );
+    keys
+}
+
 /// Validate free-form style strings by rendering each as a one-group template,
 /// pushing each failure onto `errors`.
 ///
@@ -159,8 +463,11 @@ fn escape_controls(text: &str) -> String {
 mod tests {
     use std::assert_matches;
 
-    use super::{ValidationErrorKind, segment_template_errors, validate_segment_templates};
-    use crate::template::Palette;
+    use super::{
+        ValidationErrorKind, segment_color_errors, segment_template_errors,
+        validate_segment_templates,
+    };
+    use crate::template::{Color, Palette};
     use crate::theme::ThemeConfig;
 
     #[test]
@@ -339,15 +646,132 @@ mod tests {
         for (theme_name, theme_content) in BUILTIN_THEMES {
             let theme: ThemeConfig = toml::from_str(theme_content).expect("builtin theme parses");
             for (palette_name, palette_content) in BUILTIN_PALETTES {
-                let palette: PaletteConfig =
+                let parsed: PaletteConfig =
                     toml::from_str(palette_content).expect("builtin palette parses");
-                if let Err(error) =
-                    validate_segment_templates(&theme, &palette.to_template_palette())
-                {
+                let palette = parsed.to_template_palette();
+                if let Err(error) = validate_segment_templates(&theme, &palette) {
                     panic!("theme {theme_name} x palette {palette_name}: {error}");
+                }
+                if let Some(error) = segment_color_errors(&theme, &palette).first() {
+                    panic!(
+                        "theme {theme_name} x palette {palette_name}: {}: {error}",
+                        error.field_path
+                    );
                 }
             }
         }
+    }
+
+    /// The color errors' keys for `[segments]` text `segments`, with a palette
+    /// defining `defined` only.
+    fn color_error_keys(segments: &str, defined: &[&str]) -> Vec<String> {
+        let theme: ThemeConfig = toml::from_str(segments).expect("theme parses");
+        let palette = Palette::new(
+            defined
+                .iter()
+                .map(|name| ((*name).to_owned(), Color::Ansi256(208)))
+                .collect(),
+        );
+        segment_color_errors(&theme, &palette)
+            .into_iter()
+            .map(|error| error.field_path)
+            .collect()
+    }
+
+    #[test]
+    fn a_color_key_the_palette_lacks_is_an_error_only_when_drawn() {
+        let directory = |format: &str, color: &str| {
+            format!("[segments.directory]\nformat = '{format}'\nbg_color = \"{color}\"\n")
+        };
+        let key = ["segments.directory.bg_color"];
+        assert_eq!(
+            color_error_keys(&directory("[$path]($style)", "orange"), &[]),
+            key
+        );
+        assert_eq!(
+            color_error_keys(&directory("[$path](fg:$bg)", "orange"), &[]),
+            key
+        );
+        assert_eq!(
+            color_error_keys(&directory("[$path]($style)", "match_bg"), &[]),
+            key
+        );
+        for (format, color, defined) in [
+            ("[$path]($style)", "orange", &["orange"][..]),
+            ("[$path](red)", "orange", &[]),
+            ("[$path]($style)", "red", &[]),
+            ("[$path]($style)", "#010203", &[]),
+        ] {
+            assert_eq!(
+                color_error_keys(&directory(format, color), defined),
+                Vec::<String>::new(),
+                "{format} {color}"
+            );
+        }
+        assert_eq!(
+            color_error_keys("[segments.directory]\nbg_color = \"orange\"\n", &[]),
+            Vec::<String>::new(),
+            "no format"
+        );
+        assert_eq!(
+            color_error_keys(&directory("[$path]($style)[x](fg:nonsuch)", "orange"), &[]),
+            Vec::<String>::new(),
+            "the format error is reported on its own"
+        );
+    }
+
+    #[test]
+    fn every_kind_of_color_key_is_checked() {
+        let format = "format = '[$symbol $branch $status $ahead_behind $state]($style)'\n";
+        for (segment, keys) in [
+            (
+                "git",
+                &[
+                    "clean_bg_color",
+                    "untracked_only_text_color",
+                    "branch_text_color",
+                    "arrows_text_color",
+                    "staged_text_color",
+                    "unstaged_text_color",
+                    "untracked_text_color",
+                    "conflicts_indicator_text_color",
+                    "state_text_color",
+                ][..],
+            ),
+            (
+                "language",
+                &["text_color", "swift_bg_color", "go_text_color"],
+            ),
+            ("duration", &["bg_color", "text_color"]),
+            ("character", &["success_color", "error_color"]),
+            ("clock", &["bg_color", "text_color"]),
+            ("status", &["ok_bg_color", "fail_text_color"]),
+        ] {
+            for key in keys {
+                assert_eq!(
+                    color_error_keys(
+                        &format!("[segments.{segment}]\n{format}{key} = \"orange\"\n"),
+                        &[]
+                    ),
+                    [format!("segments.{segment}.{key}")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_segment_wide_git_color_counts_only_while_a_state_uses_it() {
+        let states = "clean_bg_color = \"red\"\nahead_behind_bg_color = \"red\"\nconflicts_bg_color = \"red\"\n";
+        let git = |extra: &str| {
+            format!(
+                "[segments.git]\nformat = '[$branch]($style)'\nbg_color = \"orange\"\n{states}{extra}"
+            )
+        };
+        assert_eq!(color_error_keys(&git(""), &[]), ["segments.git.bg_color"]);
+        assert_eq!(
+            color_error_keys(&git("dirty_bg_color = \"red\"\n"), &[]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -410,7 +834,6 @@ mod tests {
 
     #[test]
     fn ok_for_palette_defined_color() {
-        use crate::template::Color;
         use std::collections::HashMap;
         let mut theme = ThemeConfig::default();
         theme.segments.git.format = Some("[$branch](fg:accent)".to_owned());
@@ -507,7 +930,6 @@ mod tests {
 
     #[test]
     fn clock_palette_color_and_conditional() {
-        use crate::template::Color;
         use std::collections::HashMap;
 
         let mut theme = ThemeConfig::default();

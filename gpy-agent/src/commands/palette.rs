@@ -7,6 +7,7 @@ use super::utils::{
 use super::validation::{self, Failure, FailureKind, ValidatableResource, ValidationReport};
 use crate::config::discovery::{validate_config_name, validate_new_config_name};
 use crate::config::loader::save_config;
+use crate::config::validation::{ValidationError, ValidationErrorKind};
 use crate::palette::manager::BUILTIN_PALETTES;
 use crate::{Error, Result, config, palette::PaletteManager};
 use std::path::Path;
@@ -25,12 +26,28 @@ pub fn list() -> Result<()> {
     Ok(())
 }
 
-/// Print one warning per segment of the active theme whose `format` would
-/// render empty (fail its template check) with the palette `name`. A theme that
-/// fails to load is skipped: `gpy doctor` reports it on its own.
-fn warn_segments_left_empty(theme_name: &str, name: &str) {
-    use crate::config::validation::ValidationErrorKind;
+/// Print a warning for one of
+/// [`segment_color_errors`](config::validation::templates::segment_color_errors),
+/// found with the palette `name`.
+pub(super) fn warn_unknown_color(error: &ValidationError, name: &str) {
+    if let ValidationErrorKind::TemplateRenderFailed {
+        segment, source, ..
+    } = &error.kind
+    {
+        // Not "renders empty": the shell draws a plain clock or status instead,
+        // and a language or Git state color affects only that language or state.
+        super::output::finding(format_args!(
+            "`{}`: {source}; the {segment} segment cannot be drawn with it under palette {name}",
+            error.field_path
+        ));
+    }
+}
 
+/// Print at most one warning per segment of the active theme that the palette
+/// `name` cannot draw: its `format` fails its template check and would render
+/// empty, or one of its color keys names a color the palette lacks. A theme
+/// that fails to load is skipped: `gpy doctor` reports it on its own.
+fn warn_undrawable_segments(theme_name: &str, name: &str) {
     let Ok(loaded) = crate::theme::load::load_named_theme(theme_name) else {
         return;
     };
@@ -44,12 +61,22 @@ fn warn_segments_left_empty(theme_name: &str, name: &str) {
             ));
         }
     }
+    let mut color_errors =
+        config::validation::templates::segment_color_errors(&loaded.theme, &palette);
+    // One segment's errors are adjacent, and each is a `TemplateRenderFailed`.
+    color_errors.dedup_by_key(|error| match &error.kind {
+        ValidationErrorKind::TemplateRenderFailed { segment, .. } => *segment,
+        _ => "",
+    });
+    for error in &color_errors {
+        warn_unknown_color(error, name);
+    }
 }
 
 /// Switch to a different palette.
 ///
-/// Warns about each segment of the active theme that the new palette would
-/// leave empty, and switches anyway.
+/// Warns about each segment of the active theme that the new palette cannot
+/// draw, and switches anyway.
 ///
 /// # Errors
 /// Returns an error if the palette doesn't exist or config cannot be saved.
@@ -61,7 +88,7 @@ pub fn use_palette(name: &str) -> Result<()> {
     let mut config = original.clone();
     config.ui.palette =
         config::types::PaletteName::try_from(name.to_owned()).map_err(Error::config)?;
-    warn_segments_left_empty(config.ui.theme.as_str(), name);
+    warn_undrawable_segments(config.ui.theme.as_str(), name);
     save_config(&path, &original, &config, &[])?;
 
     super::output::plain(format_args!("Switched to '{name}' palette"));
