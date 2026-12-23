@@ -615,6 +615,8 @@ Zsh, Bash), cleans the `gpy-init` block from all supported startup files
 (`~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `${ZDOTDIR:-~}/.zshrc`, `~/.zshrc`, and `~/.config/fish/config.fish`), and
 removes the cache and runtime directories. Startup files are restored
 byte-for-byte (a startup file `gpy setup` created is removed once it is empty).
+A startup file that is a symlink keeps its link: the file it points to is
+cleaned, or removed when setup created it.
 Your configuration directory (`~/.config/gpy`: `config.toml`, themes, palettes,
 plugins) is kept unless you pass `--purge-config`; without it, the directory is removed
 only when nothing is left in it. `gpy uninstall` stops the agent first; if it does not

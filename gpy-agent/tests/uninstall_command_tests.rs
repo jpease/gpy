@@ -128,6 +128,54 @@ fn uninstall_restores_rc_files_byte_for_byte() {
     }
 }
 
+/// Setup created the file behind the link, so uninstall deletes that file; the
+/// link is the user's and dangles again, as before setup.
+#[test]
+fn uninstall_deletes_the_target_of_a_linked_rc_file_and_keeps_the_link() {
+    let env = CliTestEnv::new().unwrap();
+    let link = env.root().join(".zshrc");
+    let target = env.root().join("dotfiles/zshrc");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    symlink("dotfiles/zshrc", &link).unwrap();
+    setup_shell(&env, "zsh");
+    assert_eq!(setup_harness::block_count(&target), 1);
+
+    let result = uninstall(&env, &["--yes"]);
+
+    result.assert_success("gpy uninstall --yes");
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("dotfiles/zshrc"));
+    assert!(is_absent(&target));
+    let removed = result
+        .stdout
+        .lines()
+        .find(|line| line.contains("created by GPY, now empty") && line.contains("zshrc"))
+        .unwrap_or_else(|| panic!("the deletion is reported: {}", combined(&result)));
+    assert!(removed.contains("dotfiles/zshrc"), "{removed}");
+}
+
+/// Two startup files that are one file on disk: whichever comes first in the
+/// list deletes it, and the other has nothing left to clean.
+#[test]
+fn uninstall_handles_linked_startup_files_once() {
+    for (link, target) in [(".bash_profile", ".bashrc"), (".bashrc", ".bash_profile")] {
+        let env = CliTestEnv::new().unwrap();
+        let link_path = env.root().join(link);
+        symlink(target, &link_path).unwrap();
+        setup_shell(&env, "bash");
+
+        let result = uninstall(&env, &["--yes"]);
+
+        result.assert_success("gpy uninstall --yes");
+        assert!(
+            !combined(&result).contains("skipped"),
+            "{}",
+            combined(&result)
+        );
+        assert_eq!(fs::read_link(&link_path).unwrap(), Path::new(target));
+        assert!(is_absent(&env.root().join(target)), "{link} -> {target}");
+    }
+}
+
 #[test]
 fn uninstall_keeps_config_unless_purged() {
     let env = CliTestEnv::new().unwrap();

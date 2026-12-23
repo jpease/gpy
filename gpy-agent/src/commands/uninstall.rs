@@ -476,26 +476,29 @@ fn stop_if_supervisor(raw_pid: i32, pidfile: &Path) {
     output::plain(format_args!("Stopped supervisor process {raw_pid}"));
 }
 
-/// Take the GPY block out of every listed rc file. A file that can no longer
-/// be read is skipped; one that cannot be rewritten stops the run before any
-/// shell tree is removed.
+/// Take the GPY block out of every listed rc file. One that is gone was
+/// cleaned through another entry that is the same file on disk. One that can
+/// no longer be read is skipped; one that cannot be rewritten stops the run
+/// before any shell tree is removed.
 fn clean_rc_files(rc_files: &[PathBuf], tally: &mut Tally) -> Result<()> {
     for rc in rc_files {
         let outcome = match remove_blocks(rc) {
             Ok(outcome) => outcome,
             Err(err) => {
-                if let Err(read_err) = fs::read(rc) {
+                let Err(read_err) = fs::read(rc) else {
+                    return Err(err);
+                };
+                if read_err.kind() != ErrorKind::NotFound {
                     output::warn_stderr(format_args!("skipped {}: {read_err}", rc.display()));
                     tally.skipped_rc.push(rc.clone());
-                    continue;
                 }
-                return Err(err);
+                continue;
             }
         };
-        if outcome.deleted_file {
+        if let Some(file) = &outcome.deleted_file {
             output::plain(format_args!(
                 "Removed {} (created by GPY, now empty)",
-                rc.display()
+                file.display()
             ));
         } else if outcome.removed {
             output::plain(format_args!("Removed the GPY block from {}", rc.display()));
