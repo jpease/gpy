@@ -45,6 +45,11 @@ set -gx XDG_CONFIG_HOME "$fixture_home/.config"
 set -gx XDG_CACHE_HOME "$fixture_home/.cache"
 set -gx XDG_DATA_HOME "$fixture_home/.local/share"
 set -gx XDG_RUNTIME_DIR "$fixture_home/.run"
+# Each of these outranks the XDG_* roots above; GPY reads empty as unset.
+# Set, not erased: erasing can remove the user's universal variable.
+set -gx GPY_AGENT_SOCKET_PATH ""
+set -gx GPY_CONFIG_PATH ""
+set -gx GPY_BUNDLED_PLUGIN_DIR ""
 set -gx SHELL (command -v fish)
 mkdir -p $XDG_RUNTIME_DIR
 
