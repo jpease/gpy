@@ -444,3 +444,53 @@ fn disabled_modules_are_skipped_with_a_warning() {
         artifacts.warnings
     );
 }
+
+fn layout(source: &str) -> Vec<String> {
+    let model = parse(source).unwrap();
+    build(&model, "demo")
+        .expect("build")
+        .segments
+        .expect("derived layout")
+}
+
+#[test]
+fn all_leaves_out_disabled_modules() {
+    assert_eq!(
+        layout("format = \"$all\"\n[directory]\ndisabled = true\n"),
+        vec!["duration", "language", "git"]
+    );
+    // One enabled module keeps a shared segment.
+    assert_eq!(
+        layout(
+            "format = \"$git_branch$all\"\n[git_branch]\ndisabled = true\n[rust]\ndisabled = true\n"
+        ),
+        vec!["duration", "language", "directory", "git"]
+    );
+    assert_eq!(
+        layout(
+            "format = \"$all\"\n[git_branch]\ndisabled = true\n[git_state]\ndisabled = true\n[git_status]\ndisabled = true\n"
+        ),
+        vec!["duration", "language", "directory"]
+    );
+}
+
+#[test]
+fn all_adds_configured_bundled_modules_and_skips_named_ones() {
+    assert_eq!(
+        layout("format = \"$all\"\n[hostname]\ndisabled = false\n[username]\nshow_always = true\n"),
+        vec![
+            "username",
+            "hostname",
+            "duration",
+            "language",
+            "directory",
+            "git"
+        ]
+    );
+    assert_eq!(
+        layout(
+            "format = \"$all$directory\"\n[hostname]\ndisabled = true\n[time]\ndisabled = false\n"
+        ),
+        vec!["clock", "duration", "language", "git", "directory"]
+    );
+}

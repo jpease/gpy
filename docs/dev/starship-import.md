@@ -91,7 +91,12 @@ The top-level keys that shape the prompt as a whole map onto the theme's `[ui]`:
 |---|---|---|
 | `add_newline` | `ui.add_newline` | Defaults to `true` when absent. |
 | `format` referencing `$line_break` or `$all`, or no `format` at all | `ui.two_line = true` | Starship's default layout is two-line. Escaped references (`\$line_break`) do not count; otherwise `two_line = false`. |
-| `format` | `enabled_segments` | Printed as a suggestion, or written with `--apply-layout`. Module references are mapped through the table above; modules without a GPY segment are skipped with a warning. |
+| `format` | `enabled_segments` | Printed as a suggestion, or written with `--apply-layout`. Module references are mapped through the table above; modules without a GPY segment are skipped with a warning. A segment is listed only when one of its modules is enabled. |
+
+`$all` stands for GPY's default order (`clock`, `duration`, `language`,
+`directory`, `git`), not Starship's, and, as in Starship, leaves out every module
+the `format` names elsewhere. `username` and `hostname` come first when the source
+has their tables and does not disable them.
 
 ## Style translation
 

@@ -106,11 +106,10 @@ pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
     let mut palette = translate_palette(name, selected, &language.palette_colors, &mut warnings);
     add_preset_language_roles(&mut palette, &theme.segments.language, &preset.palette);
 
-    let segments_order = enabled.format.as_deref().map(|format| {
-        let mut order = layout::derive_segments(format, &mut warnings);
-        layout::drop_disabled(format, &mut order, &disabled);
-        order
-    });
+    let segments_order = enabled
+        .format
+        .as_deref()
+        .map(|format| layout::derive_segments(format, enabled, &disabled, &mut warnings));
     if enabled
         .modules
         .get("right_format")

@@ -146,6 +146,11 @@ const LANGUAGE_MODULES: &[(&str, &str)] = &[
     ("erlang", "erlang"),
 ];
 
+/// The names of the Starship language modules GPY maps.
+pub fn language_modules() -> impl Iterator<Item = &'static str> {
+    LANGUAGE_MODULES.iter().map(|(starship, _)| *starship)
+}
+
 /// Map a Starship language module name to GPY's canonical language name.
 #[must_use]
 pub fn canonical_language(module_name: &str) -> Option<&'static str> {

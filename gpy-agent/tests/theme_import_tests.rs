@@ -435,3 +435,21 @@ fn import_of_a_source_without_format_recommends_no_layout() {
     assert!(!result.stdout.contains("enabled_segments"), "{result:?}");
     assert_eq!(config, SEEDED_CONFIG);
 }
+
+#[test]
+fn import_apply_layout_leaves_disabled_modules_out_of_dollar_all() {
+    let (result, config) = import_over_seeded_config(
+        "format = \"$all$character\"\n[directory]\ndisabled = true\n[hostname]\ndisabled = false\n",
+        true,
+    );
+    assert_eq!(
+        enabled_segments(&config),
+        vec!["hostname", "duration", "language", "git"]
+    );
+    assert!(
+        result
+            .stderr
+            .contains("module 'directory' is disabled (disabled = true); not imported and left out of the layout"),
+        "{result:?}"
+    );
+}
