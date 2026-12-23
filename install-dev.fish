@@ -265,7 +265,12 @@ function _install_agent_binary
             install -m 755 $built $install_dir/$name
         else
             cp $built $install_dir/$name
-            chmod +x $install_dir/$name
+            and chmod +x $install_dir/$name
+        end
+        if test $status -ne 0
+            echo "error: could not install $install_dir/$name"
+            echo "   The running agent was stopped; the next prompt starts one."
+            return 1
         end
         # Scoped so other extended attributes survive.
         if command -q xattr
@@ -359,18 +364,25 @@ function _verify_installation
         # private temp dir and the long-lived daemon must not inherit it.
         set -l probe_dir (mktemp -d)
         set -l debug_log $probe_dir/agent.log
-        env GPY_DEBUG_LOG=$debug_log gpy-agent start >/dev/null 2>&1
+        # Without the variables exported above, or the agent refuses to start.
+        env -u GPY_AGENT_ENABLED -u GPY_AGENT_SUPERVISOR_ENABLED GPY_DEBUG_LOG=$debug_log gpy-agent start >/dev/null 2>&1
+        # 6: `agent.enabled = false` in the config.
+        set -l probe_status $status
 
         set -l hot_reload_enabled 0
-        for i in (seq 1 50)
-            if test -f $debug_log; and grep -q "Config hot-reload enabled" $debug_log
-                set hot_reload_enabled 1
-                break
+        if test $probe_status -ne 6
+            for i in (seq 1 50)
+                if test -f $debug_log; and grep -q "Config hot-reload enabled" $debug_log
+                    set hot_reload_enabled 1
+                    break
+                end
+                sleep 0.1
             end
-            sleep 0.1
         end
 
-        if test -f $debug_log
+        if test $probe_status -eq 6
+            echo "Config hot-reload not checked: the agent is disabled in the config (agent.enabled = false)"
+        else if test -f $debug_log
             if test $hot_reload_enabled -eq 1
                 echo "Config hot-reload: ENABLED (1-second debounce)"
             else
@@ -435,7 +447,7 @@ if test $clean_sync -eq 1
     _clear_instant_prompt_cache
 end
 
-_verify_installation
+_verify_installation; or exit 1
 
 echo ""
 echo "ok: installation complete"
