@@ -123,23 +123,9 @@ impl NativeGitBackend {
             return ignore_case;
         }
 
-        // `--default false` makes an unset key succeed with `false`, so only a
-        // genuine failure reaches the `else`.
-        let Some(value) = Self::run_git_optional(
-            repo_path,
-            &[
-                "config",
-                "--type=bool",
-                "--default",
-                "false",
-                "--get",
-                "core.ignorecase",
-            ],
-            deadline,
-        ) else {
+        let Some(ignore_case) = Self::read_ignore_case(repo_path, deadline) else {
             return false;
         };
-        let ignore_case = value.trim() == "true";
         IGNORE_CASE.insert(repo_path.to_path_buf(), ignore_case);
         ignore_case
     }
@@ -191,53 +177,6 @@ impl NativeGitBackend {
             let _ =
                 Self::run_git_optional(repo_path, &["update-index", "--untracked-cache"], deadline);
         }
-    }
-
-    /// Tracked files that match ignore rules (force-added with `git add -f`),
-    /// as absolute best-effort-canonical paths; `Some(empty)` when there are
-    /// none. `None` when git fails or times out, so callers do not mistake an
-    /// unknown answer for "none".
-    #[must_use]
-    pub fn tracked_ignored_files(repo_root: &Path) -> Option<Vec<PathBuf>> {
-        let output = run_git_quiet_bytes_until(
-            repo_root,
-            &["ls-files", "--cached", "-i", "--exclude-standard", "-z"],
-            &[],
-            Self::default_deadline(),
-        )
-        .ok()?;
-
-        Some(
-            output
-                .split(|&byte| byte == b'\0')
-                .filter(|entry| !entry.is_empty())
-                .map(|rel| {
-                    let joined = repo_root.join(parser::path_from_bytes(rel));
-                    fs::canonicalize(&joined).unwrap_or(joined)
-                })
-                .collect(),
-        )
-    }
-
-    /// Git's global ignore file for `repo_root`: `core.excludesFile` (a
-    /// relative value is taken against `repo_root`), else git's default
-    /// `$XDG_CONFIG_HOME/git/ignore` or `$HOME/.config/git/ignore`. Not
-    /// checked for existence; `None` when no candidate can be named.
-    #[must_use]
-    pub fn global_excludes_file(repo_root: &Path) -> Option<PathBuf> {
-        if let Some(value) = Self::run_git_optional(
-            repo_root,
-            &["config", "--path", "--get", "core.excludesFile"],
-            Self::default_deadline(),
-        ) && !value.trim().is_empty()
-        {
-            return Some(repo_root.join(value.trim()));
-        }
-        let non_empty_var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        non_empty_var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| non_empty_var("HOME").map(|home| Path::new(&home).join(".config")))
-            .map(|config_home| config_home.join("git").join("ignore"))
     }
 
     /// The git directory of `repo_root`, falling back to `<repo>/.git`.
@@ -769,6 +708,9 @@ fn git_stdout(output: std::process::Output) -> Result<Vec<u8>> {
 fn stdout_text(stdout: &[u8]) -> String {
     String::from_utf8_lossy(stdout).trim_end().to_owned()
 }
+
+/// Tracked-ignored files, the global excludes file and `core.ignorecase`.
+mod ignore_rules;
 
 /// Guard against git's stale untracked cache (#1204).
 mod untracked_guard;

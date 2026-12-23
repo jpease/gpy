@@ -4,8 +4,10 @@
 //! A path is judged like git does: each `.gitignore` is matched relative to
 //! its own directory, the deepest one that decides wins, then the repository's
 //! `info/exclude`, then the global excludes file (`core.excludesFile`).
+//! Patterns fold case when the repository's `core.ignorecase` says so.
 
 pub(super) mod force_added;
+pub(super) mod settings;
 
 use super::WatchRegistry;
 use super::attribution::{RepoAttribution, attribute_repo_detailed};
@@ -16,12 +18,12 @@ use crate::watcher::PendingCallback;
 use ::ignore::Match;
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use force_added::{ForceAddedCache, force_added_set, is_force_added};
+use settings::{IgnoreSettingsCache, IgnoreSettingsSource, RepoIgnoreSettings, ignore_settings};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 /// Directory names that are high-churn hints: a hint that defers to gitignore
@@ -113,16 +115,14 @@ struct CachedIgnoreFile {
     last_used: u64,
 }
 
-/// Compiled ignore files keyed by `(file, root its patterns are relative to)`.
-/// A global excludes file is shared by repositories with different roots.
-type IgnoreFileCache = Mutex<HashMap<(PathBuf, PathBuf), CachedIgnoreFile>>;
+/// Compiled ignore files keyed by `(file, root its patterns are relative to,
+/// whether they fold case)`. A global excludes file is shared by repositories
+/// with different roots and different `core.ignorecase`.
+type IgnoreFileCache = Mutex<HashMap<(PathBuf, PathBuf, bool), CachedIgnoreFile>>;
 
 /// Lists a repo's tracked files that match an ignore rule (`git ls-files -i`);
 /// `None` when the listing failed or timed out.
 pub(crate) type LsFiles = Arc<dyn Fn(&Path) -> Option<Vec<PathBuf>> + Send + Sync>;
-
-/// Resolves a repo's global excludes file (`core.excludesFile` or git's default).
-pub(crate) type ExcludesFile = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
 
 /// Where git keeps a repository's index and exclude file. In a linked worktree
 /// or submodule `<root>/.git` is a pointer file, so these cannot be derived
@@ -155,12 +155,6 @@ struct CachedGitPaths {
     checked_at: Instant,
 }
 
-/// A repo's global excludes file: being resolved, or resolved.
-enum GlobalExcludes {
-    Resolving,
-    Resolved(Option<PathBuf>),
-}
-
 /// The ignore-related memoization caches owned by a [`WatchRegistry`].
 pub(crate) struct IgnoreCaches {
     /// Compiled ignore files.
@@ -169,8 +163,8 @@ pub(crate) struct IgnoreCaches {
     pub(super) force_added: ForceAddedCache,
     /// Per-repo git file locations; one small entry per repository.
     git_paths: Mutex<HashMap<PathBuf, CachedGitPaths>>,
-    /// Per-repo global excludes file.
-    global_excludes: Mutex<HashMap<PathBuf, GlobalExcludes>>,
+    /// Per-repo global excludes file and case folding.
+    settings: IgnoreSettingsCache,
     /// Source of recency ticks.
     tick: AtomicU64,
     /// Counts changes to the ignore rules. One counter for every repository:
@@ -179,29 +173,33 @@ pub(crate) struct IgnoreCaches {
     rules_generation: AtomicU64,
     /// Source of the force-added sets.
     ls_files: LsFiles,
-    /// Source of the global excludes file.
-    excludes_file: ExcludesFile,
+    /// Source of the per-repo settings.
+    settings_source: IgnoreSettingsSource,
 }
 
 impl IgnoreCaches {
-    /// Empty caches whose force-added sets come from `ls_files`, with no global
-    /// excludes file (so tests never read the user's).
+    /// Empty caches whose force-added sets come from `ls_files`, with git's
+    /// default settings: no global excludes file, case-sensitive (so tests
+    /// never read the user's git config).
     #[cfg(test)]
     pub(crate) fn new(ls_files: LsFiles) -> Self {
-        Self::with_sources(ls_files, Arc::new(|_: &Path| -> Option<PathBuf> { None }))
+        Self::with_sources(
+            ls_files,
+            Arc::new(|_: &Path| Some(RepoIgnoreSettings::default())),
+        )
     }
 
-    /// Empty caches over the given force-added and global-excludes sources.
-    pub(crate) fn with_sources(ls_files: LsFiles, excludes_file: ExcludesFile) -> Self {
+    /// Empty caches over the given force-added and settings sources.
+    pub(crate) fn with_sources(ls_files: LsFiles, settings_source: IgnoreSettingsSource) -> Self {
         Self {
             ignore_files: Mutex::new(HashMap::new()),
             force_added: Mutex::new(HashMap::new()),
             git_paths: Mutex::new(HashMap::new()),
-            global_excludes: Mutex::new(HashMap::new()),
+            settings: Mutex::new(HashMap::new()),
             tick: AtomicU64::new(0),
             rules_generation: AtomicU64::new(0),
             ls_files,
-            excludes_file,
+            settings_source,
         }
     }
 
@@ -250,10 +248,17 @@ impl IgnoreCaches {
         resolved
     }
 
-    /// The ignore file `file` compiled with patterns relative to `root`;
-    /// `None` when it is absent or empty. File I/O runs with no lock held.
-    fn ignore_file(&self, file: &Path, root: &Path, lookup: Lookup) -> Option<Arc<Gitignore>> {
-        let key = (file.to_path_buf(), root.to_path_buf());
+    /// The ignore file `file` compiled with patterns relative to `root`,
+    /// folding case if `ignore_case`; `None` when it is absent or empty. File
+    /// I/O runs with no lock held.
+    fn ignore_file(
+        &self,
+        file: &Path,
+        root: &Path,
+        ignore_case: bool,
+        lookup: Lookup,
+    ) -> Option<Arc<Gitignore>> {
+        let key = (file.to_path_buf(), root.to_path_buf(), ignore_case);
         let tick = self.next_tick();
         let now = Instant::now();
         if lookup == Lookup::NoWait {
@@ -282,7 +287,7 @@ impl IgnoreCaches {
                 }
                 fingerprint
                     .is_some()
-                    .then(|| compile_ignore_file(file, root))
+                    .then(|| compile_ignore_file(file, root, ignore_case))
                     .flatten()
             }
         };
@@ -310,7 +315,7 @@ impl IgnoreCaches {
     fn invalidate_ignore_file(&self, file: &Path) {
         self.ignore_files
             .lock_or_recover()
-            .retain(|(cached, _), _| cached != file);
+            .retain(|(cached, _, _), _| cached != file);
         self.rules_changed();
     }
 
@@ -320,19 +325,34 @@ impl IgnoreCaches {
         self.ignore_files
             .lock_or_recover()
             .keys()
-            .map(|(file, _)| file.clone())
+            .map(|(file, _, _)| file.clone())
             .collect()
     }
 }
 
 impl Default for IgnoreCaches {
-    /// Force-added sets and the global excludes file from the repository's own git.
+    /// Force-added sets and ignore settings from the repository's own git.
     fn default() -> Self {
         Self::with_sources(
             Arc::new(NativeGitBackend::tracked_ignored_files),
-            Arc::new(NativeGitBackend::global_excludes_file),
+            Arc::new(|repo_root: &Path| {
+                // `None` when git cannot answer, so a failure is not taken
+                // for "case-sensitive, no global file".
+                let ignore_case = NativeGitBackend::ignore_case(repo_root)?;
+                Some(RepoIgnoreSettings {
+                    excludes_file: NativeGitBackend::global_excludes_file(repo_root),
+                    ignore_case,
+                })
+            }),
         )
     }
+}
+
+/// Start what the event thread may not run itself for `repo_root`: the lookup
+/// of its ignore settings and its force-added listing.
+pub(super) fn prime_in_background(repo_root: &Path, registry: &Arc<WatchRegistry>) {
+    drop(ignore_settings(repo_root, registry, Lookup::NoWait));
+    drop(force_added_set(repo_root, registry, Lookup::NoWait));
 }
 
 /// React to the watcher's own event on the ignore file `file` (a `.gitignore`
@@ -346,9 +366,18 @@ pub(super) fn ignore_file_changed(file: &Path, registry: &Arc<WatchRegistry>) {
     }
 }
 
-/// Compile `file` with patterns relative to `root`; `None` if it holds none.
-fn compile_ignore_file(file: &Path, root: &Path) -> Option<Arc<Gitignore>> {
+/// Compile `file` with patterns relative to `root`, folding case if
+/// `ignore_case`; `None` if it holds none.
+fn compile_ignore_file(file: &Path, root: &Path, ignore_case: bool) -> Option<Arc<Gitignore>> {
     let mut builder = GitignoreBuilder::new(root);
+    // Before `add`: the option applies only to patterns added after it.
+    if let Err(err) = builder.case_insensitive(ignore_case) {
+        crate::debug_log!(
+            "watcher",
+            "Failed to set case folding for {}: {err}",
+            file.display()
+        );
+    }
     if let Some(err) = builder.add(file) {
         crate::debug_log!(
             "watcher",
@@ -369,54 +398,6 @@ fn compile_ignore_file(file: &Path, root: &Path) -> Option<Arc<Gitignore>> {
     }
 }
 
-/// The global excludes file of `repo_root`. Resolved once per repo: inline for
-/// [`Lookup::Wait`], else on a background thread (none meanwhile).
-fn global_excludes(
-    repo_root: &Path,
-    registry: &Arc<WatchRegistry>,
-    lookup: Lookup,
-) -> Option<PathBuf> {
-    let ignore = registry.ignore();
-    {
-        let mut cache = ignore.global_excludes.lock_or_recover();
-        match cache.get(repo_root) {
-            Some(GlobalExcludes::Resolved(file)) => return file.clone(),
-            Some(GlobalExcludes::Resolving) => return None,
-            None => {
-                if cache.len() >= IGNORE_CACHE_CAPACITY {
-                    cache.clear();
-                }
-                cache.insert(repo_root.to_path_buf(), GlobalExcludes::Resolving);
-            }
-        }
-    }
-    match lookup {
-        Lookup::Wait => resolve_global_excludes(repo_root, ignore),
-        Lookup::NoWait => {
-            let repo_root_owned = repo_root.to_path_buf();
-            // Owned handle: the thread outlives this call.
-            let registry_for_lookup = Arc::clone(registry);
-            thread::spawn(move || {
-                drop(resolve_global_excludes(
-                    &repo_root_owned,
-                    registry_for_lookup.ignore(),
-                ));
-            });
-            None
-        }
-    }
-}
-
-/// Run the global-excludes source with no lock held and store the answer.
-fn resolve_global_excludes(repo_root: &Path, ignore: &IgnoreCaches) -> Option<PathBuf> {
-    let file = (ignore.excludes_file)(repo_root);
-    ignore.global_excludes.lock_or_recover().insert(
-        repo_root.to_path_buf(),
-        GlobalExcludes::Resolved(file.clone()),
-    );
-    file
-}
-
 /// The matchers that can decide one path, in precedence order.
 struct IgnoreLayers {
     /// `(directory, matcher)` for each existing `.gitignore` from the path's
@@ -430,6 +411,8 @@ impl IgnoreLayers {
     /// The layers for `path` under `repo_root`.
     fn load(repo_root: &Path, path: &Path, registry: &Arc<WatchRegistry>, lookup: Lookup) -> Self {
         let ignore = registry.ignore();
+        let settings = ignore_settings(repo_root, registry, lookup);
+        let ignore_case = settings.as_ref().is_some_and(|known| known.ignore_case);
         let mut nested = Vec::new();
         let dir = path.parent().unwrap_or(repo_root);
         for ancestor in dir.ancestors() {
@@ -437,7 +420,7 @@ impl IgnoreLayers {
                 break;
             }
             if let Some(matcher) =
-                ignore.ignore_file(&ancestor.join(".gitignore"), ancestor, lookup)
+                ignore.ignore_file(&ancestor.join(".gitignore"), ancestor, ignore_case, lookup)
             {
                 nested.push((ancestor.to_path_buf(), matcher));
             }
@@ -448,11 +431,15 @@ impl IgnoreLayers {
 
         let mut repo_wide = Vec::with_capacity(2);
         let git_paths = ignore.repo_git_paths(repo_root);
-        if let Some(matcher) = ignore.ignore_file(&git_paths.info_exclude, repo_root, lookup) {
+        if let Some(matcher) =
+            ignore.ignore_file(&git_paths.info_exclude, repo_root, ignore_case, lookup)
+        {
             repo_wide.push(matcher);
         }
-        if let Some(global) = global_excludes(repo_root, registry, lookup)
-            && let Some(matcher) = ignore.ignore_file(&global, repo_root, lookup)
+        if let Some(global) = settings
+            .as_ref()
+            .and_then(|known| known.excludes_file.as_deref())
+            && let Some(matcher) = ignore.ignore_file(global, repo_root, ignore_case, lookup)
         {
             repo_wide.push(matcher);
         }
@@ -631,17 +618,31 @@ fn gitignore_verdict(
 
 #[cfg(test)]
 mod tests {
+    use super::settings::{RepoIgnoreSettings, git_config_changed};
     use super::{IGNORE_FILE_CACHE_CAPACITY, IgnoreCaches, path_is_gitignored};
     use crate::watcher::WatchRegistry;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     /// A registry over `excludes` as the global excludes file and an empty
     /// force-added set.
     fn registry_with_global(excludes: Option<PathBuf>) -> Arc<WatchRegistry> {
+        registry_with_settings(move |_| RepoIgnoreSettings {
+            excludes_file: excludes.clone(),
+            ignore_case: false,
+        })
+    }
+
+    /// A registry whose ignore settings come from `settings` and whose
+    /// force-added sets are empty.
+    fn registry_with_settings(
+        settings: impl Fn(&Path) -> RepoIgnoreSettings + Send + Sync + 'static,
+    ) -> Arc<WatchRegistry> {
         Arc::new(WatchRegistry::with_ignore(IgnoreCaches::with_sources(
             Arc::new(|_: &Path| -> Option<Vec<PathBuf>> { Some(Vec::new()) }),
-            Arc::new(move |_: &Path| excludes.clone()),
+            Arc::new(move |repo: &Path| Some(settings(repo))),
         )))
     }
 
@@ -726,6 +727,103 @@ mod tests {
         assert!(
             !path_is_gitignored(&repo, &repo.join("local.txt"), &registry),
             ".gitignore must outrank info/exclude"
+        );
+    }
+
+    /// A repository switched to another excludes file is judged by the new
+    /// one once its config is seen to change.
+    #[test]
+    fn a_changed_excludes_file_is_picked_up() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+        let first = tmp.path().join("ig1");
+        let second = tmp.path().join("ig2");
+        std::fs::write(&first, "*.foo\n").expect("first excludes file");
+        std::fs::write(&second, "*.bar\n").expect("second excludes file");
+        let switched = Arc::new(AtomicBool::new(false));
+        let switched_for_source = Arc::clone(&switched);
+        let registry = registry_with_settings(move |_| RepoIgnoreSettings {
+            excludes_file: Some(if switched_for_source.load(Ordering::SeqCst) {
+                second.clone()
+            } else {
+                first.clone()
+            }),
+            ignore_case: false,
+        });
+        assert!(path_is_gitignored(&repo, &repo.join("x.foo"), &registry));
+
+        switched.store(true, Ordering::SeqCst);
+        git_config_changed(&repo.join(".git").join("config"), &registry);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut switched_over = false;
+        while !switched_over && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            switched_over = path_is_gitignored(&repo, &repo.join("x.bar"), &registry);
+        }
+
+        assert!(switched_over, "the new excludes file must take effect");
+        assert!(
+            !path_is_gitignored(&repo, &repo.join("x.foo"), &registry),
+            "the old excludes file must stop applying"
+        );
+    }
+
+    /// Whether `keep.log` is ignored under `*.log` and `!Keep.log` in a
+    /// repository with the given `core.ignorecase`.
+    fn lowercase_name_is_ignored_despite_mixed_case_negation(ignore_case: bool) -> bool {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let repo = tmp.path();
+        std::fs::write(repo.join(".gitignore"), "*.log\n!Keep.log\n").expect("gitignore");
+        let registry = registry_with_settings(move |_| RepoIgnoreSettings {
+            excludes_file: None,
+            ignore_case,
+        });
+        path_is_gitignored(repo, &repo.join("keep.log"), &registry)
+    }
+
+    /// git matches patterns without regard to case when `core.ignorecase` is
+    /// set, so a negation spelled in another case re-includes the file.
+    #[test]
+    fn case_insensitive_rules_follow_core_ignorecase() {
+        assert!(
+            !lowercase_name_is_ignored_despite_mixed_case_negation(true),
+            "with core.ignorecase, `!Keep.log` re-includes keep.log"
+        );
+        assert!(
+            lowercase_name_is_ignored_despite_mixed_case_negation(false),
+            "without it, `!Keep.log` does not match keep.log"
+        );
+    }
+
+    /// One global excludes file serves repositories that differ in
+    /// `core.ignorecase`; each is judged by its own setting.
+    #[test]
+    fn a_shared_excludes_file_is_compiled_per_case_setting() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let global = tmp.path().join("global-ignore");
+        std::fs::write(&global, "*.log\n!Keep.log\n").expect("global ignore");
+        let folding = tmp.path().join("folding");
+        let exact = tmp.path().join("exact");
+        let folding_for_source = folding.clone();
+        let registry = registry_with_settings(move |repo| RepoIgnoreSettings {
+            excludes_file: Some(global.clone()),
+            ignore_case: repo == folding_for_source,
+        });
+
+        assert!(!path_is_gitignored(
+            &folding,
+            &folding.join("keep.log"),
+            &registry
+        ));
+        assert!(path_is_gitignored(
+            &exact,
+            &exact.join("keep.log"),
+            &registry
+        ));
+        assert!(
+            !path_is_gitignored(&folding, &folding.join("keep.log"), &registry),
+            "the case-sensitive compilation must not replace the folding one"
         );
     }
 

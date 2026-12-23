@@ -1,6 +1,6 @@
 //! How repository config reaches the agent's git commands: a repository's
-//! `core.fsmonitor` command never runs, and `core.excludesFile` is resolved
-//! the way git resolves it.
+//! `core.fsmonitor` command never runs, and `core.excludesFile` and
+//! `core.ignorecase` are resolved the way git resolves them.
 
 use super::tests::init_test_repo;
 use super::*;
@@ -129,4 +129,19 @@ fn global_excludes_file_follows_core_excludes_file() {
         NativeGitBackend::global_excludes_file(&repo),
         Some(absolute)
     );
+}
+
+/// `core.ignorecase` is read as git reads it, and is off when unset.
+#[test]
+fn ignore_case_follows_core_ignorecase() {
+    let (_dir, repo) = init_test_repo();
+
+    git(&repo, &["config", "core.ignorecase", "true"]);
+    assert_eq!(NativeGitBackend::ignore_case(&repo), Some(true));
+
+    git(&repo, &["config", "core.ignorecase", "false"]);
+    assert_eq!(NativeGitBackend::ignore_case(&repo), Some(false));
+
+    git(&repo, &["config", "--unset", "core.ignorecase"]);
+    assert_eq!(NativeGitBackend::ignore_case(&repo), Some(false));
 }

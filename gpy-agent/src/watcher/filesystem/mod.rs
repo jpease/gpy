@@ -241,17 +241,13 @@ impl FileSystemWatcher {
 
     /// Prepare for events from a repository whose watches were just armed.
     ///
-    /// Starts its force-added listing on a background thread, so the event
-    /// thread (which never runs git) has it before the first ignored-path
-    /// event. Probes the filesystem `git_dir` lives on, once per device,
-    /// swapping to polling if the native backend is silent there (only when
-    /// the fallback policy probes, and not once stopped).
+    /// Starts its ignore-settings lookup and force-added listing on background
+    /// threads, so the event thread (which never runs git) has them before the
+    /// first ignored-path event. Probes the filesystem `git_dir` lives on,
+    /// once per device, swapping to polling if the native backend is silent
+    /// there (only when the fallback policy probes, and not once stopped).
     pub fn repo_armed(&self, git_root: &Path, git_dir: &Path) {
-        drop(ignore::force_added::force_added_set(
-            git_root,
-            &self.registry,
-            ignore::Lookup::NoWait,
-        ));
+        ignore::prime_in_background(git_root, &self.registry);
         let (Some(probes), Some(event_tx)) = (&self.repo_probes, &self.event_tx) else {
             return;
         };
@@ -366,6 +362,7 @@ impl FileSystemWatcher {
             if is_ignore_file(path) {
                 ignore::ignore_file_changed(path, registry);
             }
+            ignore::settings::git_config_changed(path, registry);
         }
 
         for path in &event.paths {
