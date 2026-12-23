@@ -309,3 +309,27 @@ fn palette_use_warns_about_each_segment_that_would_render_empty() {
     let shown = env.run_gpy(&["palette", "show"]).expect("spawn gpy");
     assert_eq!(shown.stdout.trim(), "nord", "it still switches: {shown:?}");
 }
+
+#[test]
+fn import_refuses_a_case_variant_of_a_builtin_palette_without_force() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let fixture = tokyo_night_fixture();
+    let import = [
+        "palette",
+        "import",
+        fixture.to_str().unwrap(),
+        "--name",
+        "Nord",
+    ];
+    let dest = env.config_dir().join("palettes").join("Nord.toml");
+
+    let refused = env.run_gpy(&import).expect("spawn gpy");
+    assert_error_names(&refused, "builtin palette 'nord'", "import as Nord");
+    assert!(refused.stderr.contains("--name"), "{refused:?}");
+    assert!(!dest.exists(), "no palette file written");
+
+    env.run_gpy(&[&import[..], &["--force"]].concat())
+        .expect("spawn gpy")
+        .assert_success("import --name Nord --force");
+    assert!(dest.exists(), "--force writes the palette");
+}

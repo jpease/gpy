@@ -167,24 +167,61 @@ pub(crate) fn insert_toml_dir(
     }
 }
 
-/// `"builtin"`/`"plugin 'id'"` for the shipped artifact `name` resolves to, or
-/// `None` if absent or user-owned; imports refuse to silently shadow these.
-pub(crate) fn shadowed_provider(discovered: &[Discovered], name: &str) -> Option<String> {
-    discovered
+/// A builtin or plugin artifact that a new user file would replace.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Shadowed<'a> {
+    /// The shipped artifact's own spelling.
+    pub name: &'a str,
+    /// `"builtin"` or `"plugin 'id'"`.
+    pub provider: String,
+}
+
+/// The builtin or plugin artifact whose name matches `name`, ignoring ASCII
+/// case: a case-insensitive filesystem opens `Nord.toml` for `nord`, and
+/// dotfiles move to such filesystems. `None` when `name` is a user file's own
+/// spelling or matches nothing shipped. `builtins` is searched besides
+/// `discovered`, where a user file hides the builtin of the same name.
+pub(crate) fn shadowed_provider<'a>(
+    discovered: &'a [Discovered],
+    builtins: &[(&'a str, &str)],
+    name: &str,
+) -> Option<Shadowed<'a>> {
+    if discovered
         .iter()
-        .find(|entry| entry.name == name)
-        .and_then(|entry| match &entry.source {
-            Source::Builtin => Some("builtin".to_owned()),
-            Source::Plugin { plugin_id } => Some(format!("plugin '{plugin_id}'")),
-            Source::User => None,
-        })
+        .any(|entry| entry.name == name && entry.source == Source::User)
+    {
+        return None;
+    }
+    let plugins = discovered.iter().filter_map(|entry| match &entry.source {
+        Source::Plugin { plugin_id } => Some(Shadowed {
+            name: entry.name.as_str(),
+            provider: format!("plugin '{plugin_id}'"),
+        }),
+        Source::Builtin | Source::User => None,
+    });
+    let mut matches = plugins
+        .chain(builtins.iter().map(|&(builtin, _)| Shadowed {
+            name: builtin,
+            provider: "builtin".to_owned(),
+        }))
+        .filter(|shipped| shipped.name.eq_ignore_ascii_case(name));
+    let first = matches.next()?;
+    if first.name == name {
+        return Some(first);
+    }
+    Some(
+        matches
+            .find(|shipped| shipped.name == name)
+            .unwrap_or(first),
+    )
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::{
-        Discovered, Source, insert_builtins, insert_toml_dir, merge_candidate, toml_stems,
+        Discovered, Shadowed, Source, insert_builtins, insert_toml_dir, merge_candidate,
+        shadowed_provider, toml_stems,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -209,6 +246,29 @@ mod tests {
 
         // A directory named `*.toml` matches; reading it fails later, per artifact.
         assert_eq!(found, ["alpha", "beta", "nested"]);
+    }
+
+    #[test]
+    fn shadowed_provider_ignores_case_and_covers_plugins() {
+        let discovered = [Discovered {
+            name: "Ocean".to_owned(),
+            source: Source::Plugin {
+                plugin_id: "sea".to_owned(),
+            },
+            path: None,
+        }];
+
+        assert_eq!(
+            shadowed_provider(&discovered, &[("nord", "")], "ocean"),
+            Some(Shadowed {
+                name: "Ocean",
+                provider: "plugin 'sea'".to_owned()
+            })
+        );
+        assert_eq!(
+            shadowed_provider(&discovered, &[("nord", "")], "mine"),
+            None
+        );
     }
 
     #[test]

@@ -431,7 +431,8 @@ The migration guide is in [Migrating from Starship](migrating-from-starship.md).
 - `--name <name>` - Base name for the emitted palette and theme (default:
   the file stem)
 - `--force` - Overwrite existing artifacts of the same name, or shadow a
-  builtin/plugin theme or palette of that name (without it, both are refused)
+  builtin/plugin theme or palette of that name (without it, both are refused,
+  including a name that differs from a builtin or plugin one only in case)
 - `--stdout` - Print both artifacts instead of writing files; cannot be combined
   with `--apply-layout`
 - `--apply-layout` - Also write the derived `enabled_segments` into the
@@ -466,6 +467,8 @@ Create a new theme as an overlay of an existing theme: a file that holds `extend
 
 Destination names may use only ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`, so the new file shows up in `gpy theme list` and completion. The same rule applies to `gpy theme save <name>`, `gpy theme import --name` and `gpy palette import --name`.
 An invalid destination name is rejected before creating files or directories.
+
+A new name may not differ only in case from a builtin or plugin theme or palette (`Default`, `Nord`): on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` refuse such a theme name; the two importers refuse it unless `--force` is given. The exact name stays allowed where it is documented, such as a self-named overlay.
 
 Creates `~/.config/gpy/themes/<name>.toml`. Without `--from`, the base is `default`, resolved like `gpy theme use default`, so a user `default.toml` is picked up if you have one. With `--from <base>`, the base is that theme (a builtin, user, or plugin theme name). The new file is loaded before it is written; if it would not load (an unknown base, an `extends` cycle), nothing is written. The output names the base it resolved to and, when the base is a plugin theme, the plugin the new theme depends on: removing or disabling that plugin leaves the theme unable to load.
 
@@ -826,7 +829,7 @@ Accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `p
 
 **Flags:**
 - `--name <name>` - Override the palette name (defaults to the scheme's `slug` field, else its `name`/`scheme` field, falling back to `imported` if the scheme declares none; the name is lowercased, non-letter/digit runs become `-`, and non-ASCII letters are kept)
-- `--force` - Overwrite an existing palette of the same name, or shadow a builtin palette of that name; without it, import fails if the destination already exists or the name belongs to a builtin palette
+- `--force` - Overwrite an existing palette of the same name, or shadow a builtin palette of that name; without it, import fails if the destination already exists or the name belongs to a builtin palette, ignoring case
 
 **Example:**
 ```bash

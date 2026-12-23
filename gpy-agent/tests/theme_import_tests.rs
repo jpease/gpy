@@ -323,3 +323,34 @@ fn import_warns_when_no_palette_defined() {
         "expected 'no palette' warning in stderr"
     );
 }
+
+#[test]
+fn import_refuses_a_case_variant_of_a_shipped_name() {
+    let env = CliTestEnv::new().unwrap();
+    let source = write_sample(&env);
+    for (name, shipped) in [
+        ("Text", "builtin theme 'text'"),
+        ("Nord", "builtin palette 'nord'"),
+        ("Default", "builtin theme 'default'"),
+    ] {
+        let result = env
+            .run_gpy(&["theme", "import", source.to_str().unwrap(), "--name", name])
+            .unwrap();
+
+        assert_eq!(result.exit_code, 1_i32, "{name}: {result:?}");
+        assert!(result.stderr.contains(shipped), "{name}: {result:?}");
+        assert!(
+            !env.config_dir()
+                .join("palettes")
+                .join(format!("{name}.toml"))
+                .exists(),
+            "{name}: no palette written"
+        );
+        // Listed, not `exists()`: the seeded `default.toml` answers for
+        // `Default.toml` on a case-insensitive filesystem.
+        let written = fs::read_dir(env.themes_dir())
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name() == format!("{name}.toml").as_str());
+        assert!(!written, "{name}: no theme written");
+    }
+}
