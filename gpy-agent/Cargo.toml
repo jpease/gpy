@@ -125,7 +125,7 @@ regex-automata = { version = "0.4", default-features = false, features = [
   "unicode-word-boundary",
 ] }
 
-notify = { version = "9.0", features = ["macos_fsevent"] }
+notify = { version = "9.0.1", features = ["macos_fsevent"] }
 # .gitignore matching for the watcher and the language-detection walk.
 ignore = "0.4"
 

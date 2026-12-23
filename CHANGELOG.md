@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `notify` is updated to 9.0.1 (#140). On macOS the idle agent no longer wakes its file-watcher threads twice a second.
+
 ## [0.16.0] - 2026-12-09
 
 ### Added
