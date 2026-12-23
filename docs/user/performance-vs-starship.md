@@ -225,8 +225,9 @@ benchmark can measure all three; see the options below.
   call and scans git in it, plus `gpy-agent oneshot git`. It is the
   like-for-like process comparison.
 - Powerlevel10k and other prompts, which use a different architecture.
-- A fixed point in time. Both tools are pinned to the versions above, and the
-  harness is the only thing that makes a re-run comparable.
+- A fixed point in time. The versions above are the ones this run measured; the
+  harness's default pins move with later releases, so name those versions to
+  repeat it.
 
 Absolute numbers depend on the machine. Treat the ratios as the result and the
 milliseconds as context.

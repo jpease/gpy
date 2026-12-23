@@ -1,9 +1,11 @@
 # Pinned tool versions (run.sh default). KEY=value, no quoting or shell evaluation.
 # GPY: release tag; Starship: version without the leading v.
-GPY_PINNED=v0.12.1
-STARSHIP_PINNED=1.28.0
+GPY_PINNED=v0.16.1
+STARSHIP_PINNED=1.28.1
 # `.github/actions/install-shells` reads this file; bump `STARSHIP_PINNED` and
-# both `STARSHIP_SHA256_*` keys together (digests from the release's `.sha256`
+# every `STARSHIP_SHA256_*` key together (digests from the release's `.sha256`
 # assets), or every Linux and macOS shell leg fails at the checksum step.
-STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL=fbb1a6b10f148b0cc7a174601430d0f29b80df2a115f2ab2cfc3b1c744df0e04
-STARSHIP_SHA256_AARCH64_APPLE_DARWIN=216b41285a4e07ba8029ecc3e084f7c695186c274f4ae157d8787de25d93498e
+# `Dockerfile` (linux.sh) uses the two Linux keys.
+STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL=e37c84a07c3ed34da273934c2474380ddac1f1c67a6593051e8a938b04e3e168
+STARSHIP_SHA256_AARCH64_UNKNOWN_LINUX_MUSL=d75976c3c9dc52da148657e7615ac04f7aa93ae0c87e5c67cd938e252812bdb4
+STARSHIP_SHA256_AARCH64_APPLE_DARWIN=96fa6d873e164a4a426bdf4189858c6b8ccf7d29375ca2f5b2e6f8082509c8e5
