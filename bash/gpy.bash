@@ -53,9 +53,13 @@ fi
 # GPY's PROMPT_COMMAND entries. Each passes `$?` on to the next entry, and a
 # bare command with a nonzero status would run the user's ERR trap and end a
 # `set -e` shell: before `&&` it does neither, and `:` is skipped then, so
-# `$?` still gets through.
-__gpy_hook='__gpy_precmd && :'
-__gpy_arm_hook='__gpy_arm && :'
+# `$?` still gets through. A PROMPT_COMMAND the user exported carries them
+# into every child bash, where these functions do not exist: there the
+# never-exported `__gpy_instance` is unset and the name expands to nothing.
+# shellcheck disable=SC2016
+__gpy_hook='${__gpy_instance:+__gpy_precmd} && :'
+# shellcheck disable=SC2016
+__gpy_arm_hook='${__gpy_instance:+__gpy_arm} && :'
 
 __gpy_cmd_start=""
 __gpy_ps0_start=""

@@ -297,6 +297,30 @@ PROMPT_COMMAND=__vs_wrap'
     reported_once "a wrapper that evaluates a copy of PROMPT_COMMAND" START
 }
 
+# An exported PROMPT_COMMAND reaches every child bash, gpy's entries included,
+# but gpy's functions do not. `nested.rc` is a child that loads gpy itself.
+scenario_exported_prompt_command() {
+    printf '%s\n' "${PREEXEC:+__gpy_test_preexec=$PREEXEC}" 'source "$GPY_TEST_ROOT/bash/gpy.bash"' \
+        >"$SANDBOX/nested.rc"
+    run_child 'export PROMPT_COMMAND='"'"'echo "user=[hook]"'"'" 'echo "decl=[$(declare -p PROMPT_COMMAND | sed -n 1p | cut -c 1-10)]"
+echo "child=[start]"; "$BASH" --noprofile --norc -i <<<exit; echo "child=[end]"
+"$BASH" --noprofile --rcfile "$HOME/nested.rc" -i <<<'"'"'__rest=${PROMPT_COMMAND//__gpy_precmd/}; echo "nested=[$(((${#PROMPT_COMMAND} - ${#__rest}) / 12))]"'"'"'
+exit'
+    local child
+    child="$(printf '%s\n' "$CHILD_OUT" | sed -n '/^child=\[start\]$/,/^child=\[end\]$/p')"
+    if [[ "$CHILD_OUT" == *"command not found"* ]]; then
+        fail "an exported PROMPT_COMMAND made a child bash run gpy's hooks:"
+        printf '%s\n' "$CHILD_OUT"
+    elif [[ "$child" != *"user=[hook]"* ]]; then
+        fail "a child bash did not run the user's exported PROMPT_COMMAND:"
+        printf '%s\n' "$CHILD_OUT"
+    else
+        pass "a child bash without gpy runs only the user's exported PROMPT_COMMAND"
+    fi
+    check "PROMPT_COMMAND keeps its export attribute" "declare -x" "$(field decl)"
+    check "a nested bash that loads gpy holds one precmd hook" 1 "$(field nested)"
+}
+
 modes=("")
 ps0_path && modes+=(debug)
 for PREEXEC in "${modes[@]}"; do
@@ -312,6 +336,7 @@ for PREEXEC in "${modes[@]}"; do
     run_scenario preexec_hook_before_gpy
     run_scenario preexec_hook_after_gpy
     run_scenario prompt_command_wrapper
+    run_scenario exported_prompt_command
 done
 
 test_finish
