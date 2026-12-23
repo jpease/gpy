@@ -7,13 +7,15 @@
 
 pub(super) mod force_added;
 
-use super::{RepoAttribution, WatchRegistry, attribute_repo_detailed};
+use super::WatchRegistry;
+use super::attribution::{RepoAttribution, attribute_repo_detailed};
 use crate::cache::bounded::{IGNORE_CACHE_CAPACITY, evict_to_capacity};
 use crate::git::native::NativeGitBackend;
 use crate::sync_ext::MutexExt;
+use crate::watcher::PendingCallback;
 use ::ignore::Match;
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
-use force_added::{ForceAddedCache, is_force_added};
+use force_added::{ForceAddedCache, force_added_set, is_force_added};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -171,6 +173,10 @@ pub(crate) struct IgnoreCaches {
     global_excludes: Mutex<HashMap<PathBuf, GlobalExcludes>>,
     /// Source of recency ticks.
     tick: AtomicU64,
+    /// Counts changes to the ignore rules. One counter for every repository:
+    /// telling whose rules an ignore file feeds would take a tree walk, and a
+    /// spare listing in the others is cheap.
+    rules_generation: AtomicU64,
     /// Source of the force-added sets.
     ls_files: LsFiles,
     /// Source of the global excludes file.
@@ -193,6 +199,7 @@ impl IgnoreCaches {
             git_paths: Mutex::new(HashMap::new()),
             global_excludes: Mutex::new(HashMap::new()),
             tick: AtomicU64::new(0),
+            rules_generation: AtomicU64::new(0),
             ls_files,
             excludes_file,
         }
@@ -201,6 +208,17 @@ impl IgnoreCaches {
     /// A strictly increasing recency tick.
     fn next_tick(&self) -> u64 {
         self.tick.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// How many times the ignore rules have changed; a force-added set listed
+    /// under an older count is stale.
+    fn rules_generation(&self) -> u64 {
+        self.rules_generation.load(Ordering::Acquire)
+    }
+
+    /// Record that an ignore rule changed.
+    fn rules_changed(&self) {
+        self.rules_generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Git file locations of `repo_root`, re-resolved once the cached index is
@@ -249,16 +267,24 @@ impl IgnoreCaches {
         }
 
         let fingerprint = fingerprint_file(file);
-        let unchanged = self
+        // `Some(None)`: cached, but compiled from other contents.
+        let cached = self
             .ignore_files
             .lock_or_recover()
             .get(&key)
-            .filter(|entry| entry.fingerprint == fingerprint)
-            .map(|entry| entry.matcher.clone());
-        let matcher = match unchanged {
-            Some(matcher) => matcher,
-            None if fingerprint.is_some() => compile_ignore_file(file, root),
-            None => None,
+            .map(|entry| (entry.fingerprint == fingerprint).then(|| entry.matcher.clone()));
+        let matcher = match cached {
+            Some(Some(matcher)) => matcher,
+            stale_or_new => {
+                // An edit no watch reported, such as one to the global excludes file.
+                if stale_or_new.is_some() {
+                    self.rules_changed();
+                }
+                fingerprint
+                    .is_some()
+                    .then(|| compile_ignore_file(file, root))
+                    .flatten()
+            }
         };
 
         let mut cache = self.ignore_files.lock_or_recover();
@@ -278,12 +304,14 @@ impl IgnoreCaches {
         matcher
     }
 
-    /// Drop every cached compilation of `file`, so the next lookup re-reads it.
-    /// Called for the watcher's own events on `.gitignore` and `info/exclude`.
-    pub(super) fn invalidate_ignore_file(&self, file: &Path) {
+    /// Drop every cached compilation of `file`, so the next lookup re-reads it,
+    /// and mark every force-added set stale: the rule change can alter which
+    /// tracked files match without touching an index.
+    fn invalidate_ignore_file(&self, file: &Path) {
         self.ignore_files
             .lock_or_recover()
             .retain(|(cached, _), _| cached != file);
+        self.rules_changed();
     }
 
     /// Ignore files with a cached compilation.
@@ -304,6 +332,17 @@ impl Default for IgnoreCaches {
             Arc::new(NativeGitBackend::tracked_ignored_files),
             Arc::new(NativeGitBackend::global_excludes_file),
         )
+    }
+}
+
+/// React to the watcher's own event on the ignore file `file` (a `.gitignore`
+/// or `info/exclude`): apply the edit to the events queued behind it, and list
+/// the watched repository's force-added set again at once, so its next edit
+/// usually finds a current one. The listing runs in the background.
+pub(super) fn ignore_file_changed(file: &Path, registry: &Arc<WatchRegistry>) {
+    registry.ignore().invalidate_ignore_file(file);
+    if let Some(root) = registry.longest_root_prefix(file) {
+        drop(force_added_set(&root, registry, Lookup::NoWait));
     }
 }
 
@@ -481,16 +520,24 @@ fn fingerprint_file(path: &Path) -> FileFingerprint {
 pub(super) struct EventPathVerdict<'a> {
     path: &'a Path,
     registry: &'a Arc<WatchRegistry>,
+    /// Where the event being processed is delivered.
+    callback: &'a Arc<PendingCallback>,
     attribution: OnceCell<Option<RepoAttribution>>,
     ignored: OnceCell<bool>,
 }
 
 impl<'a> EventPathVerdict<'a> {
-    /// A verdict for `path` with nothing computed yet.
-    pub(super) const fn new(path: &'a Path, registry: &'a Arc<WatchRegistry>) -> Self {
+    /// A verdict for `path`, seen by the watcher delivering to `callback`,
+    /// with nothing computed yet.
+    pub(super) const fn new(
+        path: &'a Path,
+        registry: &'a Arc<WatchRegistry>,
+        callback: &'a Arc<PendingCallback>,
+    ) -> Self {
         Self {
             path,
             registry,
+            callback,
             attribution: OnceCell::new(),
             ignored: OnceCell::new(),
         }
@@ -509,11 +556,19 @@ impl<'a> EventPathVerdict<'a> {
     }
 
     /// Whether the path is gitignored and not force-added, judged without
-    /// running git (this is the event thread).
+    /// running git (this is the event thread). While the force-added set is
+    /// being listed the answer is provisional: if the listing shows the file
+    /// to be tracked, the callback receives a Git event for it then.
     pub(super) fn is_gitignored(&self) -> bool {
+        self.ignored(Some(self.callback))
+    }
+
+    /// [`Self::is_gitignored`], reporting a provisional answer's correction to `waiter`.
+    fn ignored(&self, waiter: Option<&Arc<PendingCallback>>) -> bool {
         self.attribution().is_some_and(|attribution| {
             *self.ignored.get_or_init(|| {
-                gitignore_verdict(attribution.repo(), self.path, self.registry, Lookup::NoWait)
+                let repo = attribution.repo();
+                gitignore_verdict(repo, self.path, self.registry, Lookup::NoWait, waiter)
             })
         })
     }
@@ -521,13 +576,15 @@ impl<'a> EventPathVerdict<'a> {
     /// A language marker inside a gitignored subtree of a genuine repo;
     /// root-level markers always count.
     pub(super) fn language_marker_is_ignored(&self) -> bool {
+        // No correction is asked for: it would be a Git event, and this is
+        // not the decision to send one.
         self.attribution().is_some_and(|attribution| {
             attribution.is_genuine_repo()
                 && self
                     .path
                     .parent()
                     .is_some_and(|parent| parent != attribution.repo())
-        }) && self.is_gitignored()
+        }) && self.ignored(None)
     }
 }
 
@@ -538,7 +595,7 @@ pub(super) fn path_is_gitignored(
     path: &Path,
     registry: &Arc<WatchRegistry>,
 ) -> bool {
-    gitignore_verdict(repo_root, path, registry, Lookup::Wait)
+    gitignore_verdict(repo_root, path, registry, Lookup::Wait, None)
 }
 
 /// Whether `path` under `repo_root` is gitignored and not force-added.
@@ -546,11 +603,13 @@ pub(super) fn path_is_gitignored(
 /// A path not under `repo_root` (e.g. reported through a symlinked spelling of
 /// a canonical root) is never ignored: the matchers are rooted at `repo_root`.
 /// Directories skip the force-added set, which lists only tracked files.
+/// `waiter` is told later if a "not force-added" answer proves wrong.
 fn gitignore_verdict(
     repo_root: &Path,
     path: &Path,
     registry: &Arc<WatchRegistry>,
     lookup: Lookup,
+    waiter: Option<&Arc<PendingCallback>>,
 ) -> bool {
     let Ok(relative) = path.strip_prefix(repo_root) else {
         return false;
@@ -567,7 +626,7 @@ fn gitignore_verdict(
         return true;
     }
     // Force-added files are tracked, so edits still change `git status`.
-    !is_force_added(repo_root, path, registry, lookup)
+    !is_force_added(repo_root, path, registry, lookup, waiter)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use super::super::WatchRegistry;
 use super::{FileFingerprint, IgnoreCaches, Lookup, fingerprint_file};
 use crate::cache::bounded::{IGNORE_CACHE_CAPACITY, evict_to_capacity};
 use crate::sync_ext::MutexExt;
+use crate::watcher::{GitPaths, PendingCallback, PendingEvent};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,10 +16,83 @@ use std::time::{Duration, Instant};
 /// is served before it is retried; an index change retries it sooner.
 const FORCE_ADDED_RETRY: Duration = Duration::from_secs(30);
 
+/// An event path judged ignored on the event thread, and the callback of the
+/// watcher that saw it.
+#[derive(Clone, Copy)]
+struct Waiter<'a> {
+    path: &'a Path,
+    callback: &'a Arc<PendingCallback>,
+}
+
+/// Event paths suppressed while a listing ran: the set they were judged
+/// against may have been missing them.
+#[derive(Default)]
+struct Waiting {
+    /// At most [`GitPaths::MAX_PATHS`], each with its own watcher's callback,
+    /// so a watcher sharing the registry never receives another's paths.
+    paths: Vec<(PathBuf, Arc<PendingCallback>)>,
+    /// The watcher whose path found `paths` full.
+    overflowed: Option<Arc<PendingCallback>>,
+}
+
+impl Waiting {
+    /// Record `waiter`, once per path and watcher.
+    fn push(&mut self, waiter: Waiter<'_>) {
+        let known = self
+            .paths
+            .iter()
+            .any(|(path, callback)| path == waiter.path && Arc::ptr_eq(callback, waiter.callback));
+        if known {
+            return;
+        }
+        if self.paths.len() < GitPaths::MAX_PATHS {
+            self.paths
+                .push((waiter.path.to_path_buf(), Arc::clone(waiter.callback)));
+        } else if self.overflowed.is_none() {
+            self.overflowed = Some(Arc::clone(waiter.callback));
+        }
+    }
+
+    /// Report the paths the listing shows to be tracked: in `current` and not
+    /// in `previous`, whose members were delivered when their event was judged.
+    /// `raced` means the index or the rules changed while the listing ran, so
+    /// it proves nothing about a path it lacks and every such path is reported.
+    /// Runs with no lock held.
+    fn deliver(
+        self,
+        repo_root: &Path,
+        previous: &HashSet<PathBuf>,
+        current: &HashSet<PathBuf>,
+        raced: bool,
+    ) {
+        let nothing_listed = previous.is_empty() && current.is_empty();
+        for (path, callback) in self.paths {
+            let tracked = if nothing_listed {
+                raced
+            } else {
+                // Match the canonical form stored by `tracked_ignored_files`.
+                let candidate = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                !previous.contains(&candidate) && (raced || current.contains(&candidate))
+            };
+            if tracked {
+                callback(PendingEvent::git(repo_root.to_path_buf(), path));
+            }
+        }
+        if let Some(callback) = self.overflowed
+            && (raced || !current.is_empty())
+        {
+            callback(PendingEvent::git_whole_repo(repo_root.to_path_buf()));
+        }
+    }
+}
+
 /// A cached force-added set and the index fingerprint it came from.
 pub(in crate::watcher::filesystem) struct CachedForceAdded {
     files: Arc<HashSet<PathBuf>>,
     index_signature: FileFingerprint,
+    /// [`IgnoreCaches::rules_generation`] when the listing started: an ignore
+    /// rule can change the answer without touching the index.
+    rules_generation: u64,
     /// A lookup has landed; until then `files` is the empty placeholder.
     populated: bool,
     /// When the last `git ls-files` failed; it is retried after
@@ -26,6 +100,8 @@ pub(in crate::watcher::filesystem) struct CachedForceAdded {
     failed_at: Option<Instant>,
     /// A run is in flight; prevents one `git ls-files` per event.
     refreshing: bool,
+    /// Event paths to judge again when the running listing lands.
+    waiting: Waiting,
     /// Recency tick for eviction.
     last_used: u64,
 }
@@ -36,17 +112,20 @@ impl CachedForceAdded {
         Self {
             files: Arc::new(HashSet::new()),
             index_signature: None,
+            rules_generation: 0,
             populated: false,
             failed_at: None,
             refreshing: false,
+            waiting: Waiting::default(),
             last_used: 0,
         }
     }
 
     /// Whether the entry needs a new `git ls-files` run.
-    fn is_stale(&self, index_signature: FileFingerprint) -> bool {
+    fn is_stale(&self, index_signature: FileFingerprint, rules_generation: u64) -> bool {
         !self.populated
             || self.index_signature != index_signature
+            || self.rules_generation != rules_generation
             || self
                 .failed_at
                 .is_some_and(|failed| failed.elapsed() >= FORCE_ADDED_RETRY)
@@ -73,19 +152,31 @@ enum ForceAddedRefresh {
 pub(in crate::watcher::filesystem) type ForceAddedCache = Mutex<HashMap<PathBuf, CachedForceAdded>>;
 
 /// Force-added files (`git add -f`) for `repo_root`, cached by index
-/// fingerprint.
+/// fingerprint and ignore-rule generation.
 ///
 /// The shared mutex is never held across `git ls-files`. A stale set is served
 /// while one background thread refreshes. Only a [`Lookup::Wait`] caller runs
 /// the first lookup inline; the event thread never runs git and is served the
-/// empty set until the first listing lands, so ignored paths stay suppressed
-/// meanwhile, as they are while a refresh is running.
+/// empty set until the first listing lands.
 pub(in crate::watcher::filesystem) fn force_added_set(
     repo_root: &Path,
     registry: &Arc<WatchRegistry>,
     lookup: Lookup,
 ) -> Arc<HashSet<PathBuf>> {
+    force_added_set_or_wait(repo_root, registry, lookup, None)
+}
+
+/// [`force_added_set`] that also records `waiter` when the served set may be
+/// replaced by a running listing. A path suppressed against that set is
+/// reported once the listing shows it to be tracked ([`Waiting::deliver`]).
+fn force_added_set_or_wait(
+    repo_root: &Path,
+    registry: &Arc<WatchRegistry>,
+    lookup: Lookup,
+    waiter: Option<Waiter<'_>>,
+) -> Arc<HashSet<PathBuf>> {
     let index_signature = fingerprint_file(&registry.ignore().repo_git_paths(repo_root).index);
+    let rules_generation = registry.ignore().rules_generation();
     let tick = registry.ignore().next_tick();
 
     let (files, refresh) = {
@@ -94,7 +185,7 @@ pub(in crate::watcher::filesystem) fn force_added_set(
             .entry(repo_root.to_path_buf())
             .or_insert_with(CachedForceAdded::placeholder);
         cached.last_used = tick;
-        let refresh = if cached.refreshing || !cached.is_stale(index_signature) {
+        let refresh = if cached.refreshing || !cached.is_stale(index_signature, rules_generation) {
             ForceAddedRefresh::None
         } else {
             cached.refreshing = true;
@@ -104,6 +195,11 @@ pub(in crate::watcher::filesystem) fn force_added_set(
                 ForceAddedRefresh::Background
             }
         };
+        if cached.refreshing
+            && let Some(suppressed) = waiter
+        {
+            cached.waiting.push(suppressed);
+        }
         let files = Arc::clone(&cached.files);
         evict_to_capacity(&mut cache, IGNORE_CACHE_CAPACITY, |entry| entry.last_used);
         drop(cache);
@@ -128,13 +224,18 @@ pub(in crate::watcher::filesystem) fn force_added_set(
     }
 }
 
-/// Run `git ls-files` with no lock held, store the result, and clear `refreshing`.
-/// Fingerprinting before the run means a racing index write leaves it stale. A
-/// failed run keeps the previous set and is retried after [`FORCE_ADDED_RETRY`],
-/// so a timeout is never cached as an answer.
+/// Run `git ls-files` with no lock held, store the result, clear `refreshing`
+/// and report the waiting paths the new set holds. Fingerprinting before the
+/// run means a racing index write or rule change leaves it stale. A failed run
+/// keeps the previous set and is retried after [`FORCE_ADDED_RETRY`], so a
+/// timeout is never cached as an answer; its waiting paths are dropped.
 fn refresh_force_added(repo_root: &Path, ignore: &IgnoreCaches) -> Arc<HashSet<PathBuf>> {
-    let index_signature = fingerprint_file(&ignore.repo_git_paths(repo_root).index);
+    let index = ignore.repo_git_paths(repo_root).index;
+    let index_signature = fingerprint_file(&index);
+    let rules_generation = ignore.rules_generation();
     let listed = (ignore.ls_files)(repo_root);
+    let raced = fingerprint_file(&index) != index_signature
+        || ignore.rules_generation() != rules_generation;
     let tick = ignore.next_tick();
 
     let mut cache = ignore.force_added.lock_or_recover();
@@ -143,6 +244,10 @@ fn refresh_force_added(repo_root: &Path, ignore: &IgnoreCaches) -> Arc<HashSet<P
         .or_insert_with(CachedForceAdded::placeholder);
     // A failure answers for this index too, or every lookup would rerun it.
     cached.index_signature = index_signature;
+    cached.rules_generation = rules_generation;
+    let waiting = std::mem::take(&mut cached.waiting);
+    let previous = Arc::clone(&cached.files);
+    let landed = listed.is_some();
     if let Some(files) = listed {
         cached.files = Arc::new(files.into_iter().collect());
         cached.failed_at = None;
@@ -161,6 +266,9 @@ fn refresh_force_added(repo_root: &Path, ignore: &IgnoreCaches) -> Arc<HashSet<P
     let files = Arc::clone(&cached.files);
     evict_to_capacity(&mut cache, IGNORE_CACHE_CAPACITY, |entry| entry.last_used);
     drop(cache);
+    if landed {
+        waiting.deliver(repo_root, &previous, &files, raced);
+    }
     files
 }
 
@@ -174,14 +282,21 @@ pub(in crate::watcher::filesystem) fn prime_force_added(
     drop(force_added_set(repo_root, registry, Lookup::Wait));
 }
 
-/// Whether `path` is a force-added tracked file despite matching an ignore rule.
+/// Whether `path` is a force-added tracked file despite matching an ignore
+/// rule. With `callback`, a `false` given while a listing runs is provisional:
+/// the path is reported to it if the listing shows the file to be tracked.
 pub(in crate::watcher::filesystem) fn is_force_added(
     repo_root: &Path,
     path: &Path,
     registry: &Arc<WatchRegistry>,
     lookup: Lookup,
+    callback: Option<&Arc<PendingCallback>>,
 ) -> bool {
-    let set = force_added_set(repo_root, registry, lookup);
+    let waiter = callback.map(|deliver_to| Waiter {
+        path,
+        callback: deliver_to,
+    });
+    let set = force_added_set_or_wait(repo_root, registry, lookup, waiter);
     if set.is_empty() {
         return false;
     }

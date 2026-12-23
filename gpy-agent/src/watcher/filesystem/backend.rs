@@ -4,13 +4,11 @@ use super::super::watch_set::{OsOp, WatchMode, WatchSet};
 use super::super::{
     WatchRegistry, is_git_noise_path, is_git_noise_relative, path_after_last_git_component,
 };
+use super::attribution::{is_directory_create, is_in_git_dir, is_poll_directory_mtime_noise};
 use super::ignore::force_added::prime_force_added;
 use super::meta_poll::MetadataPoller;
 use super::queue::EventSender;
-use super::{
-    FileSystemWatcher, is_directory_create, is_in_git_dir, is_poll_directory_mtime_noise,
-    path_is_gitignored,
-};
+use super::{FileSystemWatcher, path_is_gitignored};
 use crate::sync_ext::MutexExt;
 use crate::{Error, Result};
 use notify::event::{EventKind, RemoveKind};

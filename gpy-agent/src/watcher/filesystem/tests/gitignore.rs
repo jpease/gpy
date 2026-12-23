@@ -403,3 +403,40 @@ fn tracked_file_under_high_churn_token_dir_triggers_git_refresh() {
         "an untracked file in an ignored dist/ must stay suppressed"
     );
 }
+
+/// Adding a tracked file to `.gitignore` changes which tracked files match an
+/// ignore rule without touching the index, so the set is listed again.
+#[test]
+fn ignoring_a_tracked_file_relists() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    git_init(&repo);
+    let tracked = repo.join("conf.local");
+    std::fs::write(&tracked, "a\n").expect("write conf.local");
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-m", "init"]);
+    let registry = test_registry(true, HashSet::from([repo.clone()]));
+    assert!(
+        !path_is_gitignored(&repo, &tracked, &registry),
+        "nothing is ignored yet; this also primes the listing"
+    );
+
+    let gitignore = repo.join(".gitignore");
+    std::fs::write(&gitignore, "conf.local\n").expect("write gitignore");
+    let modify = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    drop(events_for(&registry, modify, vec![gitignore]));
+
+    let (callback, events) = recording_callback();
+    FileSystemWatcher::process_event(
+        &Event::new(modify).add_path(tracked.clone()),
+        &Arc::new(callback),
+        &registry,
+        TEST_FOLLOWUP_DELAY,
+        &no_op_scheduler(),
+    );
+
+    assert!(
+        wait_for_git_event_for(&events, &tracked, Duration::from_secs(10)),
+        "an edit of a tracked file that is now ignored must still be delivered"
+    );
+}

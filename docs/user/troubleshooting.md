@@ -56,7 +56,7 @@ The agent watches your repo, `config.toml`, the active theme's files (an overlay
 
 A repository deleted and recreated at the same path (a fresh clone, or `rm -rf .git; git init`) is watched again as soon as a shell enters it, and within about a minute for shells already there.
 
-The watcher honours your git ignore rules: global excludes (`core.excludesFile`, or git's default file) suppress refreshes too, and a nested `.gitignore` anchors its patterns relative to its own directory.
+The watcher honours your git ignore rules: global excludes (`core.excludesFile`, or git's default file) suppress refreshes too, and a nested `.gitignore` anchors its patterns relative to its own directory. A tracked file keeps refreshing the prompt when an ignore rule matches it, as it does after `git add -f` or after you add it to `.gitignore`: git still reports its changes.
 
 Watcher lines in `agent.log`: `the OS file watch limit is reached` (new directories are not watched until the periodic reconcile), `could not watch the working tree of <repo> (<reason>); watching its .git only`, `watching the working tree of <repo> again`, and `file watching delivered no events on the filesystem of <dir>; switching to polling` (a silent health probe moved the whole agent to polling).
 
