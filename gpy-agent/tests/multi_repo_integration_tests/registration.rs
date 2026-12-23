@@ -173,6 +173,35 @@ fn test_multi_repo_rapid_registration() {
     assert_eq!(watcher.watched_repo_count(), 1);
 }
 
+/// inotify watches an inode: a repository deleted and recreated at the same
+/// path is watched again once any client enters it, even when Linux gives the
+/// new `.git` the freed inode number.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repo_recreated_at_the_same_path_is_watched_again() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let temp = tempdir().expect("create temp dir");
+    let base = fs::canonicalize(temp.path()).expect("canonical base");
+    let repo = create_git_repo(&base, "recreated");
+    let git_dir = repo.join(".git");
+    let inode = || fs::metadata(&git_dir).expect("stat .git").ino();
+    let (watcher, events) = recording_watcher();
+    watcher.attach_client(1, &repo).expect("first client");
+    arm_watch(&events, &[&repo]);
+
+    let before = inode();
+    fs::remove_dir_all(&repo).expect("delete the repository");
+    create_git_repo(&base, "recreated");
+    if inode() != before {
+        eprintln!("note: this filesystem did not reuse the inode of .git");
+    }
+    watcher.attach_client(2, &repo).expect("second client");
+
+    // Panics unless a write in the new tree is delivered.
+    arm_watch(&events, &[&repo]);
+}
+
 #[test]
 fn test_multi_repo_nested_repos() {
     let temp = tempdir().expect("create temp dir");

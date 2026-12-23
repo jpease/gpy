@@ -18,6 +18,7 @@
 
 mod coordinator;
 pub mod debouncer;
+pub(crate) mod dir_identity;
 pub mod filesystem;
 pub(crate) mod hot_reload;
 pub mod multi_repo;

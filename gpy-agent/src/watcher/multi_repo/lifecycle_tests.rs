@@ -1,9 +1,11 @@
 //! Client attach/detach without `ops_lock`, the teardown grace, retrying a
 //! degraded worktree watch, the catch-up refresh once a watch is live,
-//! registering git directories before their watch is armed, and restoring
-//! the watches a failed re-arm released.
+//! registering git directories before their watch is armed, restoring
+//! the watches a failed re-arm released, and re-arming replaced repositories.
 
-use super::tests::{RecordingTarget, no_fault, recording_watcher, test_registry, tracked_worktree};
+use super::tests::{
+    RecordingTarget, no_fault, recording_watcher, test_registry, tracked_clients, tracked_worktree,
+};
 use super::{MultiRepoWatcher, WatchTarget};
 use crate::watcher::WatchRegistry;
 use crate::{Error, Result};
@@ -87,6 +89,24 @@ fn refreshes(log: &CallLog, root: &Path) -> usize {
         .iter()
         .filter(|call| **call == expected)
         .count()
+}
+
+/// The watch and unwatch calls made since the log was last cleared, clearing it.
+fn take_arming_calls(log: &CallLog) -> Vec<String> {
+    let mut calls = std::mem::take(&mut *log.lock().expect("call log"));
+    calls.retain(|call| !call.starts_with("refresh "));
+    calls
+}
+
+/// Put a new directory, coexisting with the old one so their inodes differ,
+/// at `path`; `fill` populates it first.
+#[cfg(unix)]
+fn replace_dir(path: &Path, fill: impl Fn(&Path)) {
+    let staged = path.with_extension("staged");
+    std::fs::create_dir(&staged).expect("staged dir");
+    fill(&staged);
+    std::fs::rename(path, path.with_extension("old")).expect("move the old dir away");
+    std::fs::rename(&staged, path).expect("move the new dir in");
 }
 
 /// Generous ceiling for a call that must not block; only a hang reaches it.
@@ -377,6 +397,118 @@ fn watched_since_covers_only_attached_periods() {
             .watched_since(&root)
             .is_some_and(|since| since > first),
         "returning starts a new watched period"
+    );
+}
+
+/// A replaced repository is re-armed without a new client, once; the other
+/// repositories, and a second check, change nothing.
+#[cfg(unix)]
+#[test]
+fn a_replaced_repo_is_rearmed_without_a_new_client() {
+    let (_temp, roots) = plain_repos(&["a", "b"]);
+    let root = roots.first().expect("repo a").clone();
+    let other = roots.get(1).expect("repo b").clone();
+    let (watcher, log) = fake_watcher(Duration::ZERO);
+    watcher.attach_client(1, &root).expect("attach a");
+    watcher.attach_client(2, &other).expect("attach b");
+    take_arming_calls(&log);
+
+    watcher.rearm_replaced_repos();
+    assert_eq!(
+        take_arming_calls(&log),
+        Vec::<String>::new(),
+        "untouched repositories are never re-armed"
+    );
+
+    replace_dir(&root.join(".git"), |_| {});
+    watcher.rearm_replaced_repos();
+    assert_eq!(
+        take_arming_calls(&log),
+        [
+            format!("unwatch {}", root.display()),
+            format!("watch {}", root.display())
+        ]
+    );
+    assert_eq!(tracked_clients(&watcher, &root), [1].into());
+
+    watcher.rearm_replaced_repos();
+    assert_eq!(take_arming_calls(&log), Vec::<String>::new());
+}
+
+/// An external git directory survives its working root being replaced; both
+/// the periodic check and a joining client notice the new root.
+#[cfg(unix)]
+#[test]
+fn a_replaced_worktree_root_is_rearmed() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let base = std::fs::canonicalize(temp_dir.path()).expect("canonical base");
+    let root = base.join("work");
+    let git_dir = base.join("store");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&git_dir).expect("git dir");
+    let point_at_store = |dir: &Path| {
+        std::fs::write(dir.join(".git"), format!("gitdir: {}\n", git_dir.display()))
+            .expect(".git pointer");
+    };
+    point_at_store(&root);
+    let (watcher, log) = fake_watcher(Duration::ZERO);
+    watcher.attach_client(1, &root).expect("attach");
+    take_arming_calls(&log);
+    let rearms_root = |calls: &[String]| calls.contains(&format!("watch {}", root.display()));
+
+    replace_dir(&root, point_at_store);
+    watcher.rearm_replaced_repos();
+    assert!(rearms_root(&take_arming_calls(&log)), "periodic check");
+
+    std::fs::remove_dir_all(root.with_extension("old")).expect("clear the old root");
+    replace_dir(&root, point_at_store);
+    watcher.attach_client(2, &root).expect("join");
+    assert!(rearms_root(&take_arming_calls(&log)), "joining client");
+}
+
+/// A deleted repository is left alone until something is there again, and one
+/// that cannot be re-armed does not stop the next.
+#[cfg(unix)]
+#[test]
+fn missing_and_failing_repos_do_not_stop_the_check() {
+    let (_temp, roots) = plain_repos(&["a", "b", "gone"]);
+    let failing = Arc::new(AtomicBool::new(false));
+    let failing_for_fault = Arc::clone(&failing);
+    let faulty_root = roots.first().expect("repo a").clone();
+    let watcher = recording_watcher(
+        test_registry(true),
+        Arc::new(move |path: &Path| {
+            (path.starts_with(&faulty_root) && failing_for_fault.load(Ordering::SeqCst))
+                .then(|| Error::watcher("injected watch failure (test)"))
+        }),
+    );
+    for (pid, root) in (1_u32..).zip(&roots) {
+        watcher.attach_client(pid, root).expect("attach");
+    }
+    let gone = roots.get(2).expect("repo gone");
+    std::fs::remove_dir_all(gone).expect("delete");
+    for root in roots.iter().take(2) {
+        replace_dir(&root.join(".git"), |_| {});
+    }
+
+    failing.store(true, Ordering::SeqCst);
+    watcher.rearm_replaced_repos();
+    let released = unwatched(&watcher);
+    assert!(released.contains(roots.first().expect("repo a")));
+    assert!(released.contains(roots.get(1).expect("repo b")));
+    assert!(!released.contains(gone), "nothing to re-arm there");
+
+    failing.store(false, Ordering::SeqCst);
+    let before_retry = unwatched(&watcher).len();
+    watcher.rearm_replaced_repos();
+    assert!(
+        tracked_worktree(&watcher, roots.first().expect("repo a")),
+        "a failed re-arm is retried"
+    );
+    watcher.rearm_replaced_repos();
+    assert!(
+        unwatched(&watcher).len() <= before_retry + 1,
+        "and then left alone"
     );
 }
 
