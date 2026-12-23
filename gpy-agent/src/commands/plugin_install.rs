@@ -16,7 +16,7 @@ use super::install_target::{Occupant, occupant, same_directory};
 use super::output;
 use super::plugin::unsupported_entry_type;
 use super::utils::{active_config_path, load_active_config, reload_agent_and_notify};
-use crate::config::loader::save_config;
+use crate::config::loader::update_config;
 use crate::paths::config_root;
 use crate::plugin::{
     DiscoveredPlugin, EntryType, PluginDiscovery, PluginId, PluginManifest, PluginSource,
@@ -154,20 +154,27 @@ pub fn remove(id: &str) -> Result<()> {
     // again; such a segment stays enabled.
     let after = discover_plugins();
     let enabled_before = &original.ui.enabled_segments;
-    let disabled: Vec<&String> = segments
+    let to_disable: Vec<&String> = segments
         .iter()
         .filter(|segment| {
             enabled_before.contains(*segment) && provider_of(&after, segment).is_none()
         })
         .collect();
-    let mut updated = original.clone();
-    updated
-        .ui
-        .enabled_segments
-        .retain(|enabled| !disabled.contains(&enabled));
-    if !disabled.is_empty() {
-        if let Err(err) = save_config(&config_path, &original, &updated, &["ui.enabled_segments"]) {
-            let finish: Vec<String> = disabled
+    if !to_disable.is_empty() {
+        // Edits the list as it is now: another command may have changed it
+        // since `original` was read.
+        let mut disabled = Vec::new();
+        let saved = update_config(&config_path, &[], |config| {
+            config.ui.enabled_segments.retain(|enabled| {
+                let keep = !to_disable.contains(&enabled);
+                if !keep {
+                    disabled.push(enabled.clone());
+                }
+                keep
+            });
+        });
+        if let Err(err) = saved {
+            let finish: Vec<String> = to_disable
                 .iter()
                 .map(|segment| format!("gpy disable {segment}"))
                 .collect();

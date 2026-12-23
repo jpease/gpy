@@ -12,6 +12,9 @@ mod common;
 use common::cli_harness::CliTestEnv;
 use std::path::PathBuf;
 
+#[path = "plugin_lifecycle/remove_race.rs"]
+mod remove_race;
+
 /// The cells of the `plugin list` table row for plugin `id`.
 fn listed_row<'a>(stdout: &'a str, id: &str) -> Option<Vec<&'a str>> {
     stdout
