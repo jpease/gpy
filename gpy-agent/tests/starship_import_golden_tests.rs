@@ -475,3 +475,24 @@ fn an_enabled_clock_keeps_the_presets_transparent_background() {
     validate_segment_templates(&artifacts.theme, &artifacts.palette.to_template_palette())
         .expect("imported theme validates");
 }
+
+#[test]
+fn a_language_style_leaves_the_palette_color_of_the_same_name() {
+    let artifacts = build_inline(
+        "palette = \"p\"\n[palettes.p]\nrust = \"#b7410e\"\n[directory]\nstyle = \"bold rust\"\n[rust]\nstyle = \"bold red\"\n",
+    );
+    assert_eq!(
+        artifacts.palette.colors.get("rust").map(ColorSpec::as_str),
+        Some("#b7410e")
+    );
+    assert_eq!(
+        artifacts
+            .theme
+            .segments
+            .language
+            .overrides
+            .get("rust_bg_color")
+            .map(ColorSpec::as_str),
+        Some("red")
+    );
+}

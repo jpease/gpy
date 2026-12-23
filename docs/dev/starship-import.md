@@ -160,7 +160,8 @@ The importer determines the active Starship palette from the top-level
 `palette = "x"` key and the corresponding `[palettes.x]` table. Each
 `name → value` pair is color-validated; invalid values are dropped with a
 warning. Colors discovered from module `style` fields (language colors) are
-merged into the same palette so the emitted artifacts are self-contained.
+merged into the same palette so the emitted artifacts are self-contained; on a
+name collision (a source color called `rust`) the source palette wins.
 Palette roles that the preset's language colors reference (`orange`,
 `bright_magenta`, `bright_green`, …) are added with the `starship` palette's
 values when the source palette does not define them.

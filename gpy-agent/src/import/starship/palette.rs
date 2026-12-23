@@ -63,8 +63,11 @@ pub fn translate_palette<S: ::std::hash::BuildHasher>(
             insert(color_name, value, warnings);
         }
     }
+    // The source's own entry wins, also when it is invalid and was dropped.
     for (color_name, value) in discovered {
-        insert(color_name, value, warnings);
+        if !selected.is_some_and(|source| source.contains_key(color_name)) {
+            insert(color_name, value, warnings);
+        }
     }
     let palette = PaletteConfig {
         name: name.to_owned(),
@@ -148,5 +151,25 @@ mod tests {
                 .any(|w| w.kind == WarningKind::LossyMapping && w.message.contains("'purple'")),
             "expected an alias warning"
         );
+    }
+
+    #[test]
+    fn the_source_palette_wins_over_a_discovered_color() {
+        let discovered = BTreeMap::from([("rust".to_owned(), "red".to_owned())]);
+        let translate = |value: &str, warnings: &mut Warnings| {
+            let selected = HashMap::from([("rust".to_owned(), value.to_owned())]);
+            translate_palette("demo", Some(&selected), &discovered, warnings)
+        };
+
+        let mut warnings = Warnings::new();
+        let kept = translate("#b7410e", &mut warnings);
+        assert_eq!(
+            kept.colors.get("rust").map(ColorSpec::as_str),
+            Some("#b7410e")
+        );
+
+        let dropped = translate("notacolor", &mut warnings);
+        assert!(!dropped.colors.contains_key("rust"));
+        assert_eq!(warnings.len(), 1_usize, "{warnings:?}");
     }
 }
