@@ -158,7 +158,7 @@ The remote your branch tracks is asked first, then a remote named `upstream` if 
 
 Semantic icon overrides. Each accepts any string without control characters, including multi-character glyphs and Nerd Font codepoints; an empty string shows the bare count. A key you leave out uses the default for `git.icon_set`; `gpy config get git.icons.<name>` prints the effective glyph.
 
-Icon precedence, for git and language icons alike: `ui.show_icons` gates first; then a theme icon (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`); then an icon you set in `config.toml` (`[git.icons]`, `[language.icons]`); then the built-in default. To change a theme's icon, use a theme overlay (see [Theme Customization](theme-customization.md)).
+Icon precedence, for git and language icons alike: `ui.show_icons` gates first; then a theme icon (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`); then an icon you set in `config.toml` (`[git.icons]`, `[language.icons]`); then the built-in default. A theme with [`nerd_font_defaults = false`](theme-customization.md#theme-ui-keys), such as `text`, leaves out the built-in branch glyph and language icons. To change a theme's icon, use a theme overlay (see [Theme Customization](theme-customization.md)).
 
 | Key | Default | With `icon_set = "nerd_font"` | Meaning |
 |---|---|---|---|

@@ -68,7 +68,8 @@ impl<'a> GitResolver<'a> {
         Some(self.icon(GitIconKind::Ci(state), None).to_owned())
     }
 
-    /// Branch glyph, or the detached-HEAD indicator when detached.
+    /// Branch glyph (unless the theme turns `nerd_font_defaults` off), or the
+    /// detached-HEAD indicator when detached.
     fn symbol(&self) -> Option<String> {
         if !self.config.ui.show_icons {
             return None;
@@ -76,7 +77,10 @@ impl<'a> GitResolver<'a> {
         if self.status.detached {
             return Some(self.glyph(GitIconKind::Detached).to_owned());
         }
-        Some(BRANCH_GLYPH.to_owned())
+        self.theme
+            .ui
+            .nerd_font_defaults
+            .then(|| BRANCH_GLYPH.to_owned())
     }
 
     /// The `[git.icons]` icon for `kind`, else the default for `git.icon_set`.
@@ -245,7 +249,7 @@ impl VariableResolver for GitResolver<'_> {
 mod tests {
 
     use super::GitResolver;
-    use crate::config::Config;
+    use crate::config::{Config, GitIconSet};
     use crate::formatter::{IsFirst, IsLast, SegmentPosition};
     use crate::git::{RepositoryState, RepositoryStatus};
     use crate::template::VariableResolver;
@@ -964,6 +968,33 @@ mod tests {
             resolver.resolve("symbol"),
             None,
             "symbol must be suppressed when icons are disabled, detached or not"
+        );
+    }
+
+    #[test]
+    fn nerd_font_defaults_off_drops_only_the_branch_glyph() {
+        let mut theme = ThemeConfig::default();
+        theme.ui.nerd_font_defaults = false;
+        let symbol = |detached, icon_set| {
+            let mut config = Config::default();
+            config.git.icon_set = icon_set;
+            let mut st = status();
+            st.detached = detached;
+            GitResolver::new(
+                &st,
+                GitState::Clean,
+                &config,
+                &theme,
+                SegmentPosition::MIDDLE,
+            )
+            .resolve("symbol")
+        };
+        assert_eq!(symbol(false, GitIconSet::Unicode), None);
+        assert_eq!(symbol(true, GitIconSet::Unicode).as_deref(), Some("➦"));
+        assert_eq!(
+            symbol(true, GitIconSet::NerdFont).as_deref(),
+            Some("\u{f126}"),
+            "the user asked for this glyph"
         );
     }
 

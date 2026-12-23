@@ -170,6 +170,11 @@ pub struct UiTheme {
     /// Blank line before each prompt. Exported as `__gpy_add_newline`.
     pub add_newline: bool,
 
+    /// Draw GPY's own private-use (Nerd Font) defaults: the branch glyph and
+    /// the built-in language icons. Icons the theme or the user sets are drawn
+    /// either way.
+    pub nerd_font_defaults: bool,
+
     /// Advisory `config.ui` settings under `[ui.recommended]`; never exported.
     /// Applied only by `gpy theme use <name> --force`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,6 +226,7 @@ impl Default for UiTheme {
             root_prompt_color: None,
             two_line: false,
             add_newline: true,
+            nerd_font_defaults: true,
             recommended: None,
         }
     }

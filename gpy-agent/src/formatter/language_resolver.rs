@@ -66,7 +66,8 @@ impl<'a> LanguageResolver<'a> {
     }
 
     /// `$symbol`: with icons on, the theme symbol, else the `[language.icons]`
-    /// entry, else the built-in icon, else the name; with icons off, the name.
+    /// entry, else the built-in icon (unless the theme turns
+    /// `nerd_font_defaults` off), else the name; with icons off, the name.
     /// An explicitly empty configured icon leaves it unresolved.
     fn symbol(&self) -> Option<String> {
         let name = self.lang.name.as_str();
@@ -87,6 +88,9 @@ impl<'a> LanguageResolver<'a> {
             .get(icon_key)
             .map(crate::config::types::Icon::as_str)
             .or_else(|| {
+                if !self.theme.ui.nerd_font_defaults {
+                    return None;
+                }
                 DEFAULT_LANGUAGE_ICONS
                     .iter()
                     .find_map(|(key, glyph)| (*key == icon_key).then_some(*glyph))
@@ -418,6 +422,32 @@ mod tests {
             crate::config::types::Icon::new("R").unwrap(),
         );
         assert_eq!(symbol_of("Rust", &config), Some("R".to_owned()));
+    }
+
+    #[test]
+    fn nerd_font_defaults_off_drops_only_the_builtin_icon() {
+        let symbol = |config: &Config, mut theme: ThemeConfig| {
+            theme.ui.nerd_font_defaults = false;
+            LanguageResolver::new(&lang(None), config, &theme, SegmentPosition::MIDDLE)
+                .resolve("symbol")
+        };
+        let mut config = Config::default();
+        assert_eq!(
+            symbol(&config, ThemeConfig::default()).as_deref(),
+            Some("Rust")
+        );
+        config.language.icons.icons.insert(
+            "rust".to_owned(),
+            crate::config::types::Icon::new("R").unwrap(),
+        );
+        assert_eq!(
+            symbol(&config, ThemeConfig::default()).as_deref(),
+            Some("R")
+        );
+        assert_eq!(
+            symbol(&config, theme_with_rust_symbol("🦀")).as_deref(),
+            Some("🦀")
+        );
     }
 
     #[test]

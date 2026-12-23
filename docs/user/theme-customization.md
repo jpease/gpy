@@ -298,6 +298,7 @@ Every key a theme accepts under `[ui]`. These are theme keys, not `config.toml` 
 |---|---|---|
 | `two_line` | bool | Puts the prompt character on its own line below the other segments. |
 | `add_newline` | bool | Prints a blank line before each prompt. |
+| `nerd_font_defaults` | bool | Default `true`. `false` leaves out the icons GPY draws from a Nerd Font on its own: the branch glyph and the built-in language icons (a language then shows its name). Icons set in the theme, `[git.icons]` or `[language.icons]` are drawn either way. `text` sets it to `false`. |
 | `root_prompt_icon` | string | Prompt symbol shown when running as root. |
 | `root_prompt_color` | color | Color of the root prompt symbol. |
 | `prompt_open`, `prompt_close` | glyph table | Delimiters drawn at the start and end of the whole prompt; each takes `fg`/`bg` colors (`[ui.prompt_open]`, `[ui.prompt_close]`). |
