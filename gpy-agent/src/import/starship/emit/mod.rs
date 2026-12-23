@@ -208,21 +208,50 @@ fn overlay_preset_modules(
     }
     let git_branch = model.module_table("git_branch");
     let git_status = model.module_table("git_status");
-    // Starship draws `$git_state` by default: with no `format`, and through
-    // `$all`, as well as when the format names it, unless it is disabled. The
-    // implicit cases only matter once another git module is configured; with
-    // none, the preset's own git segment stands.
+    let is_disabled = |name: &str| disabled.iter().any(|module| module == name);
+    let format = model.format.as_deref();
+    let drawn = |name: &str| {
+        !is_disabled(name)
+            && format.is_none_or(|text| {
+                layout::references_module(text, name) || layout::references_module(text, "all")
+            })
+    };
+    let (branch_drawn, status_drawn) = (drawn("git_branch"), drawn("git_status"));
+    // Starship draws `$git_state` by default. When the format does not name it,
+    // that only matters once the source configures or disables another git
+    // module; otherwise the preset's own git segment stands.
     let state_default = toml::value::Table::new();
     let git_state = model.module_table("git_state").or_else(|| {
-        let format = model.format.as_deref();
         let named = format.is_some_and(|text| layout::references_module(text, "git_state"));
-        let implied = (git_branch.is_some() || git_status.is_some())
-            && format.is_none_or(|text| layout::references_module(text, "all"));
-        (!disabled.iter().any(|name| name == "git_state") && (named || implied))
-            .then_some(&state_default)
+        let customized = git_branch.is_some()
+            || git_status.is_some()
+            || is_disabled("git_branch")
+            || is_disabled("git_status");
+        (drawn("git_state") && (named || customized)).then_some(&state_default)
     });
-    if git_branch.is_some() || git_status.is_some() || git_state.is_some() {
-        let git = translate_git(git_branch, git_status, git_state, warnings);
+    if (branch_drawn && git_branch.is_some())
+        || (status_drawn && git_status.is_some())
+        || branch_drawn != status_drawn
+        || git_state.is_some()
+    {
+        // An empty `format` leaves that half out; an absent table means
+        // Starship's default for it.
+        let hidden: toml::value::Table =
+            std::iter::once(("format".to_owned(), toml::Value::String(String::new()))).collect();
+        let git = translate_git(
+            if branch_drawn {
+                git_branch
+            } else {
+                Some(&hidden)
+            },
+            if status_drawn {
+                git_status
+            } else {
+                Some(&hidden)
+            },
+            git_state,
+            warnings,
+        );
         let existing = std::mem::take(&mut segments.git);
         segments.git = GitTheme {
             format: git.format,

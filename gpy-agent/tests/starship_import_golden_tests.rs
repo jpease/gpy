@@ -403,3 +403,60 @@ fn git_status_symbols_land_in_the_theme_and_keep_the_preset_rest() {
     // The preset's own icons stay for keys the source does not set.
     assert_eq!(git.staged_icon.as_deref(), Some("+"));
 }
+
+/// The imported git `format`, checked against the template validator.
+fn git_format(source: &str) -> String {
+    let artifacts = build_inline(source);
+    validate_segment_templates(&artifacts.theme, &artifacts.palette.to_template_palette())
+        .expect("imported theme validates");
+    artifacts.theme.segments.git.format.expect("git format")
+}
+
+#[test]
+fn a_git_module_the_source_hides_contributes_nothing() {
+    for source in [
+        "[git_status]\ndisabled = true\n",
+        "[git_branch]\nsymbol = \"b \"\n[git_status]\ndisabled = true\n",
+        "format = \"$directory$git_branch$character\"\n",
+        "format = \"$directory$git_branch$character\"\n[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$branch"), "{source}: {format}");
+        assert!(!format.contains("$status"), "{source}: {format}");
+        assert!(!format.contains("$ahead_behind"), "{source}: {format}");
+    }
+    for source in [
+        "[git_branch]\ndisabled = true\n",
+        "format = \"$directory$git_status\"\n[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$status"), "{source}: {format}");
+        assert!(!format.contains("$branch"), "{source}: {format}");
+    }
+}
+
+/// With both modules disabled, Starship still draws the state through `$all`.
+#[test]
+fn git_state_alone_is_imported_when_it_is_all_that_is_drawn() {
+    for source in [
+        "format = \"$git_state\"\n",
+        "format = \"$all\"\n[git_branch]\ndisabled = true\n[git_status]\ndisabled = true\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$state"), "{source}: {format}");
+        assert!(!format.contains("$branch"), "{source}: {format}");
+        assert!(!format.contains("$status"), "{source}: {format}");
+    }
+}
+
+#[test]
+fn drawn_git_modules_keep_both_halves() {
+    for source in [
+        "format = \"$all\"\n[git_branch]\nsymbol = \"b \"\n",
+        "[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$branch"), "{source}: {format}");
+        assert!(format.contains("$status"), "{source}: {format}");
+    }
+}
