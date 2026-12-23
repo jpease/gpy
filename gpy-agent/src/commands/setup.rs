@@ -8,9 +8,7 @@
 use super::rc_block::{BlockChange, ensure_block, has_block};
 use super::setup_bash::wire_bash;
 use super::setup_fish::{link_fish_prompt, retire_fish_loader};
-use super::setup_install::{
-    InstallMode, install_bundled_plugins, install_files, install_root, lock_install, preflight,
-};
+use super::setup_install::{Destination, install_bundled_plugins, install_files, lock_install};
 use super::setup_leftovers::{Leftover, leftover_trees, report_leftovers};
 use super::setup_wiring::{rc_body, repointable_bodies, report_configured};
 use crate::commands::exit_codes::SETUP_INCOMPLETE;
@@ -165,12 +163,11 @@ pub fn run(
     )?;
     let source_root = find_source_root(options.from.as_deref(), &env, shell)?;
     if options.check {
-        let shell_dir = shell_dir_for(&install_root(&env)?, shell);
-        check_sourceable(&shell_dir)?;
+        let destination = Destination::check(&env, &source_root, shell)?;
         crate::commands::output::plain(format_args!(
             "ok: {shell} files in {} can be installed to {}",
             source_root.display(),
-            shell_dir.display()
+            destination.shell_dir.display()
         ));
         return Ok(ExitCode::SUCCESS);
     }
@@ -369,30 +366,18 @@ fn install(
     env: &Environment,
     completions: &impl Fn(Shell) -> Result<Vec<u8>>,
 ) -> Result<Outcome> {
-    let config_home = env.config_home()?;
-    let root = install_root(env)?;
-    let mode = if is_in_place(source_root, &root) {
-        InstallMode::InPlace
-    } else {
-        InstallMode::Copy
-    };
+    let Destination {
+        root,
+        config_home,
+        mode,
+        ..
+    } = Destination::check(env, source_root, shell)?;
     let wired =
         |other: Shell| other == shell || rc_file_for(env, other).is_ok_and(|rc| has_block(&rc));
     let others: Vec<Shell> = SHELLS
         .into_iter()
         .filter(|&other| other != shell && source_root.join(other.as_str()).is_dir())
         .collect();
-    // Only the chosen shell's locations gate setup; the others are guarded as
-    // each is installed, and a refusal there is a warning.
-    if mode == InstallMode::Copy {
-        preflight(
-            &[shell],
-            shell == Shell::Fish,
-            source_root,
-            &root,
-            &config_home,
-        )?;
-    }
     // Held until the trees and plugins are in place; a concurrent post-upgrade
     // refresh skips meanwhile, and a second setup waits.
     fs::create_dir_all(&root.0)

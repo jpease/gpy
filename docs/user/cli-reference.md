@@ -106,8 +106,10 @@ builtin applies again; an edited copy or a symlink is kept and listed. Set
 `--check` validates what setup would need and writes nothing: the source tree
 must hold every file the chosen shell needs (for Fish, `fish/conf.d/gpy_init.fish`,
 `fish/functions/fish_prompt.fish` and `fish/completions/gpy-dynamic.fish`; for Zsh,
-`zsh/gpy.zsh`; for Bash, `bash/gpy.bash`), and the install path must be safe to source from
-an rc file. It prints `ok: <shell> files in <source> can be installed to <dir>`
+`zsh/gpy.zsh`; for Bash, `bash/gpy.bash`), the install path must be safe to source from
+an rc file, and the places setup replaces must be ones it accepts: the chosen shell's
+directory (and Fish's completions directory) must not be, contain or lie inside the
+source, and `plugins/` in the data root must not be a symlink. It prints `ok: <shell> files in <source> can be installed to <dir>`
 and exits 0, or prints the error setup itself would give and exits 1. The
 installers run it with the downloaded `gpy` before replacing any binary.
 

@@ -9,7 +9,9 @@
 //! the source, so setup can never delete the files it installs from.
 
 use super::output;
-use super::setup::{DataRoot, Environment, VERSION_STAMP, check_sourceable, shell_dir_for};
+use super::setup::{
+    DataRoot, Environment, VERSION_STAMP, check_sourceable, is_in_place, shell_dir_for,
+};
 use crate::shell::Shell;
 use crate::{Error, Result};
 use std::ffi::OsString;
@@ -195,24 +197,58 @@ fn resolve_existing_prefix(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Validate every location a copying `setup` will write against
-/// `source_root`, before any of them is touched: the data-root tree of each
-/// shell in `shells`, the bundled plugins, and Fish's merged completion file
-/// when `fish_completions` is set.
+/// Where a setup of one shell writes, and how: decided and checked by
+/// [`Destination::check`] before anything is touched.
+pub(super) struct Destination {
+    pub(super) root: DataRoot,
+    pub(super) config_home: PathBuf,
+    pub(super) mode: InstallMode,
+    /// Where `shell`'s tree goes.
+    pub(super) shell_dir: PathBuf,
+}
+
+impl Destination {
+    /// Resolve where setting up `shell` from `source_root` installs and check
+    /// every location it cannot do without. `gpy setup --check` stops after
+    /// this, so it only reads.
+    ///
+    /// Only the chosen shell's locations count; the other shells' are guarded
+    /// as each is installed, where a refusal is a warning.
+    ///
+    /// # Errors
+    /// Fails without a home directory, when the data and config roots overlap,
+    /// when an rc file cannot safely source `shell`'s tree, or when a copy
+    /// would land on or in the source (see [`preflight`]).
+    pub(super) fn check(env: &Environment, source_root: &Path, shell: Shell) -> Result<Self> {
+        let config_home = env.config_home()?;
+        let root = install_root(env)?;
+        let shell_dir = shell_dir_for(&root, shell);
+        check_sourceable(&shell_dir)?;
+        let mode = if is_in_place(source_root, &root) {
+            InstallMode::InPlace
+        } else {
+            preflight(shell, source_root, &root, &config_home)?;
+            InstallMode::Copy
+        };
+        Ok(Self {
+            root,
+            config_home,
+            mode,
+            shell_dir,
+        })
+    }
+}
+
+/// Validate every location a copying setup of `shell` must write against
+/// `source_root`: the shell's data-root tree, the bundled plugins, and for
+/// Fish the merged completion file.
 ///
 /// # Errors
-/// Fails when an install location aliases or overlaps the source.
-pub(super) fn preflight(
-    shells: &[Shell],
-    fish_completions: bool,
-    source_root: &Path,
-    root: &DataRoot,
-    config_home: &Path,
-) -> Result<()> {
-    for &shell in shells {
-        guard(source_root, &shell_dir_for(root, shell))?;
-    }
-    if fish_completions {
+/// Fails when an install location aliases or overlaps the source, or the
+/// bundled plugin root is a symlink.
+fn preflight(shell: Shell, source_root: &Path, root: &DataRoot, config_home: &Path) -> Result<()> {
+    guard(source_root, &shell_dir_for(root, shell))?;
+    if shell == Shell::Fish {
         guard(source_root, &fish_completions_dir(config_home))?;
     }
     if source_root.join(BUNDLED_PLUGINS_SOURCE).is_dir() {

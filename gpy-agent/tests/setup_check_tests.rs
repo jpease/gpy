@@ -9,8 +9,9 @@
 mod setup_harness;
 
 use setup_harness::{assert_ok, repo_root, setup};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -60,19 +61,57 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn snapshot(root: &Path) -> BTreeSet<PathBuf> {
-    let mut found = BTreeSet::new();
+/// Every entry below `root` with its mode and its bytes (a symlink's target),
+/// so two snapshots differ on any change, permissions included.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    let mut found = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for dirent in fs::read_dir(&dir).unwrap() {
-            let path = dirent.unwrap().path();
-            if path.is_dir() {
-                pending.push(path.clone());
-            }
-            found.insert(path);
-        }
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let bytes = if meta.is_symlink() {
+            fs::read_link(&path)
+                .unwrap()
+                .into_os_string()
+                .into_encoded_bytes()
+        } else if meta.is_dir() {
+            pending.extend(
+                fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+            Vec::new()
+        } else {
+            fs::read(&path).unwrap()
+        };
+        found.insert(path, (meta.permissions().mode(), bytes));
     }
     found
+}
+
+/// `gpy setup --check` refuses and changes nothing in `home` or `source`;
+/// `gpy setup` then gives the same error.
+fn assert_check_refuses_like_setup(home: &Path, source: &Path, shell: &str, names: &Path) {
+    let before = (snapshot(home), snapshot(source));
+
+    let check = check_from(source, home, shell, None);
+
+    assert_eq!(check.status.code(), Some(1_i32), "{shell}: {check:?}");
+    let error = stderr(&check);
+    assert!(error.contains(&names.display().to_string()), "{error}");
+    assert_eq!((snapshot(home), snapshot(source)), before, "{shell}");
+
+    let real = Command::new(env!("CARGO_BIN_EXE_gpy"))
+        .args(["setup", "--non-interactive", "--shell", shell, "--from"])
+        .arg(source)
+        .current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GPY_NERD_FONT", "0")
+        .output()
+        .expect("failed to spawn gpy setup");
+    assert!(!real.status.success(), "{real:?}");
+    assert_eq!(stderr(&real), error, "{shell}");
 }
 
 #[test]
@@ -136,4 +175,65 @@ fn check_writes_nothing() {
 
     assert_eq!(snapshot(home.path()), before);
     assert_eq!(snapshot(source.path()), source_before);
+}
+
+#[test]
+fn check_refuses_a_symlinked_bundled_plugins_target() {
+    let home = TempDir::new().unwrap();
+    let source = complete_tree();
+    copy_dir(&repo_root().join("plugins"), &source.path().join("plugins"));
+    let mine = home.path().join("mine");
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(mine.join("mine.txt"), "mine\n").unwrap();
+    let data = home.path().join(".local/share/gpy");
+    fs::create_dir_all(&data).unwrap();
+    symlink(&mine, data.join("plugins")).unwrap();
+
+    assert_check_refuses_like_setup(home.path(), source.path(), "zsh", &data.join("plugins"));
+}
+
+#[test]
+fn check_refuses_a_target_of_the_chosen_shell_that_aliases_the_source() {
+    for (shell, target, aliased) in [
+        ("zsh", ".local/share/gpy/zsh", "zsh"),
+        ("bash", ".local/share/gpy/bash", "bash"),
+        ("fish", ".local/share/gpy/fish", "fish"),
+        ("fish", ".config/fish/completions", "fish/completions"),
+    ] {
+        let home = TempDir::new().unwrap();
+        let source = complete_tree();
+        let link = home.path().join(target);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(source.path().join(aliased), &link).unwrap();
+
+        assert_check_refuses_like_setup(home.path(), source.path(), shell, &link);
+    }
+}
+
+/// Setup only warns about another shell's target, so the check must pass.
+#[test]
+fn check_ignores_a_target_of_another_shell_that_aliases_the_source() {
+    let home = TempDir::new().unwrap();
+    let source = complete_tree();
+    let data = home.path().join(".local/share/gpy");
+    fs::create_dir_all(&data).unwrap();
+    symlink(source.path().join("bash"), data.join("bash")).unwrap();
+
+    assert_ok(&check_from(source.path(), home.path(), "zsh", None));
+}
+
+/// The installed tree as its own source copies nothing, so the overlap guard
+/// does not apply; the check also leaves a shared data root's mode alone.
+#[test]
+fn check_passes_for_an_existing_install_and_in_place() {
+    let home = TempDir::new().unwrap();
+    assert_ok(&setup(home.path(), &["--shell", "zsh"]));
+    let data = home.path().join(".local/share/gpy");
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o775)).unwrap();
+    let before = snapshot(home.path());
+
+    assert_ok(&check_from(&repo_root(), home.path(), "zsh", None));
+    assert_ok(&check_from(&data, home.path(), "zsh", None));
+
+    assert_eq!(snapshot(home.path()), before);
 }
