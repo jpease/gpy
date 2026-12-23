@@ -33,7 +33,7 @@ bg_color = "black"
 time_format = "12"
 
 [segments.duration]
-format = "[$duration]($style)"
+format = "[($symbol )$duration]($style)"
 text_color = "white"
 bg_color = "black"
 show_if_exceeds_ms = 100
