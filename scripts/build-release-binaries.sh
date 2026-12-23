@@ -71,9 +71,9 @@ build_target() {
     esac
     if "${build_cmd[@]}"; then
         # Where cargo wrote: a relative CARGO_TARGET_DIR counts from here, as it does for cargo.
-        local out_dir="${CARGO_TARGET_DIR:-target}/$target/release-dist"
-        local agent_path="$out_dir/gpy-agent"
-        local cli_path="$out_dir/gpy"
+        local target_dir="${CARGO_TARGET_DIR:-target}"
+        local agent_path="$target_dir/$target/release-dist/gpy-agent"
+        local cli_path="$target_dir/$target/release-dist/gpy"
         local cli_name="gpy-${output_name#gpy-agent-}"
         if [ "$target" = "x86_64-pc-windows-msvc" ]; then
             agent_path="$agent_path.exe"
