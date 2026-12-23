@@ -182,7 +182,12 @@ fn real_world_powerline_preset_survives_import_with_documented_lossy_warnings() 
         count(WarningKind::UnrepresentableOption, "username: show_always"),
         1
     );
-    assert_eq!(artifacts.warnings.len(), 34, "pin total warning count");
+    assert_eq!(artifacts.warnings.len(), 33, "pin total warning count");
+    let clock = artifacts.theme.segments.clock.format.as_deref();
+    assert!(
+        clock.is_some_and(|format| format.contains("$time")),
+        "{clock:?}"
+    );
 }
 
 #[test]
@@ -459,4 +464,14 @@ fn drawn_git_modules_keep_both_halves() {
         assert!(format.contains("$branch"), "{source}: {format}");
         assert!(format.contains("$status"), "{source}: {format}");
     }
+}
+
+#[test]
+fn an_enabled_clock_keeps_the_presets_transparent_background() {
+    let artifacts = build_inline("[time]\ndisabled = false\n");
+    let clock = &artifacts.theme.segments.clock;
+    assert_eq!(clock.bg_color.as_str(), "transparent");
+    assert_eq!(clock.format.as_deref(), Some("at [$time](bold yellow) "));
+    validate_segment_templates(&artifacts.theme, &artifacts.palette.to_template_palette())
+        .expect("imported theme validates");
 }

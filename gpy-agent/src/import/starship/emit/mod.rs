@@ -89,7 +89,7 @@ pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
         segments.character = translate_character(table, selected, &mut warnings);
     }
     if let Some(table) = enabled.module_table("time") {
-        segments.clock = translate_time(table, &mut warnings);
+        segments.clock = translate_time(table, std::mem::take(&mut segments.clock), &mut warnings);
     }
     if let Some(table) = enabled.module_table("hostname") {
         let theme = translate_hostname(table, selected, &mut warnings);

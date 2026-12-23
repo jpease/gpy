@@ -2,6 +2,7 @@ use super::translate_directory;
 use crate::config::LanguageTheme;
 use crate::config::types::{ColorSpec, DirectoryTruncationLength, DirectoryTruncationSymbol};
 use crate::import::starship::Warnings;
+use crate::theme::ClockTheme;
 
 /// No selected Starship palette.
 const NO_PALETTE: Option<&std::collections::HashMap<String, String>> = None;
@@ -506,17 +507,57 @@ fn translate_username_reports_format_and_show_always() {
 }
 
 #[test]
-fn translate_time_maps_strftime_best_effort() {
-    use super::translate_time;
-    let twelve = table("time_format = \"%I:%M %p\"\n");
-    let mut warnings = Warnings::new();
-    let clock = translate_time(&twelve, &mut warnings);
-    assert_eq!(clock.time_format.as_deref(), Some("12"));
+fn translate_time_maps_strftime_directives() {
+    // (source, hour style, seconds, leading zero, warnings)
+    for (source, hours, seconds, zero, warned) in [
+        ("", "24", true, true, 0_usize),
+        ("use_12hr = true", "12", true, true, 0),
+        (
+            "use_12hr = true\ntime_format = \"%H:%M\"",
+            "24",
+            false,
+            true,
+            0,
+        ),
+        ("time_format = \"%T\"", "24", true, true, 0),
+        ("time_format = \"%R\"", "24", false, true, 0),
+        ("time_format = \"%r\"", "12", true, true, 0),
+        ("time_format = \"%H:%M\"", "24", false, true, 0),
+        ("time_format = \"%H:%M:%S\"", "24", true, true, 0),
+        ("time_format = \"%-I:%M %p\"", "12", false, false, 0),
+        ("time_format = \"%I:%M:%S %p\"", "12", true, true, 0),
+        ("time_format = \"%l:%M %P\"", "12", false, false, 1),
+        ("time_format = \"%k:%M\"", "24", false, false, 1),
+        ("time_format = \"%a %H:%M\"", "24", false, true, 1),
+        ("time_format = \"%%H %I\"", "12", false, true, 1),
+        ("time_format = \"%%I\"", "24", false, true, 1),
+    ] {
+        let mut warnings = Warnings::new();
+        let clock = super::translate_time(&table(source), ClockTheme::default(), &mut warnings);
+        assert_eq!(clock.time_format.as_deref(), Some(hours), "{source}");
+        assert_eq!(clock.show_seconds, Some(seconds), "{source}");
+        assert_eq!(clock.show_leading_zero, Some(zero), "{source}");
+        assert_eq!(warnings.len(), warned, "{source}");
+    }
+}
 
-    let twenty_four = table("time_format = \"%H:%M:%S\"\n");
-    let clock_24 = translate_time(&twenty_four, &mut warnings);
-    assert_eq!(clock_24.time_format.as_deref(), Some("24"));
-    assert_eq!(clock_24.show_seconds, Some(true));
+#[test]
+fn translate_time_carries_format_and_style_over_the_base_colors() {
+    let base = || ClockTheme {
+        bg_color: ColorSpec::new("transparent").expect("color"),
+        ..ClockTheme::default()
+    };
+    let mut warnings = Warnings::new();
+
+    let default = super::translate_time(&table(""), base(), &mut warnings);
+    assert_eq!(default.format.as_deref(), Some("at [$time](bold yellow) "));
+    assert_eq!(default.bg_color, base().bg_color);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let custom = table("format = \"[$time$zone]($style) \"\nstyle = \"bold blue\"\n");
+    let styled = super::translate_time(&custom, base(), &mut warnings);
+    assert_eq!(styled.format.as_deref(), Some("[$time](bold blue) "));
+    assert_eq!(warnings.len(), 1_usize, "{warnings:?}");
 }
 
 #[test]
