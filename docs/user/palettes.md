@@ -169,9 +169,10 @@ The importer:
 2. Maps the slots in the role table above 1:1 (base01, base02, base04, base06,
    base10 and base11 have no GPY role and are ignored).
 3. Writes `~/.config/gpy/palettes/<slug>.toml`, where `<slug>` is the scheme's
-   `slug` field when present, else its `name`, lowercased with every run of
-   non-alphanumeric characters collapsed to one `-` (Unicode letters are kept:
-   `Rosé Pine` without a `slug` becomes `rosé-pine`).
+   `slug` field when present, else its `name`, lowercased: accented Latin
+   letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every
+   other run of characters outside ASCII letters and digits becomes one `-`,
+   and a name with nothing left needs `--name`.
 
 Flags:
 

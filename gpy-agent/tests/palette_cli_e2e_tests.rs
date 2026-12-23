@@ -333,3 +333,37 @@ fn import_refuses_a_case_variant_of_a_builtin_palette_without_force() {
         .assert_success("import --name Nord --force");
     assert!(dest.exists(), "--force writes the palette");
 }
+
+#[test]
+fn import_of_a_name_with_no_ascii_letters_asks_for_a_name() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let slots = (0_u8..16_u8).fold(String::new(), |mut acc, slot| {
+        writeln!(acc, "base0{slot:X}: \"112233\"").expect("write to String");
+        acc
+    });
+    let scheme = env.root().join("s.yaml");
+    let write = |name: &str| {
+        std::fs::write(&scheme, format!("scheme: \"{name}\"\n{slots}")).expect("write scheme");
+    };
+    let import = |extra: &[&str]| {
+        let mut args = vec!["palette", "import", scheme.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        env.run_gpy(&args).expect("spawn gpy")
+    };
+    let palettes = env.config_dir().join("palettes");
+
+    for name in ["夜", "---"] {
+        write(name);
+        assert_error_names(&import(&[]), "--name", name);
+        let written = std::fs::read_dir(&palettes).map_or(0, Iterator::count);
+        assert_eq!(written, 0, "{name}: no palette written");
+    }
+
+    write("夜");
+    import(&["--name", "yoru"]).assert_success("import --name yoru");
+    assert!(palettes.join("yoru.toml").exists());
+
+    write("Tokyo 夜");
+    import(&[]).assert_success("import Tokyo 夜");
+    assert!(palettes.join("tokyo.toml").exists());
+}

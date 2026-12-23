@@ -207,7 +207,7 @@ gpy palette import <scheme.yaml> [--name <name>] [--force]
 ```
 
 - `<scheme.yaml>` — a base16 or base24 scheme file. GPY's parser accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `palette:` block of `baseNN: "hex"` entries) and the legacy flat layout (`scheme:`/`name:` plus top-level `baseNN:` keys). `base00`–`base0F` cover base16; base24 adds `base10`–`base17`.
-- `--name <name>` — overrides the palette name. If omitted, GPY uses the scheme's `slug` field when present, else its `name`/`scheme` field (falling back to `imported` if the scheme declares none). The result is lowercased and runs of characters that are not letters or digits become a single `-`; non-ASCII letters are kept (`Rosé Pine` without a slug becomes `rosé-pine`).
+- `--name <name>` — overrides the palette name. If omitted, GPY uses the scheme's `slug` field when present, else its `name`/`scheme` field (falling back to `imported` if the scheme declares none). The result is lowercased: accented Latin letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every other run of characters outside ASCII letters and digits becomes one `-`, and a name with nothing left needs `--name`.
 - `--force` — overwrite an existing palette of the same name; without it, the import errors if the destination already exists.
 
 The imported palette is written to `~/.config/gpy/palettes/<name>.toml`. Activate it the same way as any built-in palette:

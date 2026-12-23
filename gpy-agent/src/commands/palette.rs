@@ -199,6 +199,12 @@ pub fn import(file: &Path, name_override: Option<&str>, force: bool) -> Result<(
         name.clone_into(&mut palette.name);
     }
     let stem = palette.name.clone();
+    if stem.is_empty() && name_override.is_none() {
+        return Err(Error::config(
+            "cannot derive a palette name from this scheme: its name has no ASCII letters or \
+             digits. Pass --name <name>",
+        ));
+    }
     validate_new_config_name("palette", &stem)?;
     if !force {
         let palettes = PaletteManager::discover_available_palettes();
