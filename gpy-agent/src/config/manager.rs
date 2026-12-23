@@ -6,7 +6,7 @@ use crate::config::location::{get_config_paths, resolve_active_config};
 use crate::config::{Config, loader::load_config_from_file};
 use crate::sync_ext::{MutexExt, RwLockExt};
 use crate::watcher::hot_reload::{HotReloadSlot, PollTarget};
-use crate::watcher::{WatchCoordinator, WatchRegistry};
+use crate::watcher::{ReloadKind, WatchCoordinator, WatchRegistry};
 use crate::{Error, Result, debug_log};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -43,12 +43,19 @@ impl CanonicalTarget {
 pub struct ConfigManager {
     /// Candidates, highest priority first; re-resolved on every reload.
     candidates: Arc<[PathBuf]>,
+    /// Where user palettes, themes and plugins live, watched even when no
+    /// candidate is in it (`GPY_CONFIG_PATH`). `None` for a manager built from
+    /// explicit paths, which must not touch the user's config.
+    config_root: Option<PathBuf>,
     config: Arc<RwLock<Arc<Config>>>,
     hot_reload: HotReloadSlot,
     /// Invoked before committing a reload as (old, new).
     on_reload: Arc<Mutex<Option<ConfigReloadCallback>>>,
     /// Registry the watcher registered on, so `stop_watching` unregisters from it.
     watch_registry: Mutex<Option<Arc<WatchRegistry>>>,
+    /// Spellings registered as reload paths for the recursively watched
+    /// directories.
+    reload_dirs: Mutex<Vec<PathBuf>>,
     /// Symlink target tracked when the active candidate is a symlink.
     canonical_watch: Arc<Mutex<Option<CanonicalTarget>>>,
     /// Serializes reloads across read-old/callback/store-new. The CLI write
@@ -74,7 +81,7 @@ impl ConfigManager {
     pub fn from_config(config: Config) -> Result<Self> {
         let candidates = get_config_paths();
         Self::ensure_candidates(&candidates)?;
-        Ok(Self::from_parts(candidates, config))
+        Ok(Self::from_parts(candidates, config).in_standard_locations())
     }
 
     /// Create a new `ConfigManager` for a specific config file path.
@@ -109,7 +116,13 @@ impl ConfigManager {
     /// # Errors
     /// Returns an error if a config file exists but is invalid.
     pub fn new() -> Result<Self> {
-        Self::from_candidates(get_config_paths())
+        Ok(Self::from_candidates(get_config_paths())?.in_standard_locations())
+    }
+
+    /// Also watch the user's config root.
+    fn in_standard_locations(mut self) -> Self {
+        self.config_root = crate::paths::config_root().ok();
+        self
     }
 
     fn ensure_candidates(candidates: &[PathBuf]) -> Result<()> {
@@ -122,11 +135,13 @@ impl ConfigManager {
     fn from_parts(candidates: Vec<PathBuf>, config: Config) -> Self {
         Self {
             candidates: Arc::from(candidates),
+            config_root: None,
             config: Arc::new(RwLock::new(Arc::new(config))),
             // No candidate left means defaults, so the poller must see deletions.
             hot_reload: HotReloadSlot::new().reloading_on_missing(),
             on_reload: Arc::new(Mutex::new(None)),
             watch_registry: Mutex::new(None),
+            reload_dirs: Mutex::new(Vec::new()),
             canonical_watch: Arc::new(Mutex::new(None)),
             reload_gate: Arc::new(Mutex::new(())),
         }
@@ -189,7 +204,7 @@ impl ConfigManager {
                 Some(Arc::clone(registry)),
             )?;
 
-            self.watch_candidate_dirs(&mut coordinator)?;
+            self.watch_candidate_dirs(&mut coordinator, registry)?;
             self.arm_canonical_watch(&mut coordinator, registry);
             for candidate in self.candidates.iter() {
                 Self::register_candidate(registry, candidate);
@@ -400,27 +415,45 @@ impl ConfigManager {
     /// Watch `dir`: recursively when it is a dedicated `gpy` config root, so
     /// edits under `palettes/` and `themes/` reload too; shallowly otherwise,
     /// so a `GPY_CONFIG_PATH` in `$HOME` or `/tmp` never arms a recursive
-    /// watch there.
-    fn watch_config_dir(coordinator: &mut WatchCoordinator, dir: &Path) -> Result<()> {
-        if dir.file_name().is_some_and(|name| name == "gpy") {
-            coordinator.watch_directory(dir)
-        } else {
-            coordinator.watch_directory_shallow(dir)
-        }
-    }
-
-    /// Watch every candidate's parent (see [`watch_config_dir`](Self::watch_config_dir)).
-    /// The first is created if missing (`config set` writes there), others
-    /// only if absolute and existing. One directory failing does not disable
-    /// the rest.
+    /// watch there. A recursively watched directory is registered as a reload
+    /// path, so git ignore rules and `git.watch_worktree` never hide an edit.
     ///
     /// # Errors
-    /// Returns the first failure only when no candidate directory could be watched.
-    fn watch_candidate_dirs(&self, coordinator: &mut WatchCoordinator) -> Result<()> {
+    /// Returns an error if `dir` cannot be watched.
+    fn watch_config_dir(
+        &self,
+        coordinator: &mut WatchCoordinator,
+        registry: &WatchRegistry,
+        dir: &Path,
+    ) -> Result<()> {
+        if dir.file_name().is_none_or(|name| name != "gpy") {
+            return coordinator.watch_directory_shallow(dir);
+        }
+        coordinator.watch_directory(dir)?;
+        self.reload_dirs
+            .lock_or_recover()
+            .extend(registry.register_reload_path(dir, ReloadKind::Config));
+        Ok(())
+    }
+
+    /// Watch every candidate's parent (see [`watch_config_dir`](Self::watch_config_dir)),
+    /// and the config root when it is none of them. The first is created if
+    /// missing (`config set` writes there), others only if absolute and
+    /// existing. One directory failing does not disable the rest.
+    ///
+    /// # Errors
+    /// Returns the first failure only when no directory could be watched.
+    fn watch_candidate_dirs(
+        &self,
+        coordinator: &mut WatchCoordinator,
+        registry: &WatchRegistry,
+    ) -> Result<()> {
         let mut watched: Vec<&Path> = Vec::new();
         let mut first_error: Option<Error> = None;
-        for (index, candidate) in self.candidates.iter().enumerate() {
-            let Some(parent) = candidate.parent() else {
+        let parents = self.candidates.iter().map(|candidate| candidate.parent());
+        let config_root = self.config_root.as_deref();
+        for (index, dir) in parents.chain([config_root]).enumerate() {
+            let Some(parent) = dir else {
                 continue;
             };
             if watched.contains(&parent) {
@@ -428,9 +461,9 @@ impl ConfigManager {
             }
             let armed = if index == 0 {
                 Self::ensure_config_directory_exists(parent)
-                    .and_then(|()| Self::watch_config_dir(coordinator, parent))
-            } else if candidate.is_absolute() && parent.is_dir() {
-                Self::watch_config_dir(coordinator, parent)
+                    .and_then(|()| self.watch_config_dir(coordinator, registry, parent))
+            } else if parent.is_absolute() && parent.is_dir() {
+                self.watch_config_dir(coordinator, registry, parent)
             } else {
                 continue;
             };
@@ -498,7 +531,11 @@ impl ConfigManager {
         // May be the agent's shared registry, not a private one.
         let started_with = self.watch_registry.lock_or_recover().take();
         let canonical = self.canonical_watch.lock_or_recover().take();
+        let reload_dirs = std::mem::take(&mut *self.reload_dirs.lock_or_recover());
         if let Some(registry) = started_with {
+            for spelling in &reload_dirs {
+                registry.unregister_reload_path(spelling);
+            }
             for candidate in self.candidates.iter() {
                 Self::unregister_candidate(&registry, candidate);
             }

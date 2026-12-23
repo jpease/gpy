@@ -10,10 +10,14 @@ mod env_guard;
 mod wait;
 
 use env_guard::EnvGuard;
+use gpy_agent::config::Config;
+use gpy_agent::config::manager::ConfigManager;
 use gpy_agent::theme::ThemeManager;
+use gpy_agent::watcher::WatchRegistry;
 use serial_test::serial;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use wait::wait_until;
@@ -242,6 +246,58 @@ fn watcher_reloads_edits_to_an_overlay_and_its_plugin_base() {
         "Q",
         "the overlay is still merged over the edited base"
     );
+}
+
+/// With worktree watching off, edits to a plugin base still reload: below the
+/// config root through the config manager's registration, elsewhere
+/// (`GPY_BUNDLED_PLUGIN_DIR`) through the theme manager's own.
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn plugin_base_edits_reload_without_worktree_watching() {
+    for bundled in [false, true] {
+        let temp_dir = TempDir::new().unwrap();
+        let config_home = temp_dir.path().join("config");
+        let mut env = EnvGuard::cleared(&["GPY_CONFIG_PATH"]);
+        env.set("HOME", temp_dir.path());
+        env.set("XDG_CONFIG_HOME", &config_home);
+        env.set("GPY_WATCH_WORKTREE", "0");
+        let plugin_home = if bundled {
+            let elsewhere = temp_dir.path().join("elsewhere");
+            env.set("GPY_BUNDLED_PLUGIN_DIR", elsewhere.join("gpy/plugins"));
+            elsewhere
+        } else {
+            config_home.clone()
+        };
+        let plugin_dir = install_acme_theme(&plugin_home, "community", &icon_theme("P"));
+        let base_path = plugin_dir.join("themes/community.toml");
+        let user_themes = config_home.join("gpy/themes");
+        fs::create_dir_all(&user_themes).unwrap();
+        fs::write(
+            user_themes.join("mine.toml"),
+            overlay_theme("community", "1"),
+        )
+        .unwrap();
+
+        let registry = Arc::new(WatchRegistry::new());
+        let config = ConfigManager::from_config(Config::default()).unwrap();
+        let manager = ThemeManager::new("mine").unwrap();
+        assert_eq!(prompt_symbol(&manager), "P");
+        config
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        manager
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+
+        let reloaded = wait_until(Duration::from_secs(10), Duration::from_millis(200), || {
+            fs::write(&base_path, icon_theme("Q")).unwrap();
+            prompt_symbol(&manager) == "Q"
+        });
+        manager.stop_watching();
+        config.stop_watching();
+        assert!(reloaded, "bundled={bundled}: the base edit must reload");
+    }
 }
 
 /// An overlay created over the active builtin switches the source to the

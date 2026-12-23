@@ -3,7 +3,7 @@
 use super::filesystem;
 use crate::env_config::WATCH_WORKTREE;
 use crate::sync_ext::{MutexExt, RwLockExt};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -11,6 +11,15 @@ use std::sync::{Arc, Mutex, RwLock};
 /// Decides whether the repository rooted at the path may be watched. Built by
 /// the agent from configuration so the watcher does not depend on it.
 pub(crate) type RepoFilter = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// What a change at or below a registered reload path reloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReloadKind {
+    /// The configuration, and with it the palette and the active theme.
+    Config,
+    /// The active theme alone.
+    Theme,
+}
 
 /// All watcher state, shared by the coordinators and filesystem watcher of one
 /// process. Fields are independently locked: they are read on separate hot
@@ -29,6 +38,9 @@ pub struct WatchRegistry {
     common_gitdirs: RwLock<CommonGitDirs>,
     /// Config-file paths classified as [`FileEvent::Config`], canonical and absolute.
     config_paths: RwLock<HashSet<PathBuf>>,
+    /// Files and directories whose changes reload the config or the theme,
+    /// whatever git ignore rules and `git.watch_worktree` say.
+    reload_paths: RwLock<HashMap<PathBuf, ReloadKind>>,
     /// The effective `git.watch_worktree` setting.
     worktree_enabled: AtomicBool,
     /// Which repositories may be watched; `None` allows all.
@@ -52,6 +64,7 @@ impl WatchRegistry {
             external_gitdirs: RwLock::new(ExternalGitDirs::new()),
             common_gitdirs: RwLock::new(CommonGitDirs::new()),
             config_paths: RwLock::new(HashSet::new()),
+            reload_paths: RwLock::new(HashMap::new()),
             worktree_enabled: AtomicBool::new(env_watch_worktree_override().unwrap_or(true)),
             repo_filter: RwLock::new(None),
             ignore,
@@ -172,6 +185,35 @@ impl WatchRegistry {
     /// canonical and absolute spellings.
     pub(crate) fn is_registered_config_path(&self, path: &Path) -> bool {
         self.config_paths.read_or_recover().contains(path)
+    }
+
+    /// Classify every change at or below `path` as `kind`. Returns the
+    /// spellings stored (canonical and absolute), for
+    /// [`Self::unregister_reload_path`]: once `path` moved, they can no longer
+    /// be derived from it.
+    #[must_use = "the spellings are needed to unregister"]
+    pub(crate) fn register_reload_path(&self, path: &Path, kind: ReloadKind) -> Vec<PathBuf> {
+        let spellings = normalize_config_paths(path);
+        self.reload_paths
+            .write_or_recover()
+            .extend(spellings.iter().map(|spelling| (spelling.clone(), kind)));
+        spellings
+    }
+
+    /// Drop one spelling [`Self::register_reload_path`] returned.
+    pub(crate) fn unregister_reload_path(&self, path: &Path) {
+        self.reload_paths.write_or_recover().remove(path);
+    }
+
+    /// What a change to `path` reloads: the kind of the nearest registered
+    /// path at or above it.
+    pub(crate) fn reload_kind(&self, path: &Path) -> Option<ReloadKind> {
+        let guard = self.reload_paths.read_or_recover();
+        if guard.is_empty() {
+            return None;
+        }
+        path.ancestors()
+            .find_map(|ancestor| guard.get(ancestor).copied())
     }
 
     /// Record an external gitdir → working-root mapping; both paths canonical.

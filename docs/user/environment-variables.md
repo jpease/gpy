@@ -73,7 +73,7 @@ Read by the agent. Each is off, or at the default shown, unless set.
 | `GPY_DEBUG_LOG` | unset | File path of the agent's trace log; must be absolute (see [above](#absolute-paths-only)). Warnings go to it too; without it they go to `~/.cache/gpy/agent.log`. |
 | `GPY_DISABLE_WATCHER` | off | A true value skips the git/language file watcher at agent startup. See [below](#gpy_disable_watcher). |
 | `GPY_THEME_WATCH_POLL_MS` | off | Positive integer: also poll the active theme's files on this interval; the theme is re-resolved only when a directory listing or plugin manifest changes. `0` or unset: notifications only. |
-| `GPY_CONFIG_WATCH_POLL_MS` | off | The same for `config.toml`, floored at the 1-second config debounce. The fix when editing the file never applies until `gpy restart`. |
+| `GPY_CONFIG_WATCH_POLL_MS` | off | The same for `config.toml`, floored at the 1-second config debounce. It checks `config.toml` only, so palette edits still need file notifications. The fix when editing the file never applies until `gpy restart`. |
 | `GPY_RECONCILE_INTERVAL_SECS` | `45` | Seconds between reconcile scans of all watched repositories; capped at `86400`. While unset, quiet repositories are scanned less often. See [Prompt freshness](#prompt-freshness). |
 | `GPY_WATCH_FORCE_POLL` | off | A true value starts the watchers on the polling backend with no health probe. See [below](#watcher-backends). |
 | `GPY_WATCH_PROBE_MS` | `2000` | Milliseconds the native watcher gets to deliver its probe event before polling replaces it. `0` disables the probe. |

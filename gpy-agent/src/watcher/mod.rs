@@ -22,11 +22,13 @@ pub mod filesystem;
 pub(crate) mod hot_reload;
 pub mod multi_repo;
 mod registry;
+#[cfg(test)]
+mod reload_path_tests;
 mod watch_set;
 
 pub use coordinator::{DelayedEventScheduler, EventCallback, PendingCallback, WatchCoordinator};
-pub(crate) use registry::RepoFilter;
 pub use registry::WatchRegistry;
+pub(crate) use registry::{ReloadKind, RepoFilter};
 
 use crate::env_config::{DEBOUNCE_MS, DEFAULT_DEBOUNCE_MS};
 use registry::is_git_significant_relative;
@@ -306,6 +308,14 @@ fn classify_event(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
     if !is_in_git_dir && is_in_gpy_themes(path) {
         return Some(FileEvent::Theme {
             path: path.to_path_buf(),
+        });
+    }
+
+    if !is_in_git_dir && let Some(kind) = registry.reload_kind(path) {
+        let changed = path.to_path_buf();
+        return Some(match kind {
+            ReloadKind::Config => FileEvent::Config { path: changed },
+            ReloadKind::Theme => FileEvent::Theme { path: changed },
         });
     }
 
