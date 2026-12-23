@@ -23,6 +23,7 @@ pub mod skip_paths;
 pub mod types;
 /// Configuration validation logic.
 pub mod validation;
+mod watches;
 
 use crate::ci::CiState;
 use serde::{Deserialize, Serialize};

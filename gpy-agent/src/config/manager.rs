@@ -3,10 +3,11 @@
 //! edits keep the old config.
 
 use crate::config::location::{get_config_paths, resolve_active_config};
+use crate::config::watches::ConfigWatches;
 use crate::config::{Config, loader::load_config_from_file};
 use crate::sync_ext::{MutexExt, RwLockExt};
 use crate::watcher::hot_reload::{HotReloadSlot, PollTarget};
-use crate::watcher::{ReloadKind, WatchCoordinator, WatchRegistry};
+use crate::watcher::{FileEvent, WatchCoordinator, WatchRegistry};
 use crate::{Error, Result, debug_log};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,30 +15,6 @@ use std::time::Duration;
 
 /// Runs before a reload commits; an error aborts it and keeps the old config.
 pub type ConfigReloadCallback = Arc<dyn Fn(&Config, &Config) -> Result<()> + Send + Sync>;
-
-/// Where the active candidate's symlink resolves: the target file (registered
-/// as a config path) and, when it lives in another directory, that directory
-/// (shallow-watched).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CanonicalTarget {
-    file: PathBuf,
-    watch_dir: Option<PathBuf>,
-}
-
-impl CanonicalTarget {
-    /// The resolved target of `config_path`, `None` when it does not resolve
-    /// or is not a symlink to elsewhere.
-    fn resolve(config_path: &Path) -> Option<Self> {
-        let file = std::fs::canonicalize(config_path).ok()?;
-        let target_dir = file.parent()?.to_path_buf();
-        let link_dir = std::fs::canonicalize(config_path.parent()?).ok()?;
-        if file == link_dir.join(config_path.file_name()?) {
-            return None;
-        }
-        let watch_dir = (target_dir != link_dir).then_some(target_dir);
-        Some(Self { file, watch_dir })
-    }
-}
 
 /// Thread-safe configuration with optional hot-reload.
 pub struct ConfigManager {
@@ -51,13 +28,8 @@ pub struct ConfigManager {
     hot_reload: HotReloadSlot,
     /// Invoked before committing a reload as (old, new).
     on_reload: Arc<Mutex<Option<ConfigReloadCallback>>>,
-    /// Registry the watcher registered on, so `stop_watching` unregisters from it.
-    watch_registry: Mutex<Option<Arc<WatchRegistry>>>,
-    /// Spellings registered as reload paths for the recursively watched
-    /// directories.
-    reload_dirs: Mutex<Vec<PathBuf>>,
-    /// Symlink target tracked when the active candidate is a symlink.
-    canonical_watch: Arc<Mutex<Option<CanonicalTarget>>>,
+    /// What is watched and registered while watching.
+    watches: Arc<Mutex<Option<ConfigWatches>>>,
     /// Serializes reloads across read-old/callback/store-new. The CLI write
     /// and its IPC reload both fire; without this both run the callback against
     /// the same stale old config. `()` so a callback panic is recoverable.
@@ -140,9 +112,7 @@ impl ConfigManager {
             // No candidate left means defaults, so the poller must see deletions.
             hot_reload: HotReloadSlot::new().reloading_on_missing(),
             on_reload: Arc::new(Mutex::new(None)),
-            watch_registry: Mutex::new(None),
-            reload_dirs: Mutex::new(Vec::new()),
-            canonical_watch: Arc::new(Mutex::new(None)),
+            watches: Arc::new(Mutex::new(None)),
             reload_gate: Arc::new(Mutex::new(())),
         }
     }
@@ -178,14 +148,10 @@ impl ConfigManager {
     ) -> Result<()> {
         let started = self.hot_reload.start_watcher(|| {
             let on_reload_option = self.on_reload.lock_or_recover().clone();
-            let rearm: Box<dyn Fn() + Send + Sync + 'static> = {
-                let candidates = Arc::clone(&self.candidates);
+            let follow: Box<dyn Fn() + Send + Sync + 'static> = {
                 let watcher = self.hot_reload.watcher_handle();
-                let canonical = Arc::clone(&self.canonical_watch);
-                let rearm_registry = Arc::clone(registry);
-                Box::new(move || {
-                    Self::rearm_canonical_watch(&candidates, &watcher, &canonical, &rearm_registry);
-                })
+                let watches = Arc::clone(&self.watches);
+                Box::new(move || ConfigWatches::follow(&watches, &watcher))
             };
 
             let reload_callback = Self::create_reload_callback(
@@ -193,7 +159,7 @@ impl ConfigManager {
                 Arc::clone(&self.reload_gate),
                 Arc::clone(&self.candidates),
                 on_reload_option,
-                rearm,
+                follow,
             );
 
             // Never registers a repo itself; attribution uses the shared
@@ -204,12 +170,12 @@ impl ConfigManager {
                 Some(Arc::clone(registry)),
             )?;
 
-            self.watch_candidate_dirs(&mut coordinator, registry)?;
-            self.arm_canonical_watch(&mut coordinator, registry);
-            for candidate in self.candidates.iter() {
-                Self::register_candidate(registry, candidate);
-            }
-            *self.watch_registry.lock_or_recover() = Some(Arc::clone(registry));
+            let watches = ConfigWatches::arm(
+                &mut coordinator,
+                &self.candidates,
+                self.config_root.as_deref(),
+            )?;
+            *self.watches.lock_or_recover() = Some(watches);
             Ok(coordinator)
         })?;
 
@@ -295,86 +261,20 @@ impl ConfigManager {
         reload_gate: Arc<Mutex<()>>,
         candidates: Arc<[PathBuf]>,
         on_reload: Option<ConfigReloadCallback>,
-        rearm: Box<dyn Fn() + Send + Sync + 'static>,
+        follow: Box<dyn Fn() + Send + Sync + 'static>,
     ) -> Box<dyn Fn(crate::watcher::DebouncedEvent) + Send + Sync + 'static> {
         Box::new(move |event| {
-            // `gpy/themes` belongs to the theme watcher; reloading here too
-            // races it into a second doorbell.
-            if event.is_theme_only() {
+            // Theme files belong to the theme watcher; reloading here too races
+            // it into a second doorbell. The rest is an unrelated file in a
+            // shallowly watched directory.
+            if !matches!(event.event, FileEvent::Config { .. }) {
                 return;
             }
+            // A moved directory or a retargeted link: follow it first, so an
+            // edit made meanwhile is still read by this reload.
+            follow();
             Self::reload_and_apply(&config, &reload_gate, &candidates, on_reload.as_ref());
-            // A retarget (`ln -sf other config.toml`) lands as an event in the
-            // lexical parent; follow the link to its new directory.
-            rearm();
         })
-    }
-
-    /// Also watch the symlink target's directory (shallow): writes through the
-    /// link land there, which the lexical parent never reports. The target
-    /// file itself is registered as a config path, so a target with any name
-    /// reloads. Best-effort.
-    fn arm_canonical_watch(&self, coordinator: &mut WatchCoordinator, registry: &WatchRegistry) {
-        let Some(mut target) = Self::active_path(&self.candidates)
-            .as_deref()
-            .and_then(CanonicalTarget::resolve)
-        else {
-            return;
-        };
-        registry.register_config_path(&target.file);
-        if let Some(dir) = target.watch_dir.take() {
-            match coordinator.watch_directory_shallow(&dir) {
-                Ok(()) => target.watch_dir = Some(dir),
-                Err(e) => {
-                    debug_log!("config", "Failed to watch {}: {}", dir.display(), e);
-                }
-            }
-        }
-        *self.canonical_watch.lock_or_recover() = Some(target);
-    }
-
-    /// Retarget the shallow symlink watch only when the target moved: each
-    /// extra watch rebuilds the `FSEvents` stream on macOS. Best-effort.
-    fn rearm_canonical_watch(
-        candidates: &[PathBuf],
-        watcher: &Mutex<Option<WatchCoordinator>>,
-        canonical: &Mutex<Option<CanonicalTarget>>,
-        registry: &WatchRegistry,
-    ) {
-        let next = Self::active_path(candidates)
-            .as_deref()
-            .and_then(CanonicalTarget::resolve);
-        let mut current = canonical.lock_or_recover();
-        if *current == next {
-            return;
-        }
-        // `stop` holds this lock while joining the thread we run on.
-        let Ok(mut slot) = watcher.try_lock() else {
-            return;
-        };
-        let Some(coordinator) = slot.as_mut() else {
-            return;
-        };
-        if let Some(old) = current.take() {
-            registry.unregister_config_path(&old.file);
-            if let Some(dir) = old.watch_dir
-                && let Err(e) = coordinator.unwatch_directory_shallow(&dir)
-            {
-                debug_log!("config", "Failed to unwatch {}: {}", dir.display(), e);
-            }
-        }
-        if let Some(mut target) = next {
-            registry.register_config_path(&target.file);
-            if let Some(dir) = target.watch_dir.take() {
-                match coordinator.watch_directory_shallow(&dir) {
-                    Ok(()) => target.watch_dir = Some(dir),
-                    Err(e) => {
-                        debug_log!("config", "Failed to watch {}: {}", dir.display(), e);
-                    }
-                }
-            }
-            *current = Some(target);
-        }
     }
 
     fn poll_target(&self) -> PollTarget {
@@ -412,136 +312,15 @@ impl ConfigManager {
         );
     }
 
-    /// Watch `dir`: recursively when it is a dedicated `gpy` config root, so
-    /// edits under `palettes/` and `themes/` reload too; shallowly otherwise,
-    /// so a `GPY_CONFIG_PATH` in `$HOME` or `/tmp` never arms a recursive
-    /// watch there. A recursively watched directory is registered as a reload
-    /// path, so git ignore rules and `git.watch_worktree` never hide an edit.
-    ///
-    /// # Errors
-    /// Returns an error if `dir` cannot be watched.
-    fn watch_config_dir(
-        &self,
-        coordinator: &mut WatchCoordinator,
-        registry: &WatchRegistry,
-        dir: &Path,
-    ) -> Result<()> {
-        if dir.file_name().is_none_or(|name| name != "gpy") {
-            return coordinator.watch_directory_shallow(dir);
-        }
-        coordinator.watch_directory(dir)?;
-        self.reload_dirs
-            .lock_or_recover()
-            .extend(registry.register_reload_path(dir, ReloadKind::Config));
-        Ok(())
-    }
-
-    /// Watch every candidate's parent (see [`watch_config_dir`](Self::watch_config_dir)),
-    /// and the config root when it is none of them. The first is created if
-    /// missing (`config set` writes there), others only if absolute and
-    /// existing. One directory failing does not disable the rest.
-    ///
-    /// # Errors
-    /// Returns the first failure only when no directory could be watched.
-    fn watch_candidate_dirs(
-        &self,
-        coordinator: &mut WatchCoordinator,
-        registry: &WatchRegistry,
-    ) -> Result<()> {
-        let mut watched: Vec<&Path> = Vec::new();
-        let mut first_error: Option<Error> = None;
-        let parents = self.candidates.iter().map(|candidate| candidate.parent());
-        let config_root = self.config_root.as_deref();
-        for (index, dir) in parents.chain([config_root]).enumerate() {
-            let Some(parent) = dir else {
-                continue;
-            };
-            if watched.contains(&parent) {
-                continue;
-            }
-            let armed = if index == 0 {
-                Self::ensure_config_directory_exists(parent)
-                    .and_then(|()| self.watch_config_dir(coordinator, registry, parent))
-            } else if parent.is_absolute() && parent.is_dir() {
-                self.watch_config_dir(coordinator, registry, parent)
-            } else {
-                continue;
-            };
-            match armed {
-                Ok(()) => watched.push(parent),
-                Err(e) => {
-                    crate::warn_log!(
-                        "config",
-                        "Cannot watch {} for config changes: {e}",
-                        parent.display()
-                    );
-                    if first_error.is_none() {
-                        first_error = Some(e);
-                    }
-                }
-            }
-        }
-        match first_error {
-            Some(e) if watched.is_empty() => Err(e),
-            _ => Ok(()),
-        }
-    }
-
-    /// Register under the literal and canonical-parent spellings: a not-yet-created
-    /// file has no canonical form, but the OS reports it via its parent's.
-    fn register_candidate(registry: &WatchRegistry, candidate: &Path) {
-        registry.register_config_path(candidate);
-        if let Some(canonical) = Self::dir_canonical_spelling(candidate) {
-            registry.register_config_path(&canonical);
-        }
-    }
-
-    /// Undo [`register_candidate`](Self::register_candidate).
-    fn unregister_candidate(registry: &WatchRegistry, candidate: &Path) {
-        registry.unregister_config_path(candidate);
-        if let Some(canonical) = Self::dir_canonical_spelling(candidate) {
-            registry.unregister_config_path(&canonical);
-        }
-    }
-
-    fn dir_canonical_spelling(candidate: &Path) -> Option<PathBuf> {
-        let name = candidate.file_name()?;
-        Some(std::fs::canonicalize(candidate.parent()?).ok()?.join(name))
-    }
-
-    /// # Errors
-    /// Returns an error if the directory cannot be created.
-    fn ensure_config_directory_exists(parent: &Path) -> Result<()> {
-        if !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                Error::config(format!(
-                    "Failed to create config directory {}: {e}",
-                    parent.display()
-                ))
-            })?;
-        }
-        Ok(())
-    }
-
     /// Stop watching; idempotent.
     pub fn stop_watching(&self) {
         if self.hot_reload.stop() {
             debug_log!("config", "Stopped watching config file");
         }
-        // May be the agent's shared registry, not a private one.
-        let started_with = self.watch_registry.lock_or_recover().take();
-        let canonical = self.canonical_watch.lock_or_recover().take();
-        let reload_dirs = std::mem::take(&mut *self.reload_dirs.lock_or_recover());
-        if let Some(registry) = started_with {
-            for spelling in &reload_dirs {
-                registry.unregister_reload_path(spelling);
-            }
-            for candidate in self.candidates.iter() {
-                Self::unregister_candidate(&registry, candidate);
-            }
-            if let Some(target) = canonical {
-                registry.unregister_config_path(&target.file);
-            }
+        // The registry may be the agent's shared one.
+        let watches = self.watches.lock_or_recover().take();
+        if let Some(armed) = watches {
+            armed.unregister();
         }
     }
 
@@ -980,5 +759,40 @@ theme = "other"
         assert!(!registry.is_registered_config_path(&missing));
         assert!(!registry.is_registered_config_path(&reported));
         assert!(!registry.is_registered_config_path(&existing));
+    }
+
+    /// Nothing stays registered after the config directory moved: the stored
+    /// spellings are dropped, not ones derived from where it is now.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_stays_registered_after_a_move() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical base");
+        let (first, second, link) = (base.join("one"), base.join("two"), base.join("gpy"));
+        for tree in [&first, &second] {
+            std::fs::create_dir(tree).expect("create tree");
+            std::fs::write(tree.join("config.toml"), "").expect("write config");
+        }
+        std::os::unix::fs::symlink(&first, &link).expect("link");
+        let manager = ConfigManager::from_path(link.join("config.toml")).expect("manager");
+        let registry = Arc::new(WatchRegistry::new());
+        manager
+            .start_watching_with(Duration::from_millis(100), &registry)
+            .expect("start watching");
+        let edited = first.join("palettes/p.toml");
+        assert!(registry.reload_kind(&edited).is_some());
+
+        std::fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(&second, &link).expect("relink");
+        ConfigWatches::follow(&manager.watches, &manager.hot_reload.watcher_handle());
+        assert_eq!(registry.reload_kind(&edited), None, "the old tree");
+        assert!(
+            registry
+                .reload_kind(&second.join("palettes/p.toml"))
+                .is_some()
+        );
+
+        manager.stop_watching();
+        assert_eq!(registry.registered_reload_count(), 0);
     }
 }

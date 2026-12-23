@@ -152,27 +152,6 @@ pub struct DebouncedEvent {
     pub repo: PathBuf,
 }
 
-impl DebouncedEvent {
-    /// Whether every path behind this event lies in a `gpy/themes` tree, which
-    /// the theme watcher alone reloads.
-    #[must_use]
-    pub fn is_theme_only(&self) -> bool {
-        match &self.event {
-            FileEvent::Theme { .. } => true,
-            FileEvent::Git {
-                paths: GitPaths::Paths(paths),
-            } => paths
-                .iter()
-                .all(|path| !path_has_git_component(path) && is_in_gpy_themes(path)),
-            FileEvent::Git {
-                paths: GitPaths::WholeRepo,
-            }
-            | FileEvent::Language { .. }
-            | FileEvent::Config { .. } => false,
-        }
-    }
-}
-
 /// Determine if a file path should trigger prompt updates.
 #[must_use]
 pub fn should_trigger_update(path: &Path, registry: &WatchRegistry) -> Option<PendingEvent> {

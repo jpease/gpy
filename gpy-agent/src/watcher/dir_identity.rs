@@ -1,6 +1,6 @@
 //! Whether the directory at a path is still the one a watch was armed on.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Device, inode and birth time (`None` where the filesystem records none);
@@ -34,6 +34,37 @@ pub fn identity_changed(old: DirIdentity, new: DirIdentity) -> bool {
         || old_birth
             .zip(new_birth)
             .is_some_and(|(before, now)| before != now)
+}
+
+/// A directory as it was when its watch was armed.
+#[derive(Debug, Clone)]
+pub struct DirState {
+    /// Every link resolved: the path to watch, so that releasing the watch
+    /// still names it after a link moved.
+    pub canonical: PathBuf,
+    identity: DirIdentity,
+}
+
+impl DirState {
+    /// The directory `path` leads to now; `None` when there is none.
+    pub fn read(path: &Path) -> Option<Self> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        canonical.is_dir().then(|| Self {
+            identity: dir_identity(&canonical),
+            canonical,
+        })
+    }
+
+    /// Whether `now` is another directory than `armed`, or one of them is missing.
+    pub fn moved(armed: Option<&Self>, now: Option<&Self>) -> bool {
+        match (armed, now) {
+            (Some(old), Some(new)) => {
+                old.canonical != new.canonical || identity_changed(old.identity, new.identity)
+            }
+            (None, None) => false,
+            _ => true,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,9 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+#[cfg(unix)]
+#[path = "common/dir_change.rs"]
+mod dir_change;
 #[path = "common/env_guard.rs"]
 mod env_guard;
 #[path = "common/wait.rs"]
@@ -497,4 +500,80 @@ fn a_reload_failing_the_check_keeps_the_current_theme() {
     fs::write(&mine, icon_theme("C")).unwrap();
     assert!(manager.reload().unwrap(), "a passing theme applies");
     assert_eq!(prompt_symbol(&manager), "C");
+}
+
+/// Theme edits keep reloading after the whole config directory is moved,
+/// relinked or replaced. The change reaches the theme manager through the
+/// config reload it causes, as in the agent.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn theme_edits_reload_after_the_config_directory_is_replaced() {
+    for change in &dir_change::DIR_CHANGES {
+        let temp_dir = TempDir::new().unwrap();
+        let base = fs::canonicalize(temp_dir.path()).unwrap();
+        let config_home = base.join("config");
+        let mut env = EnvGuard::cleared(&["GPY_CONFIG_PATH", "GPY_WATCH_WORKTREE"]);
+        env.set("HOME", &base);
+        env.set("XDG_CONFIG_HOME", &config_home);
+        let gpy_dir = config_home.join("gpy");
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(gpy_dir.join("themes")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let theme_path = gpy_dir.join("themes/mine.toml");
+        fs::write(&theme_path, icon_theme("A")).unwrap();
+        (change.prepare)(&gpy_dir, &elsewhere);
+
+        let registry = Arc::new(WatchRegistry::new());
+        let themes = Arc::new(ThemeManager::new("mine").unwrap());
+        let config = ConfigManager::from_config(Config::default()).unwrap();
+        let reloaded_by_config = Arc::clone(&themes);
+        config.set_reload_callback(Arc::new(move |_old, _new| {
+            reloaded_by_config.reload().map(drop)
+        }));
+        themes
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        config
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        let edit = |icon: &str| {
+            wait_until(Duration::from_secs(10), Duration::from_millis(200), || {
+                fs::write(&theme_path, icon_theme(icon)).unwrap();
+                prompt_symbol(&themes) == icon
+            })
+        };
+        let live = edit("B");
+        (change.apply)(&gpy_dir, &elsewhere);
+        std::thread::sleep(Duration::from_millis(1500));
+        let followed = edit("C");
+        config.stop_watching();
+        themes.stop_watching();
+        assert!(live, "{}: live before the change", change.name);
+        assert!(followed, "{}: an edit after the change", change.name);
+    }
+}
+
+/// While the config directory is gone, switching themes must not recreate it:
+/// a user linking it back would get the link inside the new directory.
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn switching_themes_does_not_recreate_a_missing_config_directory() {
+    let temp_dir = TempDir::new().unwrap();
+    let _env = EnvGuard::set_one("XDG_CONFIG_HOME", temp_dir.path());
+    let manager = ThemeManager::new("default").unwrap();
+    manager.start_watching(Duration::from_millis(50)).unwrap();
+    let gpy_dir = temp_dir.path().join("gpy");
+    assert!(
+        gpy_dir.join("themes").is_dir(),
+        "created on the first start"
+    );
+
+    fs::remove_dir_all(&gpy_dir).unwrap();
+    manager.switch_theme("text").unwrap();
+    manager.reload().unwrap();
+    manager.stop_watching();
+    assert!(!gpy_dir.exists());
 }

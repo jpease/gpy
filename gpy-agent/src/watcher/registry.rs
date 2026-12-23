@@ -166,18 +166,26 @@ impl WatchRegistry {
         registered
     }
 
-    pub(crate) fn register_config_path(&self, path: &Path) {
-        let mut guard = self.config_paths.write_or_recover();
-        for entry in normalize_config_paths(path) {
-            guard.insert(entry);
-        }
+    /// Classify changes to `path` as config changes. Returns the spellings
+    /// stored (canonical and absolute), for [`Self::unregister_config_path`].
+    pub(crate) fn register_config_path(&self, path: &Path) -> Vec<PathBuf> {
+        let spellings = normalize_config_paths(path);
+        self.config_paths
+            .write_or_recover()
+            .extend(spellings.iter().cloned());
+        spellings
     }
 
+    /// Drop one spelling [`Self::register_config_path`] returned.
     pub(crate) fn unregister_config_path(&self, path: &Path) {
-        let mut guard = self.config_paths.write_or_recover();
-        for entry in normalize_config_paths(path) {
-            guard.remove(&entry);
-        }
+        self.config_paths.write_or_recover().remove(path);
+    }
+
+    /// How many config and reload spellings are registered.
+    #[cfg(test)]
+    pub(crate) fn registered_reload_count(&self) -> usize {
+        let config_paths = self.config_paths.read_or_recover().len();
+        config_paths + self.reload_paths.read_or_recover().len()
     }
 
     /// Whether `path` is a registered config path. Hot path, so no

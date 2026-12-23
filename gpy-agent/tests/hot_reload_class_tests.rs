@@ -133,6 +133,12 @@ const EDIT_PALETTE_WITH_EXTERNAL_CONFIG: Mechanism = Mechanism {
     apply: edit_active_palette_in_place,
     doorbells: Some(1),
 };
+const EDIT_THEME_IN_LINKED_DIRECTORY: Mechanism = Mechanism {
+    name: "edit the active theme with the whole gpy directory linked",
+    setup: Some(link_gpy_directory_into_dotfiles),
+    apply: edit_active_theme_in_place,
+    doorbells: Some(1),
+};
 const REAPPLY_SAME_PALETTE: Mechanism = Mechanism {
     name: "rewrite config.toml with the same palette name after a palette edit",
     setup: None,
@@ -242,6 +248,13 @@ fn turn_off_worktree_watching(h: &Harness) {
 fn home_repo_ignoring_everything(h: &Harness) {
     git_helpers::git_init(&h.home);
     fs::write(h.home.join(".gitignore"), "*\n").expect("write .gitignore");
+}
+
+fn link_gpy_directory_into_dotfiles(h: &Harness) {
+    let target = h.dotfiles_dir().join("gpy");
+    fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
+    fs::rename(h.gpy_config_dir(), &target).expect("move the gpy directory");
+    std::os::unix::fs::symlink(&target, h.gpy_config_dir()).expect("link it back");
 }
 
 fn external_config_path(h: &Harness) {
@@ -599,6 +612,12 @@ fn hot_reload_edit_theme_without_worktree_watch() {
 #[serial]
 fn hot_reload_edit_gitignored_palette() {
     run_mechanism(&EDIT_GITIGNORED_PALETTE);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_theme_in_linked_directory() {
+    run_mechanism(&EDIT_THEME_IN_LINKED_DIRECTORY);
 }
 
 #[test]
