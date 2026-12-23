@@ -30,6 +30,14 @@
 # strict step of the Performance budgets job in pr-gate.yml runs this test with
 # GPY_STRICT_DEADLINE=1.
 #
+# With strict off, a shell's latency block is retried (3 attempts, a NOTE for
+# each retry with the shell, attempt, shown pattern and load) when the only
+# thing wrong is that the fast segment did not show: a shared macOS runner
+# missed it once in a while (#169), a broken deadline misses it every time. The
+# last attempt fails as usual. Every other failure (a hung segment shown, a
+# prompt before T, a hang, missing samples, a surviving script) and every
+# strict-mode failure is final at the first attempt.
+#
 # Shells: this Bash and /bin/bash when it is another version (macOS 3.2); the
 # runner child is the Bash 4+ `gpy prompt` finds on PATH. The mixed batch
 # also runs in /bin/bash when it is Bash < 4 (the timer-group path). Each
@@ -169,10 +177,12 @@ survivors() {
     echo "$n"
 }
 
-# run_shell LABEL CMD...: RUNS due prompts in CMD, timed from here.
+# run_shell LABEL ATTEMPT CMD...: RUNS due prompts in CMD, timed from here.
+# Returns 1, with only a NOTE printed, when the block should be retried.
+LATENCY_ATTEMPTS=3
 run_shell() {
-    local label="$1" line now t0="" bad="" load_before
-    shift
+    local label="$1" attempt="$2" line now t0="" bad="" load_before load_after left
+    shift 2
     local -a samples=()
     load_before="$(load1)"
     while IFS= read -r line; do
@@ -187,6 +197,7 @@ run_shell() {
                 ;;
         esac
     done < <("$@" 2>/dev/null)
+    load_after="$(load1)"
 
     if [[ ${#samples[@]} -ne "$RUNS" ]]; then
         fail "$label: $RUNS due prompts expected, ${#samples[@]} measured"
@@ -198,7 +209,17 @@ run_shell() {
     local rank=$(((99 * RUNS + 99) / 100))
     local p99=${sorted[rank - 1]} p50=${sorted[(RUNS - 1) / 2]} min=${sorted[0]} max=${sorted[RUNS - 1]}
     local stats
-    stats="min $((min / 1000)).$(printf '%03d' $((min % 1000))) ms, p50 $((p50 / 1000)) ms, p99 $((p99 / 1000)).$(printf '%03d' $((p99 % 1000))) ms, max $((max / 1000)) ms, n=$RUNS, load1 ${load_before:-?}->$(load1)"
+    stats="min $((min / 1000)).$(printf '%03d' $((min % 1000))) ms, p50 $((p50 / 1000)) ms, p99 $((p99 / 1000)).$(printf '%03d' $((p99 % 1000))) ms, max $((max / 1000)) ms, n=$RUNS, load1 ${load_before:-?}->${load_after:-?}"
+    sleep 0.2
+    left="$(survivors)"
+    # Retry only a fast segment that did not show (every wrong pattern is 000),
+    # with every other enforced check met.
+    if [[ "$STRICT" != 1 && -n "$bad" && -z "${bad//000 /}" && "$left" == 0 ]] &&
+        ((attempt < LATENCY_ATTEMPTS && max <= HANG_US && min >= T_MS * 1000)); then
+        printf 'NOTE: %s: shown fast/hung/ign expected 100, got: %s(load1 %s->%s); retrying (attempt %s of %s)\n' \
+            "$label" "$bad" "${load_before:-?}" "${load_after:-?}" "$attempt" "$LATENCY_ATTEMPTS"
+        return 1
+    fi
     if ((p99 <= BOUND_US)); then
         pass "$label: p99 within T+${GRACE_MS}+${MARGIN_MS} = $((BOUND_US / 1000)) ms ($stats)"
     elif [[ "$STRICT" == 1 ]]; then
@@ -222,15 +243,26 @@ run_shell() {
     else
         fail "$label: shown fast/hung/ign expected 100, got: $bad"
     fi
-    sleep 0.2
-    local left
-    left="$(survivors)"
     if [[ "$left" == 0 ]]; then
         pass "$label: no script process survives"
     else
         fail "$label: $left script process(es) survived"
         pkill -KILL -f "sleep $MARK" 2>/dev/null
     fi
+    return 0
+}
+
+# latency_block LABEL CMD...: run_shell until it gives a verdict. Each attempt
+# starts without leftover scripts and with an empty runtime directory.
+latency_block() {
+    local label="$1" attempt
+    shift
+    for ((attempt = 1; attempt <= LATENCY_ATTEMPTS; attempt++)); do
+        pkill -KILL -f "sleep $MARK" 2>/dev/null
+        rm -rf "${XDG_RUNTIME_DIR:?}/gpy"
+        mkdir -p "$XDG_RUNTIME_DIR/gpy/shells"
+        run_shell "$label" "$attempt" "$@" && return
+    done
 }
 
 bash32=""
@@ -238,10 +270,9 @@ if [[ -x /bin/bash ]] && /bin/bash -c '((BASH_VERSINFO[0] < 4))' 2>/dev/null; th
     bash32=/bin/bash
 fi
 
-mkdir -p "$XDG_RUNTIME_DIR/gpy/shells"
-run_shell "Bash $BASH_VERSION" "$BASH" --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
+latency_block "Bash $BASH_VERSION" "$BASH" --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
 if [[ -x /bin/bash && "$(/bin/bash -c 'echo $BASH_VERSION')" != "$BASH_VERSION" ]]; then
-    run_shell "Bash $(/bin/bash -c 'echo $BASH_VERSION')" /bin/bash --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
+    latency_block "Bash $(/bin/bash -c 'echo $BASH_VERSION')" /bin/bash --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
 fi
 
 # run_mixed LABEL BASH FIRST: one runner batch in BASH with the 100 ms

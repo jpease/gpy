@@ -190,7 +190,8 @@ report's machine line together.
 ## Rerunning against a known state
 
 ```bash
-# Same fixtures, same tool versions as a previous report: use the defaults.
+# Same fixtures, current pins. To repeat an older report, pass the versions it
+# names with --gpy and --starship.
 just bench-compare
 
 # Newest releases of both tools, same fixtures.

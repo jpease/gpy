@@ -225,8 +225,9 @@ benchmark can measure all three; see the options below.
   call and scans git in it, plus `gpy-agent oneshot git`. It is the
   like-for-like process comparison.
 - Powerlevel10k and other prompts, which use a different architecture.
-- A fixed point in time. Both tools are pinned to the versions above, and the
-  harness is the only thing that makes a re-run comparable.
+- A fixed point in time. The versions above are the ones this run measured; the
+  harness's default pins move with later releases, so name those versions to
+  repeat it.
 
 Absolute numbers depend on the machine. Treat the ratios as the result and the
 milliseconds as context.
@@ -281,4 +282,38 @@ above and the shells you name:
 ```sh
 (cd gpy-agent && cargo build --profile release-dist --bins)
 ./benchmarks/compare-starship/prompts.sh --gpy-dir "$PWD/gpy-agent/target/release-dist"
+```
+
+It copies the fixtures with the `core.untrackedCache` setting the last `run.sh`
+left in them, so after a run with `--untracked-cache on` or `off`, run
+`./benchmarks/compare-starship/run.sh fixtures` first. Without `--starship` it
+uses the Starship on your `PATH`. It does not detect a busy machine: check the
+"Load1 per round" line of its report.
+
+### On Linux, in a container
+
+With Docker, from a clone that has the release tags (`git fetch --tags`):
+
+```sh
+./benchmarks/compare-starship/linux.sh
+```
+
+It builds a Debian 13 image ([`Dockerfile`](../../benchmarks/compare-starship/Dockerfile),
+base image pinned by digest) holding Bash, Zsh, Fish, the `tiny-express` and
+`medium-kubernetes` fixtures, and the GPY and Starship releases pinned in
+`versions.lock`, each checked against its SHA-256. It then runs `prompts.sh` in
+it, limited to 8 CPUs, and copies the results to `bench-results/`. The image is
+built for the architecture of your Docker daemon, because emulation would make
+the timings meaningless. Fixtures and binaries are inside the image, not on a
+mounted directory, which is slow on Docker Desktop.
+
+Stop other containers first: they share the same CPUs. `--build-only` builds the
+image ahead of time, `--cpus N` changes the limit (it must come first), and other
+options go to `prompts.sh`:
+
+```sh
+./benchmarks/compare-starship/linux.sh --build-only
+# A quick check of the setup; its figures mean nothing
+./benchmarks/compare-starship/linux.sh --cpus 2 --repos tiny-express --shells bash \
+    --scenarios steady --rounds 1 --runs 2 --iters 2 --fresh-trials 0
 ```
