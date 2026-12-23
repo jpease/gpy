@@ -417,6 +417,7 @@ fn a_hung_client_holds_up_neither_a_scan_nor_a_request() {
 }
 
 /// A reply drawn by the agent shows the same state as the instant entries.
+#[cfg(unix)]
 #[test]
 fn the_git_handler_reports_the_state_only_while_the_feature_is_on() {
     for (enabled, expected) in [(true, Some(CiState::Passed)), (false, None)] {

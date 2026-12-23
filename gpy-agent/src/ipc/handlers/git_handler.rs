@@ -245,6 +245,7 @@ impl GitHandler {
 
     /// CI state of the commit checked out in the repository holding `path`, as
     /// the instant entries draw it.
+    #[cfg(unix)]
     pub(crate) fn ci_state(&self, path: &Path) -> Option<crate::ci::CiState> {
         self.render
             .config_manager
