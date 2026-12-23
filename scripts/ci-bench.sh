@@ -11,9 +11,10 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 AGENT_DIR="$PROJECT_ROOT/gpy-agent"
-AGENT_BIN="$AGENT_DIR/target/release/gpy-agent"
 # shellcheck source=scripts/lib/bench-common.sh
 . "$SCRIPT_DIR/lib/bench-common.sh"
+RELEASE_DIR="$(bench_target_dir "$AGENT_DIR")/release"
+AGENT_BIN="$RELEASE_DIR/gpy-agent"
 RESULTS_DIR="$PROJECT_ROOT/bench-results"
 FISH_FUNCS="$PROJECT_ROOT/fish/functions"
 
@@ -164,8 +165,8 @@ prompt_setup() {
   local target="$1"
   # $PATH and $fish_function_path must reach Fish unexpanded.
   # shellcheck disable=SC2016
-  printf 'set -gx PATH "%s/target/release" $PATH; set -gx XDG_CACHE_HOME "%s"; set -gx GPY_AGENT_SOCKET_PATH "%s"; set -gx fish_function_path "%s" $fish_function_path; builtin cd "%s"' \
-    "$AGENT_DIR" "$BENCH_CACHE" "$BENCH_SOCKET" "$FISH_FUNCS" "$target"
+  printf 'set -gx PATH "%s" $PATH; set -gx XDG_CACHE_HOME "%s"; set -gx GPY_AGENT_SOCKET_PATH "%s"; set -gx fish_function_path "%s" $fish_function_path; builtin cd "%s"' \
+    "$RELEASE_DIR" "$BENCH_CACHE" "$BENCH_SOCKET" "$FISH_FUNCS" "$target"
 }
 
 prompt_command() {
@@ -203,7 +204,7 @@ bench_shell_command() {
   local argv="" a
   for a in "$@"; do argv+="$(printf '%q ' "$a")"; done
   printf 'env PATH=%q XDG_CACHE_HOME=%q GPY_AGENT_SOCKET_PATH=%q %s-c %q' \
-    "$AGENT_DIR/target/release:$PATH" "$BENCH_CACHE" "$BENCH_SOCKET" "$argv" "$body"
+    "$RELEASE_DIR:$PATH" "$BENCH_CACHE" "$BENCH_SOCKET" "$argv" "$body"
 }
 
 # Bash and Zsh: cd into $PROJECT_ROOT (the tree the Fish scenarios render),
@@ -459,7 +460,7 @@ scenario_idle_cpu() {
   sleep "$((IDLE_SECS + 30))" &
   local holder=$!
   (cd "$LARGE_REPO" && env XDG_CACHE_HOME="$BENCH_CACHE" GPY_AGENT_SOCKET_PATH="$BENCH_SOCKET" \
-    "$AGENT_DIR/target/release/gpy" prompt bash --status 0 --pid "$holder" >/dev/null 2>&1)
+    "$RELEASE_DIR/gpy" prompt bash --status 0 --pid "$holder" >/dev/null 2>&1)
   bench_info "Scenario: idle CPU (${IDLE_SECS}s window, daemon PID $pid)"
   # Let the scan the prompt started finish before the window opens.
   sleep 2
@@ -622,7 +623,7 @@ g_config() {
   printf '[agent]\nenabled = true\n\n[agent.supervisor]\nenabled = false\n\n[ui]\nenabled_segments = [%s]\n%s' \
     "$segments" "$extra" >"$d/config/gpy/config.toml"
   if ! listing="$(HOME="$G_DIR/home" XDG_CONFIG_HOME="$d/config" XDG_CACHE_HOME="$d/cache" \
-      "$AGENT_DIR/target/release/gpy" segments 2>/dev/null)"; then
+      "$RELEASE_DIR/gpy" segments 2>/dev/null)"; then
     record_hard "script segments: gpy segments ($variant) failed"
     return 1
   fi
@@ -751,7 +752,7 @@ g_command() {
     zsh) exe="$(command -v zsh)" flags=(-f) body="$G_DIR/body.zsh" ;;
     fish) exe="$(command -v fish)" flags=(--no-config) body="$G_DIR/body.fish" ;;
   esac
-  local -a argv=(env -i "HOME=$G_DIR/home" "USER=${USER:-$(id -un)}" "PATH=$AGENT_DIR/target/release:$PATH")
+  local -a argv=(env -i "HOME=$G_DIR/home" "USER=${USER:-$(id -un)}" "PATH=$RELEASE_DIR:$PATH")
   [[ -n "${LANG:-}" ]] && argv+=("LANG=$LANG")
   argv+=("TMPDIR=$G_DIR/tmp" "XDG_RUNTIME_DIR=$G_DIR/run"
     "XDG_CONFIG_HOME=$G_DIR/v/$variant/config" "XDG_CACHE_HOME=$G_DIR/v/$variant/cache"
@@ -1014,7 +1015,7 @@ setup_sandbox() {
   export XDG_RUNTIME_DIR="$BENCH_TMP/run"
   mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
   chmod 700 "$XDG_RUNTIME_DIR"
-  "$AGENT_DIR/target/release/gpy" setup --shell bash --non-interactive --from "$PROJECT_ROOT"
+  "$RELEASE_DIR/gpy" setup --shell bash --non-interactive --from "$PROJECT_ROOT"
 }
 
 main() {
