@@ -23,7 +23,8 @@ pub(crate) mod style;
 pub use error::{Result, TemplateError};
 pub(crate) use eval::sanitize_control_chars;
 pub use eval::{
-    EvalContext, MapResolver, Span, SpanKind, VariableResolver, check_template_controls, render,
+    EvalContext, MapResolver, Span, SpanKind, StyledPiece, VariableResolver,
+    check_template_controls, render,
 };
 pub use style::canonical_ansi_name;
 pub use style::{Attr, Color, Palette, Style, parse_style};

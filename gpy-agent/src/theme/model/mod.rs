@@ -695,10 +695,11 @@ impl GitTheme {
         self.git_style.get(key).map_or("", String::as_str)
     }
 
-    /// Get text color with fallback: element → state → segment.
+    /// The text color set for `element` itself; `None` leaves the element in
+    /// the style of its template group.
     #[must_use]
-    pub fn get_text_color(&self, element: GitTextElement, state: GitState) -> &str {
-        let element_color = match element {
+    pub fn element_text_color(&self, element: GitTextElement) -> Option<&str> {
+        match element {
             GitTextElement::Branch => self.branch_text_color.as_deref(),
             GitTextElement::Arrows => self.arrows_text_color.as_deref(),
             GitTextElement::Staged => self.staged_text_color.as_deref(),
@@ -706,13 +707,13 @@ impl GitTheme {
             GitTextElement::Untracked => self.untracked_text_color.as_deref(),
             GitTextElement::ConflictsIndicator => self.conflicts_indicator_text_color.as_deref(),
             GitTextElement::State => self.state_text_color.as_deref(),
-        };
-
-        if let Some(color) = element_color {
-            return color;
         }
+    }
 
-        let state_color = match state {
+    /// Text color for a git state, falling back to the segment's.
+    #[must_use]
+    pub fn state_color(&self, state: GitState) -> &str {
+        match state {
             GitState::Clean => self.clean_text_color.as_deref(),
             GitState::Modified => self.dirty_text_color.as_deref(),
             GitState::InProgress => self
@@ -725,13 +726,8 @@ impl GitTheme {
                 .or(self.dirty_text_color.as_deref()),
             GitState::AheadBehind => self.ahead_behind_text_color.as_deref(),
             GitState::Conflicts => self.conflicts_text_color.as_deref(),
-        };
-
-        if let Some(color) = state_color {
-            return color;
         }
-
-        &self.text_color
+        .unwrap_or(&self.text_color)
     }
 }
 
@@ -811,10 +807,7 @@ mod tests {
         for theme in [GitTheme::default(), parsed] {
             for state in ALL_STATES {
                 assert_eq!(theme.get_bg_color(state), theme.bg_color.as_str());
-                assert_eq!(
-                    theme.get_text_color(GitTextElement::Branch, state),
-                    theme.text_color.as_str()
-                );
+                assert_eq!(theme.state_color(state), theme.text_color.as_str());
             }
         }
     }
@@ -954,7 +947,7 @@ show_stash = true
     }
 
     #[test]
-    fn get_text_color_prefers_element_override_over_state_and_segment() {
+    fn element_and_state_text_colors_are_independent() {
         let theme = GitTheme {
             branch_text_color: Some(
                 crate::config::types::ColorSpec::new("magenta").expect("valid color"),
@@ -965,43 +958,16 @@ show_stash = true
             ..GitTheme::default()
         };
 
-        // Element override wins even though a state override for Modified is also set.
         assert_eq!(
-            theme.get_text_color(GitTextElement::Branch, GitState::Modified),
-            "magenta"
+            theme.element_text_color(GitTextElement::Branch),
+            Some("magenta")
         );
+        assert_eq!(theme.element_text_color(GitTextElement::Staged), None);
+        assert_eq!(theme.state_color(GitState::Modified), "yellow");
     }
 
     #[test]
-    fn get_text_color_falls_back_to_state_when_no_element_override() {
-        let theme = GitTheme {
-            dirty_text_color: Some(
-                crate::config::types::ColorSpec::new("yellow").expect("valid color"),
-            ),
-            ..GitTheme::default()
-        };
-
-        // No element-specific override set for Staged, so the Modified state color applies.
-        assert_eq!(
-            theme.get_text_color(GitTextElement::Staged, GitState::Modified),
-            "yellow"
-        );
-    }
-
-    #[test]
-    fn get_text_color_falls_back_to_segment_default_when_state_color_unset() {
-        let theme = GitTheme {
-            clean_text_color: None,
-            ..GitTheme::default()
-        };
-        assert_eq!(
-            theme.get_text_color(GitTextElement::Unstaged, GitState::Clean),
-            theme.text_color.as_str()
-        );
-    }
-
-    #[test]
-    fn get_text_color_in_progress_falls_back_to_dirty_before_segment_default() {
+    fn state_color_in_progress_falls_back_to_dirty_before_segment_default() {
         let theme = GitTheme {
             in_progress_text_color: None,
             dirty_text_color: Some(
@@ -1010,24 +976,7 @@ show_stash = true
             ..GitTheme::default()
         };
 
-        assert_eq!(
-            theme.get_text_color(GitTextElement::State, GitState::InProgress),
-            "cyan"
-        );
-    }
-
-    #[test]
-    fn get_text_color_in_progress_falls_back_to_segment_default_when_dirty_also_unset() {
-        let theme = GitTheme {
-            in_progress_text_color: None,
-            dirty_text_color: None,
-            ..GitTheme::default()
-        };
-
-        assert_eq!(
-            theme.get_text_color(GitTextElement::State, GitState::InProgress),
-            theme.text_color.as_str()
-        );
+        assert_eq!(theme.state_color(GitState::InProgress), "cyan");
     }
 
     /// Clean, non-diverged base fixture for `GitState::from_status` tests.

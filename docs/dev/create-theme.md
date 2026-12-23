@@ -131,7 +131,12 @@ Per-element text colors (`branch_text_color`, `arrows_text_color`,
 `staged_text_color`, `unstaged_text_color`, `untracked_text_color`,
 `conflicts_indicator_text_color`, `state_text_color`) take precedence over the
 per-state colors above when set, letting a theme recolor one piece (e.g. the
-branch name) independent of the active color state.
+branch name) independent of the active color state. A set key replaces only the
+foreground of its piece, also when the format spells the group's style out
+instead of using `$style`: with `[$status](bold red)` and
+`staged_text_color = "green"`, the staged count is bold green and the rest bold
+red. `$symbol` and `$stash` have no key and always follow their group. To
+recolor the whole pill, set the per-state `*_text_color` keys instead.
 
 For bold/dimmed/italic emphasis per state — independent of color — add a
 `[segments.git.git_style]` subtable keyed by the lower-snake-case state name
