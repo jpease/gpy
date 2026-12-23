@@ -1,5 +1,7 @@
 //! Configuration file loading, parsing, and comment-preserving saving.
 
+mod array;
+
 use super::{Config, GitIconSet, location, validation};
 use crate::plugin::SegmentName;
 use crate::{Error, Result};
@@ -350,6 +352,17 @@ fn set_leaf(
     }
     // Keep the existing value's surrounding whitespace and trailing comment.
     if let Some(old) = current.get_mut(key) {
+        // An array also keeps the comments and layout between its elements.
+        if let Some(toml_edit::Value::Array(list)) = old.as_value_mut()
+            && let toml_edit::Value::Array(wanted) = &new_value
+        {
+            if leaf == ["ui", "enabled_segments"] {
+                array::update_array(list, wanted, same_segment);
+            } else {
+                array::update_array(list, wanted, same_scalar);
+            }
+            return Ok(());
+        }
         if let Some(old_value) = old.as_value() {
             *new_value.decor_mut() = old_value.decor().clone();
         }
@@ -358,6 +371,26 @@ fn set_leaf(
         current.insert(key, toml_edit::Item::Value(new_value));
     }
     Ok(())
+}
+
+/// Whether the file's `old` entry names the segment `wanted`. The file may say
+/// `"Git"` where the typed list says `git`.
+fn same_segment(old: &toml_edit::Value, wanted: &toml_edit::Value) -> bool {
+    old.as_str()
+        .and_then(|name| SegmentName::new(name).ok())
+        .is_some_and(|name| wanted.as_str() == Some(name.as_str()))
+}
+
+/// Whether two array elements hold the same scalar, however each is spelled.
+fn same_scalar(old: &toml_edit::Value, wanted: &toml_edit::Value) -> bool {
+    old.as_str()
+        .is_some_and(|text| wanted.as_str() == Some(text))
+        || old
+            .as_integer()
+            .is_some_and(|number| wanted.as_integer() == Some(number))
+        || old
+            .as_bool()
+            .is_some_and(|flag| wanted.as_bool() == Some(flag))
 }
 
 fn remove_leaf(document: &mut toml_edit::DocumentMut, leaf: &[String]) {

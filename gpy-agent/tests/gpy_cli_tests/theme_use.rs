@@ -384,3 +384,23 @@ fn test_theme_use_force_applies_palette_after_prior_cli_writes() {
         );
     }
 }
+
+#[test]
+fn test_theme_use_force_keeps_a_comment_with_its_reordered_segment() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    fs::write(
+        env.config_path(),
+        "[ui]\nenabled_segments = [\n  \"git\", # mine\n  \"hostname\",\n]\n",
+    )
+    .expect("Failed to write config");
+
+    env.run_gpy(&["theme", "use", "starship", "--force"])
+        .expect("Failed to run theme use --force")
+        .assert_success("theme use starship --force");
+
+    let written = fs::read_to_string(env.config_path()).expect("read config");
+    assert!(
+        written.contains("  \"hostname\",\n  \"directory\",\n  \"git\", # mine\n"),
+        "{written}"
+    );
+}

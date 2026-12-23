@@ -10,6 +10,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "cli_config_mutation/list_layout.rs"]
+mod list_layout;
+
 const MALFORMED_TOML: &str = "[ui\nthis is invalid toml\n";
 
 /// Parses, but `skip_paths` entries must be absolute or `~`-relative.
