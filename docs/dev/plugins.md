@@ -47,9 +47,9 @@ Identifier normalization/validation:
 - Each segment name maps to one shell variable token: the name with `-` turned
   into `_` (no other change, so `my--seg` → `my__seg`, `seg_` → `seg_`). Two
   distinct names with the same token (`a-b` and `a_b`) are rejected: in one
-  manifest, across discovered plugins (the later plugin by id is dropped with a
-  diagnostic), in `ui.enabled_segments`, and among a theme's `[segments.<name>]`
-  sections.
+  manifest, across discovered plugins (one is dropped with a diagnostic, in the
+  order given under [Registry Behavior](#registry-behavior)), in
+  `ui.enabled_segments`, and among a theme's `[segments.<name>]` sections.
 
 Implementation: `gpy-agent/src/plugin/manifest.rs`. JSON schema:
 [`gpy-agent/schemas/plugin-manifest.json`](../../gpy-agent/schemas/plugin-manifest.json),
@@ -79,7 +79,7 @@ Target the documented contract, not GPY internals.
 Discovery is deterministic and isolated:
 - First-party metadata entries are always included (`gpy-core`)
 - User plugins override bundled plugins by plugin id
-- A segment name is provided by one plugin: a user plugin wins over a bundled one; within a source the lexically smaller plugin id wins and the other plugin is dropped with a diagnostic (`gpy doctor`, `gpy plugin list`); `gpy plugin install` needs `--force` when the new plugin would take a segment name or token from another plugin (it names the plugins it would displace), and reloads a running agent
+- A segment name, and its shell variable token, is provided by one plugin: a user plugin wins over a bundled one; within a source the lexically smaller plugin id wins. The other plugin is dropped with a diagnostic (`gpy doctor`, `gpy plugin list`) and claims nothing, so it cannot cause a third plugin to be dropped; `gpy plugin install` needs `--force` when the new plugin would take a segment name or token from another plugin (it names the plugins it would displace), and reloads a running agent
 - A plugin providing a reserved segment name (a built-in: `clock`, `duration`, `language`, `directory`, `git`, `status`; the `lang` shorthand of `language`; or the `character` theme table) is rejected by discovery, `gpy plugin validate` and `gpy plugin install`; `gpy plugin new` also refuses reserved names, taken ids and taken segment names or tokens
 - Invalid plugins become diagnostics and do not block healthy plugins
 - Output ordering is stable (sorted by plugin id)
