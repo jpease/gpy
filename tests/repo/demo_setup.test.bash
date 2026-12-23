@@ -26,7 +26,7 @@ TMP="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 tree="$TMP/tree"
 mkdir -p "$tree/gpy-agent/target/release" "$tree/gpy-agent/tests/fixtures" \
-    "$TMP/stub" "$TMP/home" "$TMP/run"
+    "$TMP/stub" "$TMP/user" "$TMP/run"
 chmod 700 "$TMP/run"
 cp -R "$ROOT/demo" "$ROOT/install-dev.fish" "$ROOT/config" "$ROOT/fish" "$ROOT/bash" \
     "$ROOT/zsh" "$ROOT/plugins" "$tree/"
@@ -49,8 +49,8 @@ chmod +x "$TMP/stub/vhs" "$TMP/stub/tmux"
 # demo VHS_STATUS: run the copied script; sets `rc`, `home` and `agent_pid`.
 demo() {
     rm -f "$TMP/vhs.log"
-    env -i HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/config" XDG_CACHE_HOME="$TMP/home/cache" \
-        XDG_DATA_HOME="$TMP/home/data" XDG_RUNTIME_DIR="$TMP/run" TERM=xterm-256color \
+    env -i HOME="$TMP/user" XDG_CONFIG_HOME="$TMP/user/config" XDG_CACHE_HOME="$TMP/user/cache" \
+        XDG_DATA_HOME="$TMP/user/data" XDG_RUNTIME_DIR="$TMP/run" TERM=xterm-256color \
         PATH="$TMP/stub:/usr/bin:/bin:/usr/sbin:/sbin" VHS_LOG="$TMP/vhs.log" VHS_STATUS="$1" \
         fish --no-config "$tree/demo/setup.fish" --no-build >"$TMP/demo.out" 2>&1
     rc=$?
