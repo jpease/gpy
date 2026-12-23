@@ -331,7 +331,10 @@ It:
    `~/.local/share/gpy`; only an absolute `XDG_DATA_HOME` counts), the location
    the curl installer uses, so the two installers are interchangeable and
    `gpy uninstall` removes either. Your `config.toml`, themes, palettes and
-   plugins stay in `$XDG_CONFIG_HOME/gpy`.
+   plugins stay in `$XDG_CONFIG_HOME/gpy`. Whatever your umask, the data root,
+   `plugins/` and any parent directory setup creates are not writable by your
+   group or others, since GPY refuses a plugin that another user could replace;
+   parents that already exist keep their modes.
 2. Writes the `gpy` tab completions, generated from the binary you run, for the
    shell you chose and for every other shell whose rc file already has the GPY
    block.

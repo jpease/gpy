@@ -392,13 +392,16 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
                 } else {
                     "this plugin is dropped, so its segments never render"
                 };
-                output::detail_at(
-                    3,
-                    format_args!(
-                        "Warning: {dropped}; run `chmod -R go-w {}` (or reinstall with `gpy setup`)",
+                // The error line names the shared directory and its `chmod`.
+                let remedy = if is_ancestor_refusal(diag) {
+                    String::new()
+                } else {
+                    format!(
+                        "; run `chmod -R go-w {}` (or reinstall with `gpy setup`)",
                         diag.plugin_dir.display()
-                    ),
-                );
+                    )
+                };
+                output::detail_at(3, format_args!("Warning: {dropped}{remedy}"));
             }
         }
         output::detail(
@@ -413,6 +416,12 @@ fn check_plugins(discovery: &crate::plugin::PluginDiscovery) -> bool {
 /// or directory others can write (see `check_owned_and_not_shared`).
 fn is_shared_writable(diag: &crate::plugin::PluginDiagnostic) -> bool {
     diag.message.contains("group- or world-writable")
+}
+
+/// Whether a diagnostic is about a directory above the plugin, which changing
+/// the plugin itself cannot fix (see `check_ancestor_not_replaceable`).
+fn is_ancestor_refusal(diag: &crate::plugin::PluginDiagnostic) -> bool {
+    diag.message.contains("ancestor directory")
 }
 
 fn check_plugin_performance(
@@ -745,44 +754,84 @@ mod tests {
         );
     }
 
+    /// A plugin `demo` below `parent` with one private script segment, `run.sh`.
     #[cfg(unix)]
-    #[test]
-    fn group_writable_script_diagnostic_is_recognised() {
-        use super::is_shared_writable;
-        use crate::plugin::{PluginDiagnostic, PluginSource, ScriptSegmentManifest, SegmentName};
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::TempDir::new().expect("tempdir");
-        let plugin = temp.path().join("demo");
+    fn demo_plugin(parent: &std::path::Path) -> std::path::PathBuf {
+        let plugin = parent.join("demo");
         std::fs::create_dir_all(plugin.join("segments")).expect("segments");
         std::fs::write(plugin.join("segments/demo.toml"), "command = \"run.sh\"\n")
             .expect("segment");
         std::fs::write(plugin.join("run.sh"), "echo hi\n").expect("script");
-        let mode = |path: &std::path::Path, bits| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod");
-        };
-        for dir in [temp.path(), &plugin, &plugin.join("segments")] {
-            mode(dir, 0o755);
+        for dir in [parent, &plugin, &plugin.join("segments")] {
+            set_mode(dir, 0o755);
         }
+        set_mode(&plugin.join("run.sh"), 0o644);
+        plugin
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &std::path::Path, bits: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod");
+    }
+
+    /// What discovery reports for the segment of [`demo_plugin`].
+    #[cfg(unix)]
+    fn demo_diagnostic(plugin: &std::path::Path) -> Option<crate::plugin::PluginDiagnostic> {
+        use crate::plugin::{PluginDiagnostic, PluginSource, ScriptSegmentManifest, SegmentName};
+
         let segment = SegmentName::new("demo").expect("segment name");
-        let diagnostic = |error: crate::Error| PluginDiagnostic {
-            plugin_dir: plugin.clone(),
-            source: PluginSource::Bundled,
-            message: error.to_string(),
-        };
+        ScriptSegmentManifest::load(plugin, &segment)
+            .err()
+            .map(|error| PluginDiagnostic {
+                plugin_dir: plugin.to_path_buf(),
+                source: PluginSource::Bundled,
+                message: error.to_string(),
+            })
+    }
 
-        mode(&plugin.join("run.sh"), 0o644);
-        ScriptSegmentManifest::load(&plugin, &segment).expect("private script loads");
+    #[cfg(unix)]
+    #[test]
+    fn group_writable_script_diagnostic_is_recognised() {
+        use super::is_shared_writable;
+        use crate::plugin::{PluginDiagnostic, PluginSource};
 
-        mode(&plugin.join("run.sh"), 0o664);
-        let error = ScriptSegmentManifest::load(&plugin, &segment).expect_err("shared script");
-        assert!(is_shared_writable(&diagnostic(error)));
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let plugin = demo_plugin(temp.path());
+        assert!(demo_diagnostic(&plugin).is_none(), "private script loads");
+
+        set_mode(&plugin.join("run.sh"), 0o664);
+        assert!(is_shared_writable(
+            &demo_diagnostic(&plugin).expect("shared script")
+        ));
 
         let other = PluginDiagnostic {
-            plugin_dir: plugin.clone(),
+            plugin_dir: plugin,
             source: PluginSource::Bundled,
             message: "missing field `id`".to_owned(),
         };
         assert!(!is_shared_writable(&other));
+    }
+
+    /// `chmod` on the plugin does not help when a directory above it is shared.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_shared_directory_above_the_plugin_is_an_ancestor_refusal() {
+        use super::is_ancestor_refusal;
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let plugin = demo_plugin(temp.path());
+
+        set_mode(&plugin.join("run.sh"), 0o664);
+        assert!(!is_ancestor_refusal(
+            &demo_diagnostic(&plugin).expect("shared script")
+        ));
+
+        set_mode(&plugin.join("run.sh"), 0o644);
+        // 0775 passes when the user's primary group is private.
+        set_mode(temp.path(), 0o777);
+        assert!(is_ancestor_refusal(
+            &demo_diagnostic(&plugin).expect("shared parent")
+        ));
     }
 }

@@ -730,20 +730,24 @@ pub(super) fn install_bundled_plugins(
     Ok(Some(target))
 }
 
+/// Clear the group and world write bits of the data root itself: GPY refuses a
+/// plugin below a directory others can write to. Its parents keep their modes;
+/// `gpy doctor` names one that is the problem. A failure is a warning, as the
+/// shells work without the bundled plugins.
+pub(super) fn unshare_data_root(root: &DataRoot) {
+    let cleared = fs::canonicalize(&root.0)
+        .map_err(io_at("resolve", &root.0))
+        .and_then(|real| clear_shared_write_of(&real));
+    if let Err(err) = cleared {
+        output::warn(format_args!(
+            "{err}; bundled plugins may not load while others can write to it"
+        ));
+    }
+}
+
 /// Clear the group and world write bits of `path` and everything below it.
-#[cfg(unix)]
 fn clear_shared_write(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(path).map_err(io_at("inspect", path))?;
-    if metadata.file_type().is_symlink() {
-        return Ok(());
-    }
-    let mode = metadata.permissions().mode();
-    if mode & 0o022 != 0 {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))
-            .map_err(io_at("change permissions of", path))?;
-    }
-    if metadata.is_dir() {
+    if clear_shared_write_of(path)?.is_dir() {
         for entry in fs::read_dir(path).map_err(io_at("list", path))? {
             clear_shared_write(&entry.map_err(io_at("list", path))?.path())?;
         }
@@ -751,7 +755,22 @@ fn clear_shared_write(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Clear the group and world write bits of `path` alone, unless it is a
+/// symlink, and return its metadata from before.
+#[cfg(unix)]
+fn clear_shared_write_of(path: &Path) -> io::Result<fs::Metadata> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::symlink_metadata(path).map_err(io_at("inspect", path))?;
+    let mode = metadata.permissions().mode();
+    if !metadata.file_type().is_symlink() && mode & 0o022 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))
+            .map_err(io_at("change permissions of", path))?;
+    }
+    Ok(metadata)
+}
+
+/// Only Unix has these mode bits.
 #[cfg(not(unix))]
-fn clear_shared_write(_path: &Path) -> io::Result<()> {
-    Ok(())
+fn clear_shared_write_of(path: &Path) -> io::Result<fs::Metadata> {
+    fs::symlink_metadata(path).map_err(io_at("inspect", path))
 }

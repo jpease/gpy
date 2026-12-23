@@ -8,7 +8,9 @@
 use super::rc_block::{BlockChange, ensure_block, has_block};
 use super::setup_bash::wire_bash;
 use super::setup_fish::{link_fish_prompt, retire_fish_loader};
-use super::setup_install::{Destination, install_bundled_plugins, install_files, lock_install};
+use super::setup_install::{
+    Destination, install_bundled_plugins, install_files, lock_install, unshare_data_root,
+};
 use super::setup_leftovers::{Leftover, leftover_trees, report_leftovers};
 use super::setup_wiring::{rc_body, repointable_bodies, report_configured};
 use crate::commands::exit_codes::SETUP_INCOMPLETE;
@@ -380,8 +382,8 @@ fn install(
         .collect();
     // Held until the trees and plugins are in place; a concurrent post-upgrade
     // refresh skips meanwhile, and a second setup waits.
-    fs::create_dir_all(&root.0)
-        .map_err(|err| Error::io_context(format!("creating {}", root.0.display()), &err))?;
+    super::plugin_install::ensure_dir_chain(&root.0)?;
+    unshare_data_root(&root);
     let _lock = lock_install(&root, INSTALL_LOCK_WAIT)
         .map_err(|err| Error::io_context("waiting for another gpy setup to finish", &err))?;
     let shell_dir = install_files(

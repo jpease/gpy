@@ -11,6 +11,7 @@ mod setup_harness;
 
 use setup_harness::{assert_ok, block_count, repo_root, setup};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -240,4 +241,86 @@ fn doctor_lists_shells_by_rc_block() {
             "a shell without the rc block is reported as not set up: {line}"
         );
     }
+}
+
+/// [`run_setup`] for Zsh in a process whose umask is 0002.
+fn setup_under_shared_umask(program: &Path, home: &Path, from: Option<&Path>) -> Output {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "umask 0002; exec \"$0\" \"$@\""])
+        .arg(program)
+        .args(["setup", "--non-interactive", "--shell", "zsh"]);
+    if let Some(dir) = from {
+        cmd.arg("--from").arg(dir);
+    }
+    cmd.current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GPY_NERD_FONT", "0")
+        .output()
+        .expect("failed to spawn sh")
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// A data root others can write makes GPY refuse the plugins in it.
+#[test]
+fn directories_setup_creates_are_not_shared_under_umask_0002() {
+    let home = TempDir::new().unwrap();
+
+    assert_ok(&setup_under_shared_umask(
+        Path::new(env!("CARGO_BIN_EXE_gpy")),
+        home.path(),
+        Some(&repo_root()),
+    ));
+
+    for dir in [".local", ".local/share", ".local/share/gpy"] {
+        let mode = mode_of(&home.path().join(dir));
+        assert_eq!(mode & 0o022, 0, "{dir} has mode {mode:o}");
+    }
+}
+
+#[test]
+fn setup_makes_an_existing_shared_data_root_private_but_not_its_parent() {
+    let home = TempDir::new().unwrap();
+    let prefix = TempDir::new().unwrap();
+    let gpy = installed_gpy(prefix.path());
+    let root = data(home.path());
+    let parent = home.path().join(".local/share");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
+
+    // The first run copies; the second finds the data root as its source.
+    for from in [Some(repo_root()), None] {
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+
+        assert_ok(&setup_under_shared_umask(
+            &gpy,
+            home.path(),
+            from.as_deref(),
+        ));
+
+        assert_eq!(mode_of(&root), 0o755, "from {from:?}");
+        assert_eq!(mode_of(&parent), 0o775, "from {from:?}");
+    }
+}
+
+/// The data root may be a link into a dotfiles tree: its target is what others
+/// could write to.
+#[test]
+fn setup_makes_the_target_of_a_linked_data_root_private() {
+    let home = TempDir::new().unwrap();
+    let real = home.path().join("dotfiles/gpy-data");
+    fs::create_dir_all(&real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o775)).unwrap();
+    let root = data(home.path());
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &root).unwrap();
+
+    assert_ok(&setup(home.path(), &["--shell", "zsh"]));
+
+    assert!(root.is_symlink());
+    assert_eq!(mode_of(&real), 0o755);
 }
