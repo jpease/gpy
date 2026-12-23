@@ -32,7 +32,7 @@ dupes=$(printf '%s\n' "$names" | tr ' ' '\n' | sed '/^$/d' | sort | uniq -d)
 [[ -n "$names" ]] || { fail "repos.lock has no entries"; bad=1; }
 ((bad)) || pass "repos.lock: every fixture pinned to a full commit SHA"
 
-for key in GPY_PINNED STARSHIP_PINNED STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL STARSHIP_SHA256_AARCH64_APPLE_DARWIN; do
+for key in GPY_PINNED STARSHIP_PINNED STARSHIP_SHA256_{X86_64,AARCH64}_UNKNOWN_LINUX_MUSL STARSHIP_SHA256_AARCH64_APPLE_DARWIN; do
     if [[ -n "$(sed -n "s/^$key=//p" "$DIR/versions.lock")" ]]; then
         pass "versions.lock sets $key"
     else
@@ -40,7 +40,7 @@ for key in GPY_PINNED STARSHIP_PINNED STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL 
     fi
 done
 
-for key in STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL STARSHIP_SHA256_AARCH64_APPLE_DARWIN; do
+for key in STARSHIP_SHA256_{X86_64,AARCH64}_UNKNOWN_LINUX_MUSL STARSHIP_SHA256_AARCH64_APPLE_DARWIN; do
     if [[ "$(sed -n "s/^$key=//p" "$DIR/versions.lock")" =~ ^[0-9a-f]{64}$ ]]; then
         pass "versions.lock: $key is a SHA-256 digest"
     else
@@ -48,16 +48,22 @@ for key in STARSHIP_SHA256_X86_64_UNKNOWN_LINUX_MUSL STARSHIP_SHA256_AARCH64_APP
     fi
 done
 
-# The triples .github/actions/install-shells builds map, by upcasing and
-# turning '-' into '_', to the digest keys above.
-for triple in aarch64-apple-darwin x86_64-unknown-linux-musl; do
+# The triples .github/actions/install-shells and the Dockerfile build map, by
+# upcasing and turning '-' into '_', to the digest keys above.
+for triple in aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
     key="STARSHIP_SHA256_$(printf '%s' "$triple" | tr '[:lower:]-' '[:upper:]_')"
     if grep -q "^$key=" "$DIR/versions.lock"; then
         pass "versions.lock has the digest key $key for $triple"
     else
-        fail "versions.lock has no $key for the $triple tarball install-shells downloads"
+        fail "versions.lock has no $key for the $triple tarball install-shells or the Dockerfile downloads"
     fi
 done
+
+if [[ "$(sed -n 's/^FROM //p' "$DIR/Dockerfile")" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+    pass "Dockerfile: the base image is pinned by digest"
+else
+    fail "Dockerfile: the base image is not pinned by digest"
+fi
 
 
 # doc SCHEMA GPY_MS STARSHIP_MS [PROMPT_MS]: one hyperfine export holding both
