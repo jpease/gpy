@@ -460,3 +460,135 @@ fn setup_leaves_a_bash_profile_linked_to_bashrc_alone() {
     assert!(profile.symlink_metadata().unwrap().is_symlink());
     assert!(!home.path().join(".profile").exists());
 }
+
+/// The rc file and every block text `gpy setup` has written for `shell`,
+/// sourcing the tree at `tree`; the current text comes first.
+fn generated_blocks(shell: &str, tree: &str) -> (&'static str, Vec<String>) {
+    match shell {
+        "zsh" => (".zshrc", vec![format!("source \"{tree}/gpy.zsh\"")]),
+        "bash" => (
+            ".bashrc",
+            vec![
+                format!("case $- in\n    *i*) source \"{tree}/gpy.bash\" ;;\nesac"),
+                format!("source \"{tree}/gpy.bash\""),
+            ],
+        ),
+        _ => (
+            ".config/fish/config.fish",
+            vec![format!(
+                "if status is-interactive\n    source \"{tree}/conf.d/gpy_init.fish\"\nend"
+            )],
+        ),
+    }
+}
+
+/// Set `shell` up over an rc file whose block sources `tree` and check that
+/// only the block's body changed, to the text for the current data root.
+fn assert_setup_repoints(home: &Path, shell: &str, tree: &str) {
+    let installed = home.join(".local/share/gpy").join(shell);
+    let (rc_name, old_bodies) = generated_blocks(shell, tree);
+    let (_, current) = generated_blocks(shell, &installed.display().to_string());
+    let rc = home.join(rc_name);
+    fs::create_dir_all(rc.parent().unwrap()).unwrap();
+    for old in old_bodies {
+        let around = |body: &str| {
+            format!(
+                "# before\n{}# after\n",
+                block("GPY shell integration", body)
+            )
+        };
+        fs::write(&rc, around(&old)).unwrap();
+
+        let output = setup(home, &["--shell", shell]);
+
+        assert_ok(&output);
+        assert_eq!(
+            fs::read_to_string(&rc).unwrap(),
+            around(current.first().unwrap()),
+            "{shell}: {old}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Updated the GPY block in"),
+            "{shell}: {stdout}"
+        );
+
+        let rerun = setup(home, &["--shell", shell]);
+        assert_ok(&rerun);
+        let again = String::from_utf8_lossy(&rerun.stdout);
+        assert!(!again.contains("Updated the GPY block"), "{shell}: {again}");
+    }
+}
+
+#[test]
+fn setup_repoints_an_unedited_block_whose_tree_is_missing() {
+    for shell in ["zsh", "bash", "fish"] {
+        let home = TempDir::new().unwrap();
+        assert_setup_repoints(
+            home.path(),
+            shell,
+            &format!("/nonexistent/.local/share/gpy/{shell}"),
+        );
+    }
+}
+
+#[test]
+fn setup_repoints_an_unedited_block_that_sources_another_installed_tree() {
+    for shell in ["zsh", "bash", "fish"] {
+        let home = TempDir::new().unwrap();
+        // What `gpy setup` left under an earlier XDG_DATA_HOME.
+        let old = home.path().join("old-data/gpy").join(shell);
+        for entry in ["gpy.zsh", "gpy.bash", "conf.d/gpy_init.fish"] {
+            let path = old.join(entry);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::write(old.join(".gpy-version"), "0.15.0\n").unwrap();
+        assert_setup_repoints(home.path(), shell, &old.display().to_string());
+    }
+}
+
+/// Setup must leave these blocks alone: an edited one, one spelled with
+/// `$HOME`, and one that sources a tree setup did not install (a checkout).
+#[test]
+fn setup_never_repoints_an_edited_block_or_a_checkout() {
+    let checkout = TempDir::new().unwrap();
+    fs::write(checkout.path().join("gpy.zsh"), "").unwrap();
+    for (body, missing) in [
+        (
+            "source \"/nonexistent/gpy/zsh/gpy.zsh\" # mine".to_owned(),
+            Some("/nonexistent/gpy/zsh/gpy.zsh".to_owned()),
+        ),
+        (
+            "source \"$HOME/old/gpy/zsh/gpy.zsh\"".to_owned(),
+            Some("/old/gpy/zsh/gpy.zsh".to_owned()),
+        ),
+        (
+            format!("source \"{}/gpy.zsh\"", checkout.path().display()),
+            None,
+        ),
+    ] {
+        let home = TempDir::new().unwrap();
+        let rc = home.path().join(".zshrc");
+        let text = format!("export A=1\n{}", block("GPY shell integration", &body));
+        fs::write(&rc, &text).unwrap();
+
+        let output = setup(home.path(), &["--shell", "zsh"]);
+
+        assert_ok(&output);
+        assert_eq!(fs::read_to_string(&rc).unwrap(), text);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stdout.contains("GPY already configured"),
+            missing.is_none(),
+            "{body}: {stdout}"
+        );
+        if let Some(path) = missing {
+            assert!(
+                stderr.contains(&path) && stderr.contains(&rc.display().to_string()),
+                "{body}: {stderr}"
+            );
+        }
+    }
+}

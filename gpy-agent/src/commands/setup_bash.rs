@@ -3,28 +3,11 @@
 
 use super::rc_block::{BlockChange, ensure_block, has_block};
 use super::setup::{Environment, RC_BLOCK_HEADER, ensure_and_report, rc_file_for};
+use super::setup_wiring::{rc_body, repointable_bodies};
 use crate::Result;
 use crate::shell::Shell;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The `.bashrc` block body: GPY loads only in interactive shells.
-pub(super) fn bash_rc_body(gpy_bash: &Path) -> String {
-    format!(
-        "case $- in\n    *i*) source \"{}\" ;;\nesac",
-        gpy_bash.display()
-    )
-}
-
-/// `.bashrc` block bodies earlier releases wrote: an unguarded `source` of this
-/// install, and the one releases before 0.9 wrote for the tree in
-/// `~/.config/gpy/bash` that `gpy setup` no longer keeps.
-pub(super) fn legacy_bash_rc_bodies(gpy_bash: &Path, config_home: &Path) -> Vec<String> {
-    let old_gpy_bash = config_home.join("gpy/bash/gpy.bash");
-    [gpy_bash, old_gpy_bash.as_path()]
-        .map(|sourced| format!("source \"{}\"", sourced.display()))
-        .into()
-}
 
 /// Login-file loader body; inert outside Bash, and while `.bashrc` is being
 /// read: a `.bashrc` that sources the login file would otherwise recurse
@@ -47,13 +30,11 @@ pub(super) fn wire_bash(
 ) -> Result<(PathBuf, BlockChange)> {
     let home = env.home()?;
     let rc = rc_file_for(env, Shell::Bash)?;
-    let gpy_bash = shell_dir.join("gpy.bash");
-    let legacy_bodies = legacy_bash_rc_bodies(&gpy_bash, config_home);
     let change = ensure_and_report(
         &rc,
         RC_BLOCK_HEADER,
-        &bash_rc_body(&gpy_bash),
-        &legacy_bodies,
+        &rc_body(Shell::Bash, shell_dir),
+        &repointable_bodies(Shell::Bash, &rc, shell_dir, env, config_home),
         "so it loads the files in the data directory",
     )?;
 

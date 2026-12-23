@@ -5,13 +5,11 @@
 //! shells onto the new files. No rc file is read for writing or changed; open
 //! shells keep the code they sourced until they start again.
 
-use super::setup::{
-    Environment, VERSION_STAMP, find_source_root, installed_integrations_in, is_in_place,
-    shell_dir_for,
-};
+use super::setup::{Environment, VERSION_STAMP, find_source_root, is_in_place, shell_dir_for};
 use super::setup_install::{
     InstallMode, install_bundled_plugins, install_files, install_root, lock_install,
 };
+use super::setup_wiring::installed_integrations_in;
 use crate::Result;
 use crate::shell::Shell;
 use std::fs;

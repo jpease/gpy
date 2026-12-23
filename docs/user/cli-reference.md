@@ -88,9 +88,14 @@ plugins stay in `~/.config/gpy`. See
 [`gpy setup`](../INSTALL.md#gpy-setup) for the full list of steps.
 
 The Bash block loads GPY only in interactive shells. Setup rewrites an
-unedited Bash block or login loader from an earlier release to that form and
-prints `Updated the GPY block in <file>`; a block whose text differs is left
-as it is, and setup says so.
+unedited Bash block or login loader from an earlier release to the current
+form, and repoints an unedited block of any shell that sources a missing tree
+or another tree `gpy setup` installed (after a home directory move or an
+`XDG_DATA_HOME` change). Either way it prints `Updated the GPY block in <file>`.
+A block whose text differs, or that sources another existing tree such as a
+checkout, is left as it is, and setup says so. When the file such a block
+sources is missing, setup warns on stderr: delete the block and run
+`gpy setup` again.
 
 A theme file under `~/.config/gpy/themes/` named after a builtin theme replaces
 that builtin entirely. Setup moves one that is byte-identical to a version of

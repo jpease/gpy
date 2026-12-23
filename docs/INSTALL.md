@@ -350,8 +350,11 @@ It:
    the install, start the agent, and end with a line saying GPY is not active
    in the rc file. The Bash block loads GPY only in interactive shells. Setup
    rewrites an unedited block or Bash loader from an earlier release to the
-   current text, including a block that sources one of the old trees above; a
-   block whose text differs is left as it is.
+   current text. That repoints a block that sources one of the old trees above,
+   a tree that no longer exists (the home directory moved), or a tree another
+   `gpy setup` installed (`XDG_DATA_HOME` changed). A block whose text differs,
+   or that sources any other tree, such as a checkout, is left as it is; when
+   the file it sources is missing, setup warns on stderr.
 4. Moves a theme file in `~/.config/gpy/themes/` that is an unedited copy of a
    builtin theme as released up to 0.7.1 (`default.toml`, `text.toml`,
    `starship.toml`, byte for byte) to `<name>.toml.bak`, so the builtin and its

@@ -210,7 +210,7 @@ pub(super) fn ensure_block(
 
 /// Whether the block body `current` holds the lines of `body`, ignoring each
 /// line's `\r\n` or `\n` ending so a CRLF file matches.
-fn body_lines_match(current: &[u8], body: &str) -> bool {
+pub(super) fn body_lines_match(current: &[u8], body: &str) -> bool {
     let mut have = current.split_inclusive(|byte| *byte == b'\n').map(trim_eol);
     let mut want = body.split('\n').map(str::as_bytes);
     loop {

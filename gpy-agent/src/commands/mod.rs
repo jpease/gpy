@@ -60,6 +60,8 @@ mod setup_install;
 mod setup_refresh;
 /// `gpy setup` step that retires unedited copies of builtin themes.
 mod setup_themes;
+/// What each shell's rc block sources, and when `gpy setup` repoints it.
+mod setup_wiring;
 /// Theme management commands.
 pub mod theme;
 /// `gpy theme import` (starship.toml converter).
