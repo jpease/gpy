@@ -31,7 +31,27 @@ else
     __gpy_clock="none"
 fi
 
+# How a command line is noticed. Bash 4.4+ expands PS0 in this shell once per
+# line it is about to run, so nothing else is needed there: `__gpy_ps0`
+# expands to nothing, counts the line and takes the start time, without a fork
+# except where the clock is `date`. Older Bash has only the DEBUG trap.
+# `__gpy_test_preexec=debug` (tests) selects the trap on any Bash.
+__gpy_ps0=""
+if [[ ${__gpy_test_preexec-} != debug ]] &&
+    ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then
+    # shellcheck disable=SC2016
+    case $__gpy_clock in
+        epochrealtime) __gpy_ps0='${EPOCHREALTIME/[.,]/}' ;;
+        date) __gpy_ps0='$(date +%s%N)' ;;
+        *) __gpy_ps0='$SECONDS' ;;
+    esac
+    # A zero-length substring: only the arithmetic's assignments matter.
+    # shellcheck disable=SC2016
+    __gpy_ps0='${__gpy_instance:$((__gpy_cmd_count+=1,__gpy_ps0_start='"$__gpy_ps0"',0)):0}'
+fi
+
 __gpy_cmd_start=""
+__gpy_ps0_start=""
 __gpy_cmd_count=0
 __gpy_armed=""
 # This shell, as `gpy prompt` tells it from an earlier one at the same PID
@@ -81,6 +101,25 @@ __gpy_precmd() {
     local __gpy_pc_status=$? __gpy_pc_bin __gpy_pc_end __gpy_pc_ms=""
     # Drop the dynamic-completion caches (completions/gpy-dynamic.bash).
     unset __gpy_complete_cache_theme __gpy_complete_cache_palette __gpy_complete_cache_segment
+    if [[ -n $__gpy_ps0 ]]; then
+        if [[ -n $__gpy_ps0_start ]]; then
+            __gpy_cmd_start=$__gpy_ps0_start
+            # Microseconds back to EPOCHREALTIME's form, for __gpy_elapsed_into.
+            [[ $__gpy_clock != epochrealtime ]] ||
+                __gpy_cmd_start="${__gpy_cmd_start:0:${#__gpy_cmd_start}-6}.${__gpy_cmd_start:${#__gpy_cmd_start}-6}"
+            __gpy_ps0_start=""
+        fi
+        # The user's own PS0 is kept, and one assigned later gets ours back.
+        [[ ${PS0-} == *"$__gpy_ps0"* ]] || PS0="$__gpy_ps0${PS0-}"
+    elif [[ -n $__gpy_armed ]]; then
+        # The DEBUG trap saw nothing since the last prompt (another tool owns
+        # the trap): count the prompt, so script segments never go stale.
+        __gpy_armed=""
+        ((__gpy_cmd_count += 1))
+    fi
+    # PS0 and the PS1 the binary escapes both need promptvars; re-assert it
+    # every prompt.
+    shopt -s promptvars
     if [[ -n $__gpy_cmd_start ]]; then
         __gpy_now_into __gpy_pc_end
         __gpy_elapsed_into "$__gpy_cmd_start" "$__gpy_pc_end" __gpy_pc_ms || __gpy_pc_ms=""
@@ -101,8 +140,6 @@ __gpy_precmd() {
         # stderr stays the terminal: a tripped script segment says so there.
         local __gpy_pc_out
         if __gpy_pc_out="$("$__gpy_pc_bin" "${__gpy_pc_args[@]}")" && [[ -n $__gpy_pc_out ]]; then
-            # The binary escapes for promptvars; re-assert it every prompt.
-            shopt -s promptvars
             PS1="$__gpy_pc_out"
         else
             PS1='❯ '
@@ -111,12 +148,15 @@ __gpy_precmd() {
         PS1='❯ '
     fi
     __gpy_keep_precmd_first
-    __gpy_keep_arm_last
+    # Not when a wrapper runs a copy of PROMPT_COMMAND (VS Code): the live
+    # variable is the wrapper's.
+    [[ -n $__gpy_ps0 || ${PROMPT_COMMAND-} != *__gpy_precmd* ]] || __gpy_keep_arm_last
     return "$__gpy_pc_status"
 }
 
-# Armed last in PROMPT_COMMAND (the bash-preexec technique), so the first
-# DEBUG firing after it is the user's command. Preserves `$?`.
+# DEBUG-trap path only. Armed last in PROMPT_COMMAND (the bash-preexec
+# technique), so the first DEBUG firing after it is the user's command.
+# Preserves `$?`.
 __gpy_arm() {
     local s=$?
     __gpy_armed=1
@@ -130,7 +170,13 @@ __gpy_debug_trap() {
     # A `bind -x` key binding (READLINE_POINT is set only while one runs) is
     # not the user's command.
     [[ -n ${READLINE_POINT+x} ]] && return
-    if [[ -n $__gpy_armed ]]; then
+    # Under functrace the trap also fires inside our own functions.
+    [[ ${FUNCNAME[1]-} == __gpy_* ]] && return
+    # Never on the PS0 path, where a shell that loaded an older gpy.bash still
+    # runs this trap. bash-preexec's closing PROMPT_COMMAND lines run after
+    # the arm and are not the user's command either.
+    if [[ -z $__gpy_ps0 && -n $__gpy_armed && $BASH_COMMAND != __bp_* &&
+        ! ($BASH_COMMAND == 'trap - DEBUG' && ${PROMPT_COMMAND-} == *__bp_trap_string=*) ]]; then
         __gpy_armed=""
         # The first DEBUG after arming is the user's command or, on an empty
         # Enter or Ctrl-C, the first PROMPT_COMMAND command (up to `;` or the
@@ -163,6 +209,10 @@ __gpy_trap_body() {
 # shellcheck disable=SC2016
 __gpy_debug_oneshot='__gpy_dbg_s=$?; __gpy_dbg_seen="$(trap -p DEBUG)"; __gpy_install_debug_trap "$__gpy_dbg_s"'
 __gpy_install_debug_trap() {
+    # Run by another tool's wrapper around PROMPT_COMMAND (VS Code): a DEBUG
+    # trap that tool owns is invisible from inside a function, so installing
+    # ours would replace it.
+    [[ ${FUNCNAME[1]-main} == main ]] || return "${1:-0}"
     if [[ -n $__gpy_dbg_seen && $__gpy_dbg_seen != *__gpy_debug_trap* ]]; then
         __gpy_prev_debug_trap="$(__gpy_trap_body "$__gpy_dbg_seen")"
     fi
@@ -180,55 +230,59 @@ __gpy_pc_is_array() {
         [[ ${PROMPT_COMMAND@a} == *a* ]]
 }
 
+# The DEBUG-trap path treats PROMPT_COMMAND as a string: the Bash it serves
+# (older than 5.1) runs only element 0 of an array.
+
 # Remove every occurrence of $1 from PROMPT_COMMAND.
 __gpy_pc_remove() {
-    if __gpy_pc_is_array; then
-        local -a kept=()
-        local x
-        for x in "${PROMPT_COMMAND[@]}"; do
-            x="${x//"$1"/}"
-            [[ -n $x ]] && kept+=("$x")
-        done
-        PROMPT_COMMAND=("${kept[@]}")
-    else
-        # shellcheck disable=SC2178
-        PROMPT_COMMAND="${PROMPT_COMMAND//"$1"/}"
-    fi
+    # shellcheck disable=SC2178
+    PROMPT_COMMAND="${PROMPT_COMMAND//"$1"/}"
 }
 
 # Keep __gpy_arm the last PROMPT_COMMAND entry, else idle time before the
-# prompt is timed. Idempotent and fork-free.
+# prompt is timed. Only bash-preexec's closing lines stay behind it: a command
+# after them would be taken for the user's, whose own command would then get
+# no preexec. Idempotent and fork-free.
 __gpy_keep_arm_last() {
-    local hook=__gpy_arm
-    if __gpy_pc_is_array; then
-        [[ ${PROMPT_COMMAND[-1]} == "$hook" ]] && return 0
-        local -a kept=()
-        local entry
-        for entry in "${PROMPT_COMMAND[@]}"; do
-            [[ $entry == "$hook" ]] || kept+=("$entry")
-        done
-        PROMPT_COMMAND=("${kept[@]}" "$hook")
-        return 0
-    fi
-    local pc="${PROMPT_COMMAND:-}"
+    local hook=__gpy_arm pc="${PROMPT_COMMAND:-}" tail="" mark
     while [[ $pc == *[\;[:space:]] ]]; do pc="${pc%?}"; done
-    [[ $pc == "$hook" || $pc == *[\;[:space:]]"$hook" ]] && return 0
-    pc="${pc//; $hook/}"
-    pc="${pc//$'\n'$hook/}"
+    [[ $pc != "$hook" ]] || pc=""
+    pc="${pc//"; $hook"/}"
+    pc="${pc//$'\n'"$hook"/}"
     while [[ $pc == *[\;[:space:]] ]]; do pc="${pc%?}"; done
+    # __bp_trap_string= and __bp_install close the string until bash-preexec
+    # has installed itself, __bp_interactive_mode from then on.
+    for mark in __bp_trap_string= __bp_install __bp_interactive_mode; do
+        if [[ $pc == *$'\n'"$mark"* ]]; then
+            tail="$mark${pc##*$'\n'"$mark"}"
+            pc="${pc%$'\n'"$tail"}"
+            break
+        elif [[ $pc == *"; $mark"* ]]; then
+            tail="$mark${pc##*"; $mark"}"
+            pc="${pc%"; $tail"}"
+            break
+        fi
+    done
     # Newline, not ';': the user's string may end in '&'.
-    # shellcheck disable=SC2178
-    PROMPT_COMMAND="${pc:+$pc$'\n'}$hook"
+    pc="${pc:+$pc$'\n'}$hook${tail:+$'\n'$tail}"
+    # shellcheck disable=SC2128,SC2178
+    [[ $pc == "${PROMPT_COMMAND:-}" ]] || PROMPT_COMMAND="$pc"
 }
 
-# Command string $1 with `__gpy_precmd` moved to its front (after a leading
-# DEBUG-trap oneshot, which passes `$?` through), into variable $2. The rest
-# keeps its order and separators. Status 1 when $1 holds no `__gpy_precmd`.
+# Command string $1 with `__gpy_precmd` moved to its front, into variable $2.
+# Two leads may stay ahead of it, as both pass `$?` through: bash-preexec's
+# first line, which that tool puts back at every prompt, and the DEBUG-trap
+# oneshot. The rest keeps its order and separators. Status 1 when $1 holds no
+# `__gpy_precmd`.
 __gpy_precmd_first_into() {
     local __gpy_pf_s="$1" __gpy_pf_h=__gpy_precmd __gpy_pf_lead="" __gpy_pf_t __gpy_pf_l __gpy_pf_r
+    if [[ $__gpy_pf_s == __bp_precmd_invoke_cmd*$'\n'* ]]; then
+        __gpy_pf_lead="${__gpy_pf_s%%$'\n'*}"$'\n'
+        __gpy_pf_s="${__gpy_pf_s#*$'\n'}"
+    fi
     if [[ $__gpy_pf_s == "$__gpy_debug_oneshot; "* ]]; then
-        __gpy_pf_lead="$__gpy_debug_oneshot; "
-        __gpy_pf_s="${__gpy_pf_s#"$__gpy_pf_lead"}"
+        __gpy_pf_lead="$__gpy_pf_lead$__gpy_debug_oneshot; "
+        __gpy_pf_s="${__gpy_pf_s#"$__gpy_debug_oneshot; "}"
     fi
     case "$__gpy_pf_s" in
         "$__gpy_pf_h" | "$__gpy_pf_h;"* | "$__gpy_pf_h"$'\n'*)
@@ -300,13 +354,15 @@ if [[ ! ${PROMPT_COMMAND:-} =~ __gpy_precmd ]]; then
     # shellcheck disable=SC2128,SC2178
     PROMPT_COMMAND="__gpy_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
-# Once: the oneshot removes itself when it has installed the trap.
-# shellcheck disable=SC2128
-if [[ ${PROMPT_COMMAND:-} != *"$__gpy_debug_oneshot"* && "$(trap -p DEBUG)" != *__gpy_debug_trap* ]]; then
-    # shellcheck disable=SC2178
-    PROMPT_COMMAND="$__gpy_debug_oneshot; $PROMPT_COMMAND"
+if [[ -z $__gpy_ps0 ]]; then
+    # Once: the oneshot removes itself when it has installed the trap.
+    # shellcheck disable=SC2128
+    if [[ ${PROMPT_COMMAND:-} != *"$__gpy_debug_oneshot"* && "$(trap -p DEBUG)" != *__gpy_debug_trap* ]]; then
+        # shellcheck disable=SC2178
+        PROMPT_COMMAND="$__gpy_debug_oneshot; $PROMPT_COMMAND"
+    fi
+    __gpy_keep_arm_last
 fi
-__gpy_keep_arm_last
 
 # Bash honours only the last `complete -F`, and the dynamic file must win (it
 # delegates to `_gpy`), so the generated structural completion loads first.

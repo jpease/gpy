@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # tests/bash/debug_trap.test.bash
 #
-# The DEBUG trap gpy installs for preexec emulation must
+# The DEBUG trap gpy installs for preexec emulation on Bash older than 4.4
+# (selected here on any Bash with `__gpy_test_preexec=debug`) must
 # (a) reference $COMP_LINE/$PROMPT_COMMAND only with a default, so it does not
 #     error under `set -u` on every single command, and
 # (b) chain any DEBUG trap already installed (e.g. bash-preexec, a user
 #     framework) instead of overwriting it.
+# On Bash 4.4+ gpy installs no DEBUG trap: the user's own stays as it was.
 
 # shellcheck disable=SC2016
 # Single quotes are load-bearing: assertions grep for literal `$VAR` text.
@@ -27,6 +29,8 @@ prior_trap_fired=0
 prior_trap() { prior_trap_fired=1; }
 trap 'prior_trap' DEBUG
 
+# shellcheck disable=SC2034  # read by gpy.bash
+__gpy_test_preexec=debug
 # shellcheck source=bash/gpy.bash
 source bash/gpy.bash
 # shellcheck disable=SC2154
@@ -95,6 +99,7 @@ for gpy_bash_bin in /bin/bash "$BASH"; do
     env -u COMP_LINE "$gpy_bash_bin" --noprofile --norc -c '
         set -u
         cd "$1" || exit 1
+        __gpy_test_preexec=debug
         source bash/gpy.bash
         eval "$__gpy_debug_oneshot"
         BASH_COMMAND=":"
@@ -141,6 +146,22 @@ if [[ -n "$__gpy_armed" ]]; then
     exit 1
 fi
 echo "PASS: a bind -x key press keeps the preexec arm for the real command"
+
+echo "=== Testing Bash 4.4+ leaves the user's DEBUG trap alone ==="
+if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then
+    printf '%s\n' 'prior_trap() { :; }' "trap 'prior_trap' DEBUG" "source '$ROOT/bash/gpy.bash'" \
+        >"$dt_xdg_root/rc.bash"
+    out=$(printf '%s\n' 'true' 'echo "trap=[$(trap -p DEBUG)]"' 'exit' |
+        HOME="$dt_xdg_root" "$BASH" --noprofile --rcfile "$dt_xdg_root/rc.bash" -i 2>&1)
+    if [[ "$out" != *"trap=[trap -- 'prior_trap' DEBUG]"* ]]; then
+        echo "FAIL: the user's DEBUG trap changed after gpy init and a command:"
+        printf '%s\n' "$out"
+        exit 1
+    fi
+    echo "PASS: the user's DEBUG trap is still the one installed"
+else
+    echo "N/A: bash $BASH_VERSION has no PS0, gpy uses the DEBUG trap"
+fi
 
 rm -rf "$dt_xdg_root"
 echo "=== All Tests Passed ==="

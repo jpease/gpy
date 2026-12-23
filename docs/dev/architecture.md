@@ -30,7 +30,7 @@ GPY is a **two-process system** for fast, live-updating shell prompts across Fis
 ### The Shell, `gpy prompt` and the Agent
 
 **Shell wrappers** (`bash/gpy.bash`, `zsh/gpy.zsh`, `fish/conf.d/gpy_init.fish` with `fish/functions/fish_prompt.fish`; a few hundred lines in all):
-- Time each command and count commands (Bash: a `DEBUG` trap armed from `PROMPT_COMMAND`; Zsh: `preexec`/`precmd`; Fish: `fish_postexec` and `$CMD_DURATION`)
+- Time each command and count commands (Bash 4.4+: an expansion in `PS0`, which Bash evaluates once per command line, so the user's `DEBUG` trap is never touched; older Bash: a `DEBUG` trap armed from `PROMPT_COMMAND`; Zsh: `preexec`/`precmd`; Fish: `fish_postexec` and `$CMD_DURATION`)
 - Call `gpy prompt <shell> --status N --pid $$ --cmd COUNT [--duration-ms MS] --shell-version V` and assign its output (`PS1`, `PROMPT`, or print it from `fish_prompt`)
 - Repaint on the agent's SIGURG (Zsh: `TRAPURG` + `zle reset-prompt`; Fish: a variable handler running `commandline -f force-repaint`; Bash cannot repaint an idle prompt)
 - Swap in the transient line on Enter (Zsh `zle-line-finish`; Fish 4.2+ `fish_prompt --final-rendering`)

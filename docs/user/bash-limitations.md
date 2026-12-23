@@ -141,6 +141,16 @@ chsh -s /opt/homebrew/bin/fish
 **Cause**: Bash ignores the agent's SIGURG doorbell; its flags are read when the next prompt is drawn
 **Workaround**: None needed: the prompt after the command shows the current state
 
+### A line that is only a subshell is not counted or timed
+**Bash version**: Older than 4.4
+**Cause**: These versions have no `PS0`, so GPY notices a command through a `DEBUG` trap, and Bash does not run that trap for a parenthesized subshell. After `(sleep 5)` the duration segment shows nothing and script segments that refresh per command keep their last result; after `(sleep 5) && true` only `true` is timed
+**Workaround**: Upgrade to Bash 4.4 or later, where GPY uses `PS0` and installs no `DEBUG` trap
+
+### `PIPESTATUS` is reset at the prompt
+**Bash version**: 3.x
+**Cause**: On Bash 3.2, GPY's `DEBUG` trap replaces `PIPESTATUS` before the next command line can read it: `false | true` followed by `echo "${PIPESTATUS[@]}"` on the next line prints `0`
+**Workaround**: Read `PIPESTATUS` on the same line as the pipeline, or upgrade to Bash 4.4 or later
+
 ### Prompt renders slowly on Bash 3.2
 **Bash version**: 3.x
 **Cause**: Bash 3.2's array and string handling is slower than Bash 5's, and it has no builtin epoch clock. Bash older than 4.2 reads `date` once and counts `$SECONDS` from there, so it does not fork `date` per prompt; clock and status renders are memoized

@@ -2,9 +2,12 @@
 # tests/bash/duration_measures_command_line.test.bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The command start time is armed once per command line (__gpy_arm), not per
-# DEBUG-trap firing. A stub `gpy` on PATH records the --duration-ms each
-# prompt receives (`-` when none) in $GPY_DUR_LOG.
+# A command line is timed from Enter to the next prompt and counted once: by
+# PS0 on Bash 4.4+, and by the DEBUG trap of older Bash, which the cases
+# marked "DEBUG-trap path" select here with `__gpy_test_preexec=debug`. A stub
+# `gpy` on PATH records what each prompt receives: --duration-ms (`-` when
+# none) in $GPY_DUR_LOG, --cmd in $GPY_DUR_LOG.cmd and --status in
+# $GPY_DUR_LOG.status.
 
 # shellcheck disable=SC2016
 # Single quotes are load-bearing: the child shell expands them.
@@ -38,7 +41,11 @@ cat >"$T/bin/gpy" <<'STUB'
 [ "$3" = --exit ] && exit 0
 dur=-
 while [ $# -gt 0 ]; do
-    [ "$1" = --duration-ms ] && dur="$2"
+    case $1 in
+        --duration-ms) dur="$2" ;;
+        --cmd) echo "$2" >>"$GPY_DUR_LOG.cmd" ;;
+        --status) echo "$2" >>"$GPY_DUR_LOG.status" ;;
+    esac
     shift
 done
 echo "$dur" >>"$GPY_DUR_LOG"
@@ -88,6 +95,10 @@ expect_below() {
         fail "$4: ${value:-no value} ms, expected < $3"
     fi
 }
+# `expect_report OUTPUT KEY WANT LABEL`
+expect_report() {
+    check "$4" "$3" "$(report "$1" "$2")"
+}
 
 echo "=== another PROMPT_COMMAND entry does not reset the start time ==="
 make_rc preset "PROMPT_COMMAND='true'" ""
@@ -136,18 +147,65 @@ make_rc appended "" "PROMPT_COMMAND+='; :'"
 out="$(run_session appended feed_idle)"
 expect_below "$out" D_idle 200 "true after 1.5 s idle, '; :' appended to PROMPT_COMMAND after gpy"
 
-echo "=== re-sourcing adds no second arming hook ==="
-feed_resource() {
-    printf '%s\n' 'source "$GPY_TEST_ENTRY"' 'source "$GPY_TEST_ENTRY"' \
-        '__c="${PROMPT_COMMAND[*]}"; __n=0; while [[ "$__c" == *__gpy_arm* ]]; do __c="${__c#*__gpy_arm}"; __n=$((__n + 1)); done; echo "HOOKS=$__n"' \
+echo "=== an empty Enter after idle time reports no duration ==="
+feed_idle_empty() {
+    printf '%s\n' 'true'
+    sleep 1.5
+    printf '%s\n' '' 'echo "D_empty=$(tail -n 1 "$GPY_DUR_LOG")"' 'exit'
+}
+out="$(run_session plain feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle"
+out="$(run_session appended feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle, '; :' appended to PROMPT_COMMAND after gpy"
+make_rc functrace "" "set -T"
+out="$(run_session functrace feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle under set -T"
+make_rc user_ps0 "PS0='user-ps0:'" ""
+out="$(run_session user_ps0 feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle with the user's own PS0"
+if [[ "$out" == *user-ps0:* ]]; then
+    pass "the user's own PS0 is still printed"
+else
+    fail "the user's own PS0 is no longer printed"
+fi
+
+echo "=== a line that is only a subshell is counted once and timed ==="
+feed_subshell() {
+    printf '%s\n' 'true' 'echo "C_base=$(tail -n 1 "$GPY_DUR_LOG.cmd")"' \
+        '(sleep 1.2)' \
+        'echo "D_sub=$(tail -n 1 "$GPY_DUR_LOG") C_sub=$(tail -n 1 "$GPY_DUR_LOG.cmd")"' \
+        '(sleep 1.2) && true' \
+        'echo "D_and=$(tail -n 1 "$GPY_DUR_LOG") C_and=$(tail -n 1 "$GPY_DUR_LOG.cmd")"' \
+        '(sleep 1.2; exit 3)' \
+        'echo "D_fail=$(tail -n 1 "$GPY_DUR_LOG") C_fail=$(tail -n 1 "$GPY_DUR_LOG.cmd") S_fail=$(tail -n 1 "$GPY_DUR_LOG.status")"' \
         'exit'
 }
+out="$(run_session plain feed_subshell)"
+# Each report line above is a command line of its own.
+c_base="$(report "$out" C_base)"
+expect_at_least "$out" D_sub 1100 "(sleep 1.2)"
+expect_report "$out" C_sub "$((c_base + 2))" "(sleep 1.2) advances --cmd once"
+expect_at_least "$out" D_and 1100 "(sleep 1.2) && true"
+expect_report "$out" C_and "$((c_base + 4))" "(sleep 1.2) && true advances --cmd once"
+expect_at_least "$out" D_fail 1100 "(sleep 1.2; exit 3)"
+expect_report "$out" C_fail "$((c_base + 6))" "(sleep 1.2; exit 3) advances --cmd once"
+expect_report "$out" S_fail 3 "(sleep 1.2; exit 3) keeps its status"
+
+echo "=== re-sourcing adds no second hook ==="
+# count NEEDLE TEXT, as child code: how often NEEDLE occurs in TEXT.
+count_fn='__count() { local c="$2" n=0; while [[ "$c" == *"$1"* ]]; do c="${c#*"$1"}"; n=$((n + 1)); done; echo "$n"; }'
+feed_resource() {
+    printf '%s\n' 'source "$GPY_TEST_ENTRY"' 'source "$GPY_TEST_ENTRY"' "$count_fn" \
+        'echo "PRECMDS=$(__count __gpy_precmd "${PROMPT_COMMAND[*]}") ARMS=$(__count __gpy_arm "${PROMPT_COMMAND[*]}") PS0S=$(__count __gpy_ps0_start= "${PS0-}")"' \
+        'exit'
+}
+# expect_hooks OUTPUT PRECMDS ARMS PS0S LABEL
+expect_hooks() {
+    check "$5 holds one of each hook after re-sourcing" "$2 $3 $4" \
+        "$(report "$1" PRECMDS) $(report "$1" ARMS) $(report "$1" PS0S)"
+}
 out="$(run_session plain feed_resource)"
-if [[ "$(report "$out" HOOKS)" == "1" ]]; then
-    pass "string PROMPT_COMMAND holds one arming hook after re-sourcing"
-else
-    fail "string PROMPT_COMMAND holds $(report "$out" HOOKS) arming hooks after re-sourcing"
-fi
+expect_hooks "$out" 1 0 1 "string PROMPT_COMMAND"
 
 if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     echo "=== array PROMPT_COMMAND (bash >= 5.1) ==="
@@ -155,15 +213,34 @@ if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )
     out="$(run_session array feed_preset)"
     expect_at_least "$out" D_sleep 1100 "sleep 1.2 with PROMPT_COMMAND=(true) preset"
     out="$(run_session array feed_resource)"
-    if [[ "$(report "$out" HOOKS)" == "1" ]]; then
-        pass "array PROMPT_COMMAND holds one arming hook after re-sourcing"
-    else
-        fail "array PROMPT_COMMAND holds $(report "$out" HOOKS) arming hooks after re-sourcing"
-    fi
+    expect_hooks "$out" 1 0 1 "array PROMPT_COMMAND"
 
     make_rc array_appended "PROMPT_COMMAND=(true)" "PROMPT_COMMAND+=(':')"
     out="$(run_session array_appended feed_idle)"
     expect_below "$out" D_idle 200 "true after 1.5 s idle, ':' element appended after gpy"
+    out="$(run_session array_appended feed_idle_empty)"
+    expect_report "$out" D_empty - "empty Enter after 1.5 s idle, ':' element appended after gpy"
+    make_rc array_late "" "PROMPT_COMMAND+=(':')"
+    out="$(run_session array_late feed_idle_empty)"
+    expect_report "$out" D_empty - "empty Enter after 1.5 s idle, PROMPT_COMMAND made an array after gpy"
 fi
+
+echo "=== DEBUG-trap path (Bash older than 4.4) ==="
+make_rc debug_preset "__gpy_test_preexec=debug; PROMPT_COMMAND='true'" ""
+out="$(run_session debug_preset feed_preset)"
+expect_at_least "$out" D_sleep 1100 "sleep 1.2 with PROMPT_COMMAND='true' preset"
+make_rc debug_plain "__gpy_test_preexec=debug" ""
+out="$(run_session debug_plain feed_lists)"
+expect_at_least "$out" D_list 1100 "sleep 1.2; true"
+expect_at_least "$out" D_loop 1100 "for i in 1 2 3; do sleep 0.4; done"
+out="$(run_session debug_plain feed_idle)"
+expect_below "$out" D_idle 200 "true after 1.5 s idle"
+out="$(run_session debug_plain feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle"
+make_rc debug_functrace "__gpy_test_preexec=debug" "set -T"
+out="$(run_session debug_functrace feed_idle_empty)"
+expect_report "$out" D_empty - "empty Enter after 1.5 s idle under set -T"
+out="$(run_session debug_plain feed_resource)"
+expect_hooks "$out" 1 1 0 "string PROMPT_COMMAND"
 
 test_finish

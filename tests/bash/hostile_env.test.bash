@@ -28,15 +28,24 @@ mkdir -p "$SANDBOX/run"
 # shellcheck source=tests/lib/shell_e2e.sh
 . "$ROOT/tests/lib/shell_e2e.sh"
 
-# run_child <prelude> <input>: sets CHILD_OUT to the child's merged output.
-# <prelude> is child rc code run before gpy.bash is sourced; the rc then
-# sources gpy.bash from $GPY_TEST_ROOT at top level, like the installer's rc
-# block. <input> is piped to the interactive child, one prompt cycle per line.
+# Every scenario runs once per way gpy.bash notices a command: PS0 on Bash
+# 4.4+, and the DEBUG trap of older Bash, which PREEXEC=debug selects on any
+# Bash (Linux CI has no Bash older than 4.4).
+PREEXEC=""
+ps0_path() {
+    [[ -z $PREEXEC ]] && ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)))
+}
+
+# run_child <prelude> <input> [<trailer>]: sets CHILD_OUT to the child's merged
+# output. <prelude> is child rc code run before gpy.bash is sourced; the rc
+# then sources gpy.bash from $GPY_TEST_ROOT at top level, like the installer's
+# rc block, and runs <trailer>. <input> is piped to the interactive child, one
+# prompt cycle per line.
 run_child() {
     local rc="$SANDBOX/rc.bash"
     {
-        printf '%s\n' "$1"
-        printf '%s\n' 'source "$GPY_TEST_ROOT/bash/gpy.bash"'
+        printf '%s\n' "${PREEXEC:+__gpy_test_preexec=$PREEXEC}" "$1"
+        printf '%s\n' 'source "$GPY_TEST_ROOT/bash/gpy.bash"' "${3-}"
     } >"$rc"
     CHILD_OUT="$(printf '%s\n' "$2" | env -i \
         PATH=/usr/bin:/bin TERM=dumb HOME="$SANDBOX" \
@@ -52,7 +61,7 @@ run_child() {
 field() { printf '%s\n' "$CHILD_OUT" | sed -n "s/^$1=\[\(.*\)\]\$/\1/p" | sed -n 1p; }
 
 run_scenario() {
-    echo "=== Scenario: $1 ==="
+    echo "=== Scenario: $1${PREEXEC:+ (DEBUG-trap path)} ==="
     "scenario_$1"
 }
 
@@ -64,9 +73,14 @@ trap "__prior_hook" DEBUG' '__prior_n=0
 echo hi
 echo "after=[$__prior_n]"
 echo "prev=[$__gpy_prev_debug_trap]"
+echo "trap=[$(trap -p DEBUG)]"
 exit'
-    [[ "$(field prev)" == "__prior_hook" ]] ||
-        fail "captured DEBUG body is [$(field prev)], want [__prior_hook]"
+    if ps0_path; then
+        check "the user's DEBUG trap is the one installed" "trap -- '__prior_hook' DEBUG" "$(field trap)"
+    else
+        [[ "$(field prev)" == "__prior_hook" ]] ||
+            fail "captured DEBUG body is [$(field prev)], want [__prior_hook]"
+    fi
     local after
     after="$(field after)"
     if [[ -n "$after" && "$after" -ge 1 ]]; then
@@ -103,11 +117,16 @@ echo "before_dbg=[$__gpy_prev_debug_trap]"
 source "$GPY_TEST_ROOT/bash/gpy.bash"
 echo "after_exit=[$__gpy_prev_exit_trap]"
 echo "after_dbg=[$__gpy_prev_debug_trap]"
+echo "trap=[$(trap -p DEBUG)]"
 exit'
     local ok=1
     [[ -n "$(field before_exit)" && "$(field before_exit)" == "$(field after_exit)" ]] || ok=0
     [[ "$(field before_dbg)" == "$(field after_dbg)" ]] || ok=0
-    [[ -n "$(field after_dbg)" ]] || ok=0
+    if ps0_path; then
+        [[ "$(field trap)" == "trap -- '__prior_hook' DEBUG" ]] || ok=0
+    else
+        [[ -n "$(field after_dbg)" ]] || ok=0
+    fi
     if ((ok)); then
         pass "re-sourcing gpy.bash keeps the captured traps"
     else
@@ -215,14 +234,84 @@ exit'
     fi
 }
 
-run_scenario prior_debug_trap_fires
-run_scenario exit_trap_with_quotes
-run_scenario resource_keeps_chain
-run_scenario never_chains_to_itself
-run_scenario nounset_no_xdg
-run_scenario nounset_runtime_only
-run_scenario prompt_command_sees_status
-run_scenario failglob_exit_keeps_chain
-run_scenario cd_wrapper_keeps_root
+# Real bash-preexec ignores a shell whose stdout is not a terminal, so this
+# stand-in follows its rules: its own lines first and last in PROMPT_COMMAND,
+# and a DEBUG trap that reports the first command after the last line unless
+# that command is a PROMPT_COMMAND entry.
+PREEXEC_STANDIN='__pe_on=""
+__pe_debug() {
+    [[ -n $__pe_on ]] || return 0
+    __pe_on=""
+    local IFS=$'"'"'\n;'"'"' entry
+    for entry in ${PROMPT_COMMAND[*]-}; do
+        [[ "${entry# }" == "$BASH_COMMAND" ]] && return 0
+    done
+    echo "PRE=[$BASH_COMMAND]"
+}
+__bp_precmd_invoke_cmd() { return $?; }
+__bp_interactive_mode() { __pe_on=1; }
+trap __pe_debug DEBUG
+PROMPT_COMMAND=$'"'"'__bp_precmd_invoke_cmd\n'"'"'"${PROMPT_COMMAND:+$PROMPT_COMMAND$'"'"'\n'"'"'}__bp_interactive_mode"'
+
+# reported_once <label> <tag>: the child printed `<tag>=[...]` for each typed
+# command, once and in order, and for nothing else.
+reported_once() {
+    local got
+    got="$(printf '%s\n' "$CHILD_OUT" | sed -n "s/^$2=\[\(.*\)\]\$/\1/p" | tr '\n' ',')"
+    if [[ "$got" == "echo 1,echo 2,echo 3,exit," ]]; then
+        pass "$1: every command is reported exactly once"
+    else
+        fail "$1: reported [$got], want [echo 1,echo 2,echo 3,exit,]"
+        printf '%s\n' "$CHILD_OUT"
+    fi
+}
+
+scenario_preexec_hook_before_gpy() {
+    run_child "$PREEXEC_STANDIN" 'echo 1
+echo 2
+echo 3
+exit'
+    reported_once "a preexec hook loaded before gpy" PRE
+}
+
+scenario_preexec_hook_after_gpy() {
+    run_child '' 'echo 1
+echo 2
+echo 3
+exit' "$PREEXEC_STANDIN"
+    reported_once "a preexec hook loaded after gpy" PRE
+}
+
+# As VS Code's shell integration does: PROMPT_COMMAND is copied once and the
+# copy is evaluated inside a function at every prompt.
+scenario_prompt_command_wrapper() {
+    run_child '' 'echo 1
+echo 2
+echo 3
+exit' '__vs_idle=0
+__vs_debug() { [[ $__vs_idle == 1 ]] || return 0; __vs_idle=0; echo "START=[$BASH_COMMAND]"; }
+trap __vs_debug DEBUG
+__vs_saved=$PROMPT_COMMAND
+__vs_wrap() { eval "$__vs_saved"; __vs_idle=1; }
+PROMPT_COMMAND=__vs_wrap'
+    reported_once "a wrapper that evaluates a copy of PROMPT_COMMAND" START
+}
+
+modes=("")
+ps0_path && modes+=(debug)
+for PREEXEC in "${modes[@]}"; do
+    run_scenario prior_debug_trap_fires
+    run_scenario exit_trap_with_quotes
+    run_scenario resource_keeps_chain
+    run_scenario never_chains_to_itself
+    run_scenario nounset_no_xdg
+    run_scenario nounset_runtime_only
+    run_scenario prompt_command_sees_status
+    run_scenario failglob_exit_keeps_chain
+    run_scenario cd_wrapper_keeps_root
+    run_scenario preexec_hook_before_gpy
+    run_scenario preexec_hook_after_gpy
+    run_scenario prompt_command_wrapper
+done
 
 test_finish
