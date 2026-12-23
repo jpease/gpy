@@ -170,4 +170,22 @@ jq -n '{results: [
   {command: "starship", mean: 0.1, user: 0.1, system: 0.1, times: [range(100) | 0.1]}]}' >"$TMP/own-v1.json"
 expect_eq "own_busy reads hyperfine v1 (mean, busiest tool)" "$(own "$TMP/own-v1.json")" "40 60"
 
-test_finish "compare-starship inputs, verdict rule and contention checks"
+# The report's CPU line is never empty: arm64 Linux has no `model name` in
+# /proc/cpuinfo, and `sed` exits 0 when nothing matches.
+cpu() { # OS SED_OUTPUT
+    (
+        # shellcheck source=benchmarks/compare-starship/run.sh
+        . "$DIR/run.sh"
+        OS="$1"
+        found="$2"
+        sed() { [[ -z "$found" ]] || echo "$found"; }
+        sysctl() { return 1; }
+        uname() { echo aarch64; }
+        cpu_model
+    )
+}
+expect_eq "cpu_model falls back to the architecture without a model name" "$(cpu linux "")" aarch64
+expect_eq "cpu_model reports the model name where there is one" "$(cpu linux "Some CPU")" "Some CPU"
+expect_eq "cpu_model falls back to the architecture without the sysctl" "$(cpu macos "")" aarch64
+
+test_finish "compare-starship inputs, verdict rule, contention checks and CPU line"

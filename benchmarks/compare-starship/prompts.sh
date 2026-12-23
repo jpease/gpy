@@ -323,9 +323,13 @@ median_of() {
         exe="$(shell_bin "$shell")"
         echo "- $shell: $exe ($("$exe" --version 2>&1 | head -n 1))"
     done
-    echo "- git: $(git --version)"
+    # The git on the sandbox's PATH, which the measured shells run.
+    echo "- git: $("${ENV_ARGS[@]}" git --version)"
     echo "- hyperfine: $(hyperfine --version)"
-    echo "- Machine: $(uname -srm); $(if command -v sysctl >/dev/null && sysctl -n machdep.cpu.brand_string >/dev/null 2>&1; then sysctl -n machdep.cpu.brand_string; else grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-; fi)"
+    # arm64 Linux has neither the sysctl nor a `model name`.
+    cpu="$(sysctl -n machdep.cpu.brand_string 2>/dev/null ||
+        sed -n '/^model name/{s/.*: *//p;q;}' /proc/cpuinfo 2>/dev/null || true)"
+    echo "- Machine: $(uname -srm); ${cpu:-$(uname -m)}"
     echo "- Method: $ROUNDS rounds (+1 warmup) x $RUNS samples x $ITERS prompts per sample; per prompt = (t[1+$ITERS prompts] - t[1 prompt]) / $ITERS."
     echo "- Load1 per round: $(awk -F'\t' 'NR > 1 { l[$1] = $4 } END { for (r in l) printf "%s ", l[r] }' "$TSV")"
 } >"$OUT/report.md"
