@@ -17,7 +17,7 @@ mod find;
 mod replay;
 
 use super::header::Header;
-use super::merge::{self, flat_language_path};
+use super::merge::{self, flat_language_path, nested_language_path};
 use super::{ChainLink, ThemeChain};
 use crate::Error;
 use crate::config::discovery::Source;
@@ -212,16 +212,57 @@ fn report(
 }
 
 /// `path` as the file `parsed` spells it: a nested language path the file
-/// writes flat is shown flat.
+/// writes flat, or with an alias of the language, is shown that way.
 fn spelling(parsed: Option<&Document<&str>>, path: &[String]) -> Vec<String> {
-    if let Some(document) = parsed
-        && path_offset(document, path).is_none()
-        && let Some(flat) = flat_language_path(path)
-        && path_offset(document, &flat).is_some()
-    {
-        return flat;
+    parsed
+        .and_then(|document| written_path(document, path))
+        .unwrap_or_else(|| path.to_vec())
+}
+
+/// The path at which `document` holds the merged table's `path`: as is, else in
+/// the flat language spelling, else under an alias of the language.
+fn written_path(document: &Document<&str>, path: &[String]) -> Option<Vec<String>> {
+    if path_offset(document, path).is_some() {
+        return Some(path.to_vec());
     }
-    path.to_vec()
+    flat_language_path(path)
+        .filter(|flat| path_offset(document, flat).is_some())
+        .or_else(|| alias_language_path(document, path))
+}
+
+/// The key of `document`'s `[segments.language]`, flat or nested, that a merge
+/// moves to the nested language `path`; the alphabetically first alias, which
+/// is the one the merge keeps.
+fn alias_language_path(document: &Document<&str>, path: &[String]) -> Option<Vec<String>> {
+    let [segments, section, map, _, rest @ ..] = path else {
+        return None;
+    };
+    let entry = path.get(..4)?;
+    let language = document
+        .get(segments)?
+        .as_table_like()?
+        .get(section)?
+        .as_table_like()?;
+    let flat = language.iter().map(|(key, _)| vec![key.to_owned()]);
+    let nested = language
+        .get(map)
+        .and_then(toml_edit::Item::as_table_like)
+        .into_iter()
+        .flat_map(TableLike::iter)
+        .map(|(key, _)| vec![map.clone(), key.to_owned()]);
+    flat.chain(nested)
+        .map(|keys| {
+            [segments.clone(), section.clone()]
+                .into_iter()
+                .chain(keys)
+                .collect::<Vec<String>>()
+        })
+        .filter(|written| nested_language_path(written.clone()) == entry)
+        .min_by(|a, b| a.last().cmp(&b.last()))
+        .map(|mut written| {
+            written.extend_from_slice(rest);
+            written
+        })
 }
 
 /// `set at <path>:<line>:<column>`, or `unset at …` for an `unset` entry.
@@ -229,9 +270,8 @@ fn locate(file: &Linked<'_>, record_path: &[String], record: Record) -> String {
     let offset = file.document.as_ref().and_then(|document| {
         record.unset.map_or_else(
             || {
-                path_offset(document, record_path).or_else(|| {
-                    flat_language_path(record_path).and_then(|flat| path_offset(document, &flat))
-                })
+                written_path(document, record_path)
+                    .and_then(|written| path_offset(document, &written))
             },
             |index| unset_offset(document, index),
         )

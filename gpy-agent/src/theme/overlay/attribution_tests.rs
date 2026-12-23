@@ -121,6 +121,35 @@ fn flat_language_key_is_named_in_the_overlay_spelling() {
 }
 
 #[test]
+fn an_alias_language_key_is_named_as_the_overlay_wrote_it() {
+    let themes = Themes::new();
+    for (section, key) in [
+        ("segments.language", "js_bg_color"),
+        ("segments.language.overrides", "Node_text_color"),
+    ] {
+        let (message, path) = themes.error(&format!(
+            "extends = \"starship\"\n\n[{section}]\n{key} = \"not-a-colour\"\n"
+        ));
+        assert_contains(&message, &format!("Diagnostic: {section}.{key}: "));
+        assert_contains(&message, &format!("set at {path}:4:1"));
+        assert_user_fault(&message);
+    }
+}
+
+/// The canonical key wins, but a bad color is an error wherever it is written.
+#[test]
+fn a_bad_color_under_a_losing_alias_is_still_an_error() {
+    let themes = Themes::new();
+    let (message, path) = themes.error(
+        "extends = \"starship\"\n\n[segments.language]\nnode_bg_color = \"red\"\njs_bg_color = \"not-a-colour\"\n",
+    );
+
+    assert_contains(&message, "Diagnostic: segments.language.js_bg_color: ");
+    assert_contains(&message, &format!("set at {path}:5:1"));
+    assert_user_fault(&message);
+}
+
+#[test]
 fn bad_format_caught_by_template_validation_names_the_overlay_line() {
     let themes = Themes::new();
     let path = themes.write(

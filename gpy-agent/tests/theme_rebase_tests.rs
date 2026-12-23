@@ -130,6 +130,23 @@ fn a_modified_starship_copy_keeps_only_its_changes() {
 }
 
 #[test]
+fn a_changed_language_key_spelled_with_an_alias_is_kept_as_written() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let copy = STARSHIP_THEME_CONTENT.replacen("rust_symbol = \"🦀\"\n", "rs_symbol = \"R\"\n", 1);
+    let path = write_theme(&env, "starship", &copy);
+
+    let result = run(&env, &["starship", "--write"]);
+
+    result.assert_success("gpy theme rebase starship --write");
+    assert!(!result.stdout.contains("rust_symbol"), "{result:?}");
+    assert!(!result.stdout.contains("ignored"), "{result:?}");
+    let written = read_table(&path);
+    let language = sub(sub(&written, "segments"), "language");
+    assert_eq!(keys(language), ["rs_symbol"]);
+    assert_eq!(language.get("rs_symbol"), Some(&string("R")));
+}
+
+#[test]
 fn a_pristine_copy_becomes_a_bare_overlay() {
     let env = CliTestEnv::new().expect("create isolated CLI test env");
     let path = write_theme(&env, "starship", STARSHIP_THEME_CONTENT);

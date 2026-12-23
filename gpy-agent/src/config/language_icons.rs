@@ -1,6 +1,7 @@
 //! Language icon mappings and per-language theme colors.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -85,6 +86,22 @@ pub(crate) enum LanguageMap {
 }
 
 impl LanguageMap {
+    /// Every map.
+    pub(crate) const ALL: [Self; 3] = [Self::Overrides, Self::Symbols, Self::Styles];
+
+    /// The map the `[segments.language]` key `key` names, if it names one.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|map| map.key() == key)
+    }
+
+    /// Whether the deserializer accepts `value` as an entry of this map.
+    fn accepts(self, value: &toml::Value) -> bool {
+        value.as_str().is_some_and(|text| match self {
+            Self::Overrides => super::types::ColorSpec::new(text).is_ok(),
+            Self::Symbols | Self::Styles => true,
+        })
+    }
+
     /// The map's key in `[segments.language]`, e.g. `symbols`.
     pub(crate) const fn key(self) -> &'static str {
         match self {
@@ -108,14 +125,90 @@ pub(crate) fn flat_language_map(key: &str) -> LanguageMap {
     }
 }
 
-/// Rewrite a raw `[segments.language]` table to the nested spelling: each flat
-/// per-language key moves into the table [`flat_language_map`] names.
+/// A per-language key with its language in canonical spelling (`js_symbol` and
+/// `Node_symbol` → `node_symbol`). Borrowed when `key` is canonical already, or
+/// names no known language or per-language suffix.
 ///
-/// Keys are visited in table order, and a later key of the same language
-/// replaces an earlier one, as the deserializer reads them; so the nested
-/// table deserializes to the same [`LanguageTheme`]. A flat key whose map key
-/// holds a non-table value stays flat (the deserializer rejects that value).
+/// When several keys of a theme name the same language, the one written
+/// canonically wins, else the alphabetically first, as for `[language.icons]`.
+pub(crate) fn canonical_language_key(key: &str) -> Cow<'_, str> {
+    use crate::language::metadata::{LANGUAGES, get_canonical_name};
+
+    let Some((language, suffix)) = ["_text_color", "_bg_color", "_symbol", "_style"]
+        .into_iter()
+        .find_map(|suffix| Some((key.strip_suffix(suffix)?, suffix)))
+    else {
+        return Cow::Borrowed(key);
+    };
+    // Themes load on each prompt; `get_canonical_name` allocates.
+    if LANGUAGES.iter().any(|known| known.canonical == language) {
+        return Cow::Borrowed(key);
+    }
+    get_canonical_name(language).map_or(Cow::Borrowed(key), |canonical| {
+        Cow::Owned(format!("{canonical}{suffix}"))
+    })
+}
+
+/// The entries of `keys` that spell their language otherwise than canonically,
+/// in the order in which they may claim the canonical key.
+fn sorted_aliases<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut aliases: Vec<String> = keys
+        .filter(|key| matches!(canonical_language_key(key), Cow::Owned(_)))
+        .cloned()
+        .collect();
+    aliases.sort_unstable();
+    aliases
+}
+
+/// Move each alias entry of a per-language map to its canonical key, unless
+/// that key is taken (see [`canonical_language_key`]).
+fn canonicalise_entries<V>(entries: &mut HashMap<String, V>) {
+    for alias in sorted_aliases(entries.keys()) {
+        if let Some(value) = entries.remove(&alias) {
+            let key = canonical_language_key(&alias).into_owned();
+            entries.entry(key).or_insert(value);
+        }
+    }
+}
+
+/// [`canonicalise_entries`] for the raw table of `map`. An alias that loses its
+/// key to another spelling stays if its value is invalid, so that the
+/// deserializer still rejects it.
+fn canonicalise_raw_entries(map: LanguageMap, entries: &mut toml::Table) {
+    for alias in sorted_aliases(entries.keys()) {
+        let key = canonical_language_key(&alias).into_owned();
+        let taken = entries.contains_key(&key);
+        if taken && !entries.get(&alias).is_some_and(|value| map.accepts(value)) {
+            continue;
+        }
+        if let Some(value) = entries.remove(&alias)
+            && !taken
+        {
+            entries.insert(key, value);
+        }
+    }
+}
+
+/// Rewrite a raw `[segments.language]` table to the nested, canonical spelling:
+/// each flat per-language key moves into the table [`flat_language_map`] names,
+/// and each key there becomes its [`canonical_language_key`]. The result
+/// deserializes to the same [`LanguageTheme`].
 pub(crate) fn nest_language_table(table: &mut toml::Table) {
+    nest_flat_keys(table);
+    for map in LanguageMap::ALL {
+        if let Some(toml::Value::Table(entries)) = table.get_mut(map.key()) {
+            canonicalise_raw_entries(map, entries);
+        }
+    }
+}
+
+/// Move each flat per-language key of a raw `[segments.language]` table into
+/// the table [`flat_language_map`] names, as spelled.
+///
+/// Keys are visited in table order, and a later key of the same spelling
+/// replaces an earlier one, as the deserializer reads them. A flat key whose map
+/// key holds a non-table value stays flat (the deserializer rejects that value).
+fn nest_flat_keys(table: &mut toml::Table) {
     if table
         .keys()
         .all(|key| LANGUAGE_FIELDS.contains(&key.as_str()))
@@ -215,6 +308,9 @@ impl<'de> serde::de::Visitor<'de> for LanguageThemeVisitor {
             }
         }
 
+        canonicalise_entries(&mut theme.overrides);
+        canonicalise_entries(&mut theme.symbols);
+        canonicalise_entries(&mut theme.styles);
         Ok(theme)
     }
 }
@@ -479,7 +575,8 @@ mod tests {
     fn nested_table_deserializes_like_the_flat_one() {
         let flat: toml::Table = toml::from_str(
             "format = \"x\"\nbg_color = \"white\"\nrust_symbol = \"R\"\njava_style = \"dimmed\"\n\
-             rust_bg_color = \"red\"\ngo_text_color = \"blue\"\n[symbols]\npython_symbol = \"P\"\n",
+             rust_bg_color = \"red\"\ngo_text_color = \"blue\"\njs_symbol = \"J\"\nts_symbol = \"T\"\n\
+             Ruby_bg_color = \"red\"\n[symbols]\npython_symbol = \"P\"\nrs_symbol = \"no\"\ngolang_symbol = \"G\"\n",
         )
         .expect("parse");
         let mut nested = flat.clone();
@@ -500,7 +597,50 @@ mod tests {
             .get("symbols")
             .and_then(toml::Value::as_table)
             .expect("symbols table");
-        assert!(symbols.contains_key("rust_symbol") && symbols.contains_key("python_symbol"));
+        let mut symbol_keys: Vec<&str> = symbols.keys().map(String::as_str).collect();
+        symbol_keys.sort_unstable();
+        assert_eq!(
+            symbol_keys,
+            ["go_symbol", "node_symbol", "python_symbol", "rust_symbol"]
+        );
+    }
+
+    #[test]
+    fn an_alias_key_applies_to_its_language_flat_or_nested() {
+        for text in [
+            "js_symbol = \"J\"\nNODEJS_bg_color = \"red\"\nts_text_color = \"blue\"\njavascript_style = \"dimmed\"\n",
+            "[symbols]\njs_symbol = \"J\"\n[overrides]\nNODEJS_bg_color = \"red\"\nts_text_color = \"blue\"\n[styles]\njavascript_style = \"dimmed\"\n",
+        ] {
+            let theme: LanguageTheme = toml::from_str(text).expect("parse");
+            assert_eq!(theme.get_symbol("node"), Some("J"));
+            assert_eq!(theme.get_bg_color("node"), "red");
+            assert_eq!(theme.get_text_color("node"), "blue");
+            assert_eq!(theme.get_style("node"), "dimmed");
+        }
+    }
+
+    #[test]
+    fn the_canonical_spelling_wins_then_the_first_alias() {
+        for (text, symbol) in [
+            ("js_symbol = \"J\"\nnode_symbol = \"N\"\n", "N"),
+            ("node_symbol = \"N\"\njs_symbol = \"J\"\n", "N"),
+            ("node_symbol = \"N\"\n[symbols]\njs_symbol = \"J\"\n", "N"),
+            ("ts_symbol = \"T\"\njs_symbol = \"J\"\n", "J"),
+        ] {
+            let theme: LanguageTheme = toml::from_str(text).expect("parse");
+            assert_eq!(theme.get_symbol("node"), Some(symbol), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_language_keeps_its_key_as_written() {
+        let theme: LanguageTheme =
+            toml::from_str("zzz_symbol = \"Z\"\nJs_bgcolor = \"red\"\n").expect("parse");
+        assert_eq!(
+            theme.symbols.get("zzz_symbol").map(String::as_str),
+            Some("Z")
+        );
+        assert!(theme.overrides.contains_key("Js_bgcolor"));
     }
 
     #[test]

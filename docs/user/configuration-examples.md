@@ -108,7 +108,7 @@ For prevalence ranking *and* noise control together, `detection_mode = "hybrid"`
 
 ## Goal: Recolor individual languages in the language segment
 
-Per-language color overrides live in the theme file, not `config.toml` — any canonical language identifier works as `<lang>_bg_color` / `<lang>_text_color` under `[segments.language]`, matched case-insensitively (including aliases like `node`/`nodejs`/`javascript`/`js`, which all resolve to the `node` canonical name):
+Per-language color overrides live in the theme file, not `config.toml` — any canonical language identifier works as `<lang>_bg_color` / `<lang>_text_color` under `[segments.language]`, matched case-insensitively (including aliases like `node`/`nodejs`/`javascript`/`js`, which all resolve to the `node` canonical name). The same goes for `<lang>_symbol` and `<lang>_style`. When one file names a language twice, the canonical spelling (`node_bg_color`) wins, else the alphabetically first alias (`js_bg_color` over `ts_bg_color`); in an overlay, any spelling replaces the base's key:
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml

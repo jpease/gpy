@@ -104,3 +104,45 @@ fn alias_icon_key_survives_unrelated_set_and_is_readable() {
         assert_eq!(got.stdout.trim(), "X", "{key}: {got:?}");
     }
 }
+
+/// A theme's per-language keys take the same spellings as `[language.icons]`.
+#[test]
+fn theme_language_keys_accept_aliases_and_any_case() {
+    let env = CliTestEnv::with_config("[ui]\ntheme = \"t\"\n[language]\nshow_versions = false\n")
+        .unwrap();
+    let repo = env.root().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("package.json"), "{}").unwrap();
+    std::fs::create_dir_all(env.themes_dir()).unwrap();
+    let draw = |key: &str, value: &str| {
+        std::fs::write(
+            env.themes_dir().join("t.toml"),
+            format!(
+                "extends = \"text\"\n[segments.language]\nformat = \"[$symbol]($attr $style)\"\n{key} = \"{value}\"\n"
+            ),
+        )
+        .unwrap();
+        env.run_gpy_agent(&[
+            "oneshot",
+            "lang",
+            "--cwd",
+            repo.to_str().expect("utf-8 temp path"),
+            "--format",
+            "ansi",
+        ])
+        .expect("run gpy-agent")
+        .stdout
+    };
+    for (kind, value, drawn) in [
+        ("bg_color", "#010203", "48;2;1;2;3"),
+        ("text_color", "#010203", "38;2;1;2;3"),
+        ("symbol", "SYM", "SYM"),
+        ("style", "italic", "[3;"),
+    ] {
+        let canonical = draw(&format!("node_{kind}"), value);
+        assert!(canonical.contains(drawn), "{kind}: {canonical:?}");
+        for alias in ["js", "Node"] {
+            assert_eq!(draw(&format!("{alias}_{kind}"), value), canonical);
+        }
+    }
+}

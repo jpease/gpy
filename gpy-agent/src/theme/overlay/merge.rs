@@ -2,11 +2,14 @@
 //! deeply at every depth, anything else (arrays included) replaces, `unset`
 //! removes a leaf or a table, and `[segments.language]` has one spelling.
 
-use crate::config::language_icons::{LANGUAGE_FIELDS, flat_language_map, nest_language_table};
+use crate::config::language_icons::{
+    LANGUAGE_FIELDS, LanguageMap, canonical_language_key, flat_language_map, nest_language_table,
+};
+use std::borrow::Cow;
 
 /// Rewrite the `[segments.language]` table of a theme file's `table` to the
-/// nested spelling, so a flat key and its nested twin from another file of
-/// the chain land on the same path.
+/// nested, canonical spelling, so a flat key, its nested twin and an alias of
+/// its language from another file of the chain land on the same path.
 pub(super) fn canonicalise(table: &mut toml::Table) {
     if let Some(toml::Value::Table(segments)) = table.get_mut("segments")
         && let Some(toml::Value::Table(language)) = segments.get_mut("language")
@@ -15,20 +18,27 @@ pub(super) fn canonicalise(table: &mut toml::Table) {
     }
 }
 
-/// `path` in the nested language spelling: `segments.language.<flat key>…`
-/// becomes `segments.language.<map>.<flat key>…`. Other paths are unchanged.
+/// `path` in the nested, canonical language spelling: `segments.language.<key>…`
+/// and `segments.language.<map>.<key>…` both become the latter, with `<key>`'s
+/// language canonical. Other paths are unchanged.
 pub(crate) fn nested_language_path(mut path: Vec<String>) -> Vec<String> {
-    let map = match path.as_slice() {
-        [segments, language, key, ..]
-            if segments == "segments"
-                && language == "language"
-                && !LANGUAGE_FIELDS.contains(&key.as_str()) =>
-        {
-            flat_language_map(key).key()
-        }
-        _ => return path,
+    let [segments, language, key, ..] = path.as_slice() else {
+        return path;
     };
-    path.insert(2, map.to_owned());
+    if segments != "segments" || language != "language" {
+        return path;
+    }
+    if !LANGUAGE_FIELDS.contains(&key.as_str()) {
+        let map = flat_language_map(key).key();
+        path.insert(2, map.to_owned());
+    } else if LanguageMap::from_key(key).is_none() {
+        return path;
+    }
+    if let Some(entry) = path.get_mut(3)
+        && let Cow::Owned(canonical) = canonical_language_key(entry)
+    {
+        *entry = canonical;
+    }
     path
 }
 
