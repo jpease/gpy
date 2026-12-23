@@ -241,7 +241,10 @@ release. A broken measurement is still a hard failure.
   one-time Fish startup and GPY init. (macOS `date` has no `%N`, so amortization
   is the portable way to get per-render resolution.)
 - The memory scenario starts a live daemon, confirms its PID and that its socket
-  reports `state: running`, samples RSS, then shuts it down cleanly.
+  reports `state: running`, samples RSS, then shuts it down cleanly. It fails
+  unless that daemon served the prompts (`cache_entries` in `gpy-agent status`).
+- Every Fish prompt names the bench daemon's socket, and "agent unavailable"
+  runs with `GPY_AGENT_ENABLED=0`, so no other agent is used or started.
 - The idle CPU scenario first checks that `gpy-agent status` reports one watched
   repository and one registered shell, so it never measures an agent that has
   nothing to wake for. CPU time comes from `/proc/<pid>/stat` on Linux and
@@ -251,8 +254,9 @@ release. A broken measurement is still a hard failure.
   zero/empty RSS, or an unresponsive daemon — is a **hard failure in every mode**
   and can never be silently reported as a passing zero. Only a *valid* result
   that exceeds its budget is downgraded to a warning in local mode.
-- All work happens in an isolated sandbox (`XDG_CACHE_HOME`, socket, and
-  repositories under a temp dir), so it never touches your real cache or agent.
+- All work happens in an isolated sandbox (`XDG_CACHE_HOME`,
+  `XDG_RUNTIME_DIR`, socket, and repositories under a temp dir), so it never
+  touches your real cache or agent.
 
 ### Script segments
 

@@ -127,6 +127,14 @@ within_budget() {
 
 daemon_pid() { pgrep -f "gpy-agent start --socket ${BENCH_SOCKET}" 2>/dev/null | head -1; }
 
+# Exit 0 once the bench daemon holds a cache entry, so a prompt reached it: a
+# fresh daemon reports 0.
+bench_daemon_served() {
+  local status
+  status="$(XDG_CACHE_HOME="$BENCH_CACHE" "$AGENT_BIN" status --socket "$BENCH_SOCKET" 2>/dev/null)"
+  grep -q '^cache_entries: [1-9]' <<<"$status"
+}
+
 start_daemon() {
   XDG_CACHE_HOME="$BENCH_CACHE" "$AGENT_BIN" start --socket "$BENCH_SOCKET" >/dev/null 2>&1
 
@@ -156,8 +164,8 @@ prompt_setup() {
   local target="$1"
   # $PATH and $fish_function_path must reach Fish unexpanded.
   # shellcheck disable=SC2016
-  printf 'set -gx PATH "%s/target/release" $PATH; set -gx XDG_CACHE_HOME "%s"; set -gx fish_function_path "%s" $fish_function_path; builtin cd "%s"' \
-    "$AGENT_DIR" "$BENCH_CACHE" "$FISH_FUNCS" "$target"
+  printf 'set -gx PATH "%s/target/release" $PATH; set -gx XDG_CACHE_HOME "%s"; set -gx GPY_AGENT_SOCKET_PATH "%s"; set -gx fish_function_path "%s" $fish_function_path; builtin cd "%s"' \
+    "$AGENT_DIR" "$BENCH_CACHE" "$BENCH_SOCKET" "$FISH_FUNCS" "$target"
 }
 
 prompt_command() {
@@ -362,7 +370,8 @@ scenario_prompt_latency() {
   if [[ -n "$(daemon_pid)" ]]; then
     record_hard "agent unavailable: daemon did not shut down cleanly"
   else
-    run_latency "agent unavailable" "$BUDGET_PROMPT_DEGRADED" "$warm" "$RENDER_ITERS" "$preflight"
+    # Disabled for this run, or its first prompt would start an agent.
+    GPY_AGENT_ENABLED=0 run_latency "agent unavailable" "$BUDGET_PROMPT_DEGRADED" "$warm" "$RENDER_ITERS" "$preflight"
   fi
 }
 
@@ -406,6 +415,11 @@ scenario_memory() {
       awk -v s="$sample" -v p="$peak" 'BEGIN { exit !(s > p) }' && peak="$sample"
     fi
   done
+  if ! bench_daemon_served; then
+    record_hard "long-running RSS: the daemon served no Fish prompt"
+    stop_daemon
+    return
+  fi
   check_memory "long-running RSS" "$BUDGET_MEMORY_LONG" "$peak"
   stop_daemon
 }
@@ -990,7 +1004,9 @@ generate_report() {
 setup_sandbox() {
   export HOME="$BENCH_TMP/home"
   export XDG_CONFIG_HOME="$BENCH_TMP/config" XDG_DATA_HOME="$BENCH_TMP/data"
-  mkdir -p "$HOME"
+  export XDG_RUNTIME_DIR="$BENCH_TMP/run"
+  mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+  chmod 700 "$XDG_RUNTIME_DIR"
   "$AGENT_DIR/target/release/gpy" setup --shell bash --non-interactive --from "$PROJECT_ROOT"
 }
 
