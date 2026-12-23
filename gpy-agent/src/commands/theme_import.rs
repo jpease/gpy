@@ -81,8 +81,10 @@ pub fn run(opts: &ImportOptions<'_>) -> Result<()> {
         print_activation_hints(&artifacts, &name);
     }
 
-    if opts.apply_layout && !artifacts.segments.is_empty() {
-        apply_layout(&artifacts.segments)?;
+    if opts.apply_layout
+        && let Some(segments) = &artifacts.segments
+    {
+        apply_layout(segments)?;
     }
 
     print_warnings(&artifacts);
@@ -221,12 +223,8 @@ fn print_activation_hints(artifacts: &ImportArtifacts, name: &str) {
     ));
     output::detail(format_args!("gpy palette use {name}"));
     output::detail(format_args!("gpy theme use {name}"));
-    if !artifacts.segments.is_empty() {
-        let quoted: Vec<String> = artifacts
-            .segments
-            .iter()
-            .map(|s| format!("\"{s}\""))
-            .collect();
+    if let Some(segments) = &artifacts.segments {
+        let quoted: Vec<String> = segments.iter().map(|s| format!("\"{s}\"")).collect();
         output::detail(
             "# recommended segment order (paste into config.toml, or re-run with --apply-layout):",
         );

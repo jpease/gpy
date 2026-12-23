@@ -354,3 +354,84 @@ fn import_refuses_a_case_variant_of_a_shipped_name() {
         assert!(!written, "{name}: no theme written");
     }
 }
+
+const SEEDED_CONFIG: &str = r#"[ui]
+two_line = false # kept
+enabled_segments = [
+    "directory", # where
+    "git",
+]
+"#;
+
+/// Import `source` over [`SEEDED_CONFIG`]; returns the run and the config text.
+fn import_over_seeded_config(source: &str, apply: bool) -> (cli_harness::CliCommandResult, String) {
+    let env = CliTestEnv::new().unwrap();
+    let path = env.root().join("starship.toml");
+    fs::write(&path, source).unwrap();
+    let config_path = env.config_path();
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::write(&config_path, SEEDED_CONFIG).unwrap();
+    let mut args = vec!["theme", "import", path.to_str().unwrap(), "--name", "demo"];
+    if apply {
+        args.push("--apply-layout");
+    }
+    let result = env.run_gpy(&args).unwrap();
+    result.assert_success("theme import");
+    let config = fs::read_to_string(&config_path).unwrap();
+    (result, config)
+}
+
+fn enabled_segments(config: &str) -> Vec<String> {
+    let table: toml::Table = toml::from_str(config).unwrap();
+    let ui = table.get("ui").unwrap();
+    assert_eq!(
+        ui.get("two_line").and_then(toml::Value::as_bool),
+        Some(false),
+        "{config}"
+    );
+    ui.get("enabled_segments")
+        .and_then(toml::Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn import_apply_layout_writes_an_explicitly_empty_layout() {
+    for (source, warned) in [
+        ("format = \"$character\"\n", None),
+        ("format = \"$kubernetes$character\"\n", Some("kubernetes")),
+        (
+            "format = \"$directory$character\"\n[directory]\ndisabled = true\n",
+            Some("'directory' is disabled"),
+        ),
+    ] {
+        let (result, config) = import_over_seeded_config(source, true);
+        assert_eq!(enabled_segments(&config), Vec::<String>::new(), "{source}");
+        assert!(
+            result.stdout.contains("Applied enabled_segments"),
+            "{result:?}"
+        );
+        if let Some(needle) = warned {
+            assert!(result.stderr.contains(needle), "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn import_without_apply_layout_suggests_an_empty_layout() {
+    let (result, config) = import_over_seeded_config("format = \"$character\"\n", false);
+    assert!(
+        result.stdout.contains("enabled_segments = []"),
+        "{result:?}"
+    );
+    assert_eq!(config, SEEDED_CONFIG);
+}
+
+#[test]
+fn import_of_a_source_without_format_recommends_no_layout() {
+    let (result, config) = import_over_seeded_config("[character]\n", true);
+    assert!(!result.stdout.contains("enabled_segments"), "{result:?}");
+    assert_eq!(config, SEEDED_CONFIG);
+}

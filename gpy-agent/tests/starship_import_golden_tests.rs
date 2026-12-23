@@ -39,7 +39,10 @@ fn default_config_emits_valid_validatable_theme() {
         artifacts.theme.segments.character.success_color.as_str(),
         "green"
     );
-    assert_eq!(artifacts.segments, vec!["directory", "git", "duration"]);
+    assert_eq!(
+        artifacts.segments.as_deref().unwrap(),
+        vec!["directory", "git", "duration"]
+    );
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn preset_config_emits_valid_palette_and_language_colors() {
     );
 
     assert_eq!(
-        artifacts.segments,
+        artifacts.segments.as_deref().unwrap(),
         vec!["directory", "git", "language", "duration"]
     );
     // Per-language symbol is lossy (lives in [language.icons]).
@@ -111,7 +114,7 @@ fn real_world_powerline_preset_survives_import_with_documented_lossy_warnings() 
         .expect("imported theme validates against imported palette");
 
     assert_eq!(
-        artifacts.segments,
+        artifacts.segments.as_deref().unwrap(),
         vec!["username", "directory", "git", "language", "clock"]
     );
     assert_eq!(
@@ -295,9 +298,9 @@ fn build_inline(source: &str) -> ImportArtifacts {
 fn time_module_is_hidden_unless_enabled() {
     // Starship's `time.disabled` defaults to true: `$time` alone draws nothing.
     let hidden = build_inline("format = \"$directory$time\"\n");
-    assert_eq!(hidden.segments, vec!["directory"]);
+    assert_eq!(hidden.segments.as_deref().unwrap(), vec!["directory"]);
     let table_only = build_inline("format = \"$directory$time\"\n[time]\nformat = \"at $time\"\n");
-    assert_eq!(table_only.segments, vec!["directory"]);
+    assert_eq!(table_only.segments.as_deref().unwrap(), vec!["directory"]);
     assert!(
         table_only
             .warnings
@@ -308,24 +311,27 @@ fn time_module_is_hidden_unless_enabled() {
     );
 
     let enabled = build_inline("format = \"$directory$time\"\n[time]\ndisabled = false\n");
-    assert_eq!(enabled.segments, vec!["directory", "clock"]);
+    assert_eq!(
+        enabled.segments.as_deref().unwrap(),
+        vec!["directory", "clock"]
+    );
 }
 
 #[test]
 fn dollar_all_does_not_enable_the_hidden_clock() {
     let hidden = build_inline("format = \"$all\"\n");
     assert!(
-        !hidden.segments.iter().any(|s| s == "clock"),
+        !hidden.segments.iter().flatten().any(|s| s == "clock"),
         "{:?}",
-        hidden.segments
+        hidden.segments.as_deref().unwrap()
     );
-    assert!(hidden.segments.iter().any(|s| s == "directory"));
+    assert!(hidden.segments.iter().flatten().any(|s| s == "directory"));
 
     let enabled = build_inline("format = \"$all\"\n[time]\ndisabled = false\n");
     assert!(
-        enabled.segments.iter().any(|s| s == "clock"),
+        enabled.segments.iter().flatten().any(|s| s == "clock"),
         "{:?}",
-        enabled.segments
+        enabled.segments.as_deref().unwrap()
     );
 }
 
