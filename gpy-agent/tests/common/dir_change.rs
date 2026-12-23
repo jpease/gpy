@@ -54,7 +54,7 @@ pub const DIR_CHANGES: [DirChange; 3] = [
 ];
 
 fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir(to).expect("create the copy");
+    fs::create_dir_all(to).expect("create the copy");
     for entry in fs::read_dir(from).expect("list the directory") {
         let source = entry.expect("directory entry").path();
         let target = to.join(source.file_name().expect("entry name"));

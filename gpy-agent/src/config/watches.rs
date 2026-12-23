@@ -5,34 +5,11 @@
 use crate::config::location::resolve_active_config;
 use crate::sync_ext::MutexExt;
 use crate::watcher::dir_identity::DirState;
+use crate::watcher::hot_reload::{CanonicalTarget, is_dangling};
 use crate::watcher::{ReloadKind, WatchCoordinator, WatchRegistry};
 use crate::{Error, Result, debug_log};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-/// Where the active candidate's symlink resolves: the target file (registered
-/// as a config path) and, when it lives in another directory, that directory
-/// (shallow-watched).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CanonicalTarget {
-    file: PathBuf,
-    watch_dir: Option<PathBuf>,
-}
-
-impl CanonicalTarget {
-    /// The resolved target of `config_path`, `None` when it does not resolve
-    /// or is not a symlink to elsewhere.
-    fn resolve(config_path: &Path) -> Option<Self> {
-        let file = std::fs::canonicalize(config_path).ok()?;
-        let target_dir = file.parent()?.to_path_buf();
-        let link_dir = std::fs::canonicalize(config_path.parent()?).ok()?;
-        if file == link_dir.join(config_path.file_name()?) {
-            return None;
-        }
-        let watch_dir = (target_dir != link_dir).then_some(target_dir);
-        Some(Self { file, watch_dir })
-    }
-}
 
 /// `path` with its directory's links resolved but not its own: how the OS
 /// reports an entry that does not exist yet, or that is itself a link.
@@ -58,16 +35,20 @@ pub(super) struct ConfigWatches {
     registry: Arc<WatchRegistry>,
     candidates: Arc<[PathBuf]>,
     candidate_spellings: Vec<PathBuf>,
+    /// Where the active palette file is looked up, if anywhere.
+    config_root: Option<PathBuf>,
     gpy_dirs: Vec<GpyDir>,
-    /// Symlink target tracked when the active candidate is a symlink.
-    canonical: Option<CanonicalTarget>,
+    /// Targets of the active config and palette files that are symlinks; one
+    /// whose directory could not be watched is not listed, so it is retried.
+    targets: Vec<CanonicalTarget>,
 }
 
 impl ConfigWatches {
     /// Watch every candidate's parent (see [`Self::watch_dir`]), and
     /// `config_root` when it is none of them. The first is created if missing
     /// (`config set` writes there), others only if absolute and existing. One
-    /// directory failing does not disable the rest.
+    /// directory failing does not disable the rest. Then follow the links of
+    /// the active config file and of `palette` below `config_root`.
     ///
     /// # Errors
     /// Returns the first failure only when no directory could be watched.
@@ -75,22 +56,24 @@ impl ConfigWatches {
         coordinator: &mut WatchCoordinator,
         candidates: &Arc<[PathBuf]>,
         config_root: Option<&Path>,
+        palette: &str,
     ) -> Result<Self> {
         let mut watches = Self {
             registry: Arc::clone(coordinator.registry()),
             candidates: Arc::clone(candidates),
             candidate_spellings: Vec::new(),
+            config_root: config_root.map(Path::to_path_buf),
             gpy_dirs: Vec::new(),
-            canonical: None,
+            targets: Vec::new(),
         };
-        let mut watched: Vec<&Path> = Vec::new();
+        let mut armed_dirs: Vec<&Path> = Vec::new();
         let mut first_error: Option<Error> = None;
         let parents = candidates.iter().map(|candidate| candidate.parent());
         for (index, dir) in parents.chain([config_root]).enumerate() {
             let Some(parent) = dir else {
                 continue;
             };
-            if watched.contains(&parent) {
+            if armed_dirs.contains(&parent) {
                 continue;
             }
             let armed = if index == 0 {
@@ -102,7 +85,7 @@ impl ConfigWatches {
                 continue;
             };
             match armed {
-                Ok(()) => watched.push(parent),
+                Ok(()) => armed_dirs.push(parent),
                 Err(e) => {
                     crate::warn_log!(
                         "config",
@@ -116,12 +99,12 @@ impl ConfigWatches {
             }
         }
         if let Some(error) = first_error
-            && watched.is_empty()
+            && armed_dirs.is_empty()
         {
             return Err(error);
         }
         watches.register_paths();
-        watches.follow_canonical(coordinator);
+        watches.follow_targets(coordinator, palette);
         Ok(watches)
     }
 
@@ -237,50 +220,79 @@ impl ConfigWatches {
         }
     }
 
-    /// Track the active candidate's symlink target: its directory is watched
-    /// (shallow), since a write through the link lands there and the link's
-    /// directory never reports it, and the file is registered, since it may
-    /// have any name. Changes nothing unless the target moved. Best-effort.
-    fn follow_canonical(&mut self, coordinator: &mut WatchCoordinator) {
-        let next = resolve_active_config(&self.candidates)
-            .and_then(|(path, _existing)| CanonicalTarget::resolve(&path));
-        if self.canonical == next {
-            return;
-        }
-        if let Some(old) = self.canonical.take() {
-            self.registry.unregister_config_path(&old.file);
-            if let Some(dir) = old.watch_dir
-                && let Err(e) = coordinator.unwatch_directory_shallow(&dir)
+    /// Track the symlink targets of the active config file and of `palette`:
+    /// a write through a link lands in the target's directory, which the
+    /// link's own never reports. Changes nothing unless a target moved, except
+    /// that a target gone missing stays tracked, to see it return.
+    fn follow_targets(&mut self, coordinator: &mut WatchCoordinator, palette: &str) {
+        let config_file = resolve_active_config(&self.candidates).map(|(path, _existing)| path);
+        let palette_file = self
+            .config_root
+            .as_ref()
+            .map(|root| root.join("palettes").join(format!("{palette}.toml")));
+        let links: Vec<PathBuf> = config_file.into_iter().chain(palette_file).collect();
+        let wanted: Vec<CanonicalTarget> = links
+            .iter()
+            .filter_map(|link| CanonicalTarget::resolve(link))
+            .collect();
+
+        let mut changed = false;
+        if !links.iter().any(|link| is_dangling(link)) {
+            for old in self
+                .targets
+                .extract_if(.., |target| !wanted.contains(target))
             {
-                debug_log!("config", "Failed to unwatch {}: {e}", dir.display());
-            }
-        }
-        if let Some(mut target) = next {
-            self.registry.register_config_path(&target.file);
-            if let Some(dir) = target.watch_dir.take() {
-                match coordinator.watch_directory_shallow(&dir) {
-                    Ok(()) => target.watch_dir = Some(dir),
-                    Err(e) => debug_log!("config", "Failed to watch {}: {e}", dir.display()),
+                changed = true;
+                self.registry.unregister_reload_path(&old.file);
+                if let Some(dir) = &old.watch_dir
+                    && let Err(e) = coordinator.unwatch_directory_shallow(dir)
+                {
+                    debug_log!("config", "Failed to unwatch {}: {e}", dir.display());
                 }
             }
-            self.canonical = Some(target);
+        }
+        for target in wanted {
+            if self.targets.contains(&target) {
+                continue;
+            }
+            if let Some(dir) = &target.watch_dir
+                && let Err(e) = coordinator.watch_directory_shallow(dir)
+            {
+                debug_log!("config", "Failed to watch {}: {e}", dir.display());
+                continue;
+            }
+            changed = true;
+            // One spelling: the file is canonical.
+            let _ = self
+                .registry
+                .register_reload_path(&target.file, ReloadKind::Config);
+            self.targets.push(target);
+        }
+        if changed {
+            // A candidate is also registered under what it resolved to.
+            self.register_paths();
         }
     }
 
-    /// Follow every directory and link that moved, from a reload callback.
-    pub(super) fn follow(watches: &Mutex<Option<Self>>, watcher: &Mutex<Option<WatchCoordinator>>) {
+    /// Follow every directory and link that moved, from a reload callback;
+    /// `palette` names the active palette.
+    pub(super) fn follow(
+        watches: &Mutex<Option<Self>>,
+        slot: &Mutex<Option<WatchCoordinator>>,
+        palette: &str,
+    ) {
         // Taken first, so a concurrent callback waits instead of skipping.
         let mut guard = watches.lock_or_recover();
         let Some(current) = guard.as_mut() else {
             return;
         };
         // `stop` holds this lock while joining the thread we run on.
-        let Ok(mut slot) = watcher.try_lock() else {
+        let Ok(mut running) = slot.try_lock() else {
             return;
         };
-        if let Some(coordinator) = slot.as_mut() {
+        if let Some(coordinator) = running.as_mut() {
             current.follow_dirs(coordinator);
-            current.follow_canonical(coordinator);
+            current.follow_targets(coordinator, palette);
         }
     }
 
@@ -289,8 +301,8 @@ impl ConfigWatches {
         for spelling in &self.candidate_spellings {
             self.registry.unregister_config_path(spelling);
         }
-        if let Some(target) = &self.canonical {
-            self.registry.unregister_config_path(&target.file);
+        for target in &self.targets {
+            self.registry.unregister_reload_path(&target.file);
         }
         for spelling in self.gpy_dirs.iter().flat_map(|dir| &dir.spellings) {
             self.registry.unregister_reload_path(spelling);

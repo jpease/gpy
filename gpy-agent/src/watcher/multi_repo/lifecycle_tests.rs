@@ -103,7 +103,7 @@ fn take_arming_calls(log: &CallLog) -> Vec<String> {
 #[cfg(unix)]
 fn replace_dir(path: &Path, fill: impl Fn(&Path)) {
     let staged = path.with_extension("staged");
-    std::fs::create_dir(&staged).expect("staged dir");
+    std::fs::create_dir_all(&staged).expect("staged dir");
     fill(&staged);
     std::fs::rename(path, path.with_extension("old")).expect("move the old dir away");
     std::fs::rename(&staged, path).expect("move the new dir in");
@@ -507,7 +507,7 @@ fn missing_and_failing_repos_do_not_stop_the_check() {
     );
     watcher.rearm_replaced_repos();
     assert!(
-        unwatched(&watcher).len() <= before_retry + 1,
+        unwatched(&watcher).len() <= before_retry.saturating_add(1),
         "and then left alone"
     );
 }

@@ -149,9 +149,13 @@ impl ConfigManager {
         let started = self.hot_reload.start_watcher(|| {
             let on_reload_option = self.on_reload.lock_or_recover().clone();
             let follow: Box<dyn Fn() + Send + Sync + 'static> = {
-                let watcher = self.hot_reload.watcher_handle();
+                let slot = self.hot_reload.watcher_handle();
                 let watches = Arc::clone(&self.watches);
-                Box::new(move || ConfigWatches::follow(&watches, &watcher))
+                let config = Arc::clone(&self.config);
+                Box::new(move || {
+                    let active = Arc::clone(&config.read_or_recover());
+                    ConfigWatches::follow(&watches, &slot, active.ui.palette.as_str());
+                })
             };
 
             let reload_callback = Self::create_reload_callback(
@@ -174,6 +178,7 @@ impl ConfigManager {
                 &mut coordinator,
                 &self.candidates,
                 self.config_root.as_deref(),
+                self.get().ui.palette.as_str(),
             )?;
             *self.watches.lock_or_recover() = Some(watches);
             Ok(coordinator)
@@ -274,6 +279,8 @@ impl ConfigManager {
             // edit made meanwhile is still read by this reload.
             follow();
             Self::reload_and_apply(&config, &reload_gate, &candidates, on_reload.as_ref());
+            // The new config may select another palette.
+            follow();
         })
     }
 
@@ -761,6 +768,61 @@ theme = "other"
         assert!(!registry.is_registered_config_path(&existing));
     }
 
+    /// Linked config and palette files are followed to their targets.
+    /// Switching the palette or a link releases the old target, unless the
+    /// link dangles, when it stays tracked for the target's return.
+    #[cfg(unix)]
+    #[test]
+    fn link_targets_are_registered_only_while_in_use() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical base");
+        let root = base.join("gpy");
+        std::fs::create_dir_all(root.join("palettes")).expect("create palettes");
+        // One directory for every target: the watches there are shared.
+        let dot = base.join("dot");
+        std::fs::create_dir_all(&dot).expect("create dot");
+        for name in ["c.toml", "p.toml", "q.toml", "r.toml"] {
+            std::fs::write(dot.join(name), "").expect("write target");
+        }
+        let link = |name: &str, target: &str| {
+            let _ = std::fs::remove_file(root.join(name));
+            symlink(dot.join(target), root.join(name)).expect("link");
+        };
+        link("config.toml", "c.toml");
+        link("palettes/p.toml", "p.toml");
+        link("palettes/q.toml", "q.toml");
+        let mut manager = ConfigManager::from_path(root.join("config.toml")).expect("manager");
+        manager.config_root = Some(root.clone());
+        let registry = Arc::new(WatchRegistry::new());
+        manager
+            .start_watching_with(Duration::from_millis(100), &registry)
+            .expect("start watching");
+        let follow = |palette: &str| {
+            ConfigWatches::follow(
+                &manager.watches,
+                &manager.hot_reload.watcher_handle(),
+                palette,
+            );
+            ["c.toml", "p.toml", "q.toml", "r.toml"]
+                .into_iter()
+                .filter(|name| registry.reload_kind(&dot.join(name)).is_some())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(follow("p"), ["c.toml", "p.toml"]);
+        assert_eq!(follow("q"), ["c.toml", "q.toml"], "palette switched");
+        link("palettes/q.toml", "r.toml");
+        assert_eq!(follow("q"), ["c.toml", "r.toml"], "link switched");
+        std::fs::remove_file(dot.join("r.toml")).expect("delete the target");
+        assert_eq!(follow("q"), ["c.toml", "r.toml"], "dangling");
+        assert_eq!(follow("default"), ["c.toml"], "no user palette");
+
+        manager.stop_watching();
+        assert_eq!(registry.registered_reload_count(), 0);
+    }
+
     /// Nothing stays registered after the config directory moved: the stored
     /// spellings are dropped, not ones derived from where it is now.
     #[cfg(unix)]
@@ -770,7 +832,7 @@ theme = "other"
         let base = std::fs::canonicalize(temp.path()).expect("canonical base");
         let (first, second, link) = (base.join("one"), base.join("two"), base.join("gpy"));
         for tree in [&first, &second] {
-            std::fs::create_dir(tree).expect("create tree");
+            std::fs::create_dir_all(tree).expect("create tree");
             std::fs::write(tree.join("config.toml"), "").expect("write config");
         }
         std::os::unix::fs::symlink(&first, &link).expect("link");
@@ -784,7 +846,11 @@ theme = "other"
 
         std::fs::remove_file(&link).expect("unlink");
         std::os::unix::fs::symlink(&second, &link).expect("relink");
-        ConfigWatches::follow(&manager.watches, &manager.hot_reload.watcher_handle());
+        ConfigWatches::follow(
+            &manager.watches,
+            &manager.hot_reload.watcher_handle(),
+            "default",
+        );
         assert_eq!(registry.reload_kind(&edited), None, "the old tree");
         assert!(
             registry

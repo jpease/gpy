@@ -139,6 +139,34 @@ const EDIT_THEME_IN_LINKED_DIRECTORY: Mechanism = Mechanism {
     apply: edit_active_theme_in_place,
     doorbells: Some(1),
 };
+const EDIT_LINKED_PALETTE_TARGET: Mechanism = Mechanism {
+    name: "edit the target of a symlinked palette",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: |h| {
+        save_by_rename(
+            &h.dotfiles_dir().join("mine.toml"),
+            &palette_toml("#123456"),
+        );
+    },
+    doorbells: Some(1),
+};
+const EDIT_LINKED_THEME_TARGET: Mechanism = Mechanism {
+    name: "edit the target of a symlinked theme",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: |h| {
+        save_by_rename(
+            &h.dotfiles_dir().join("active.toml"),
+            &theme_toml("magenta"),
+        );
+    },
+    doorbells: Some(1),
+};
+const RELINK_PALETTE_THEN_EDIT: Mechanism = Mechanism {
+    name: "point a symlinked palette at another file, then edit that",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: relink_palette_then_edit,
+    doorbells: Some(2),
+};
 const REAPPLY_SAME_PALETTE: Mechanism = Mechanism {
     name: "rewrite config.toml with the same palette name after a palette edit",
     setup: None,
@@ -255,6 +283,57 @@ fn link_gpy_directory_into_dotfiles(h: &Harness) {
     fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
     fs::rename(h.gpy_config_dir(), &target).expect("move the gpy directory");
     std::os::unix::fs::symlink(&target, h.gpy_config_dir()).expect("link it back");
+}
+
+fn link_palette_and_theme_into_dotfiles(h: &Harness) {
+    fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
+    for file in ["palettes/mine.toml", "themes/active.toml"] {
+        let link = h.gpy_config_dir().join(file);
+        let target = h.dotfiles_dir().join(link.file_name().expect("file name"));
+        fs::rename(&link, &target).expect("move the file into dotfiles");
+        std::os::unix::fs::symlink(&target, &link).expect("link it back");
+    }
+}
+
+/// Save as many editors do: a new file renamed over the old one.
+fn save_by_rename(path: &Path, content: &str) {
+    let staged = path.with_extension("tmp");
+    fs::write(&staged, content).expect("write the new file");
+    fs::rename(&staged, path).expect("replace the old file");
+}
+
+fn relink_palette_then_edit(h: &Harness) {
+    let other = h.home.join("other-dotfiles");
+    fs::create_dir_all(&other).expect("create second dir");
+    let target = other.join("p.toml");
+    fs::write(&target, palette_toml("#111111")).expect("write second target");
+    let staged = other.join("staged");
+    std::os::unix::fs::symlink(&target, &staged).expect("stage link");
+    fs::rename(&staged, h.gpy_config_dir().join("palettes/mine.toml")).expect("switch link");
+    // Past the switch's own reload, so the edit needs a watch on the new target.
+    std::thread::sleep(QUIET_PERIOD);
+    save_by_rename(&target, &palette_toml("#123456"));
+}
+
+/// A full theme whose only distinguishing field is the clock text colour,
+/// which the prompt values carry as `__color_clock_fg`.
+fn theme_toml(clock_text_color: &str) -> String {
+    let content = DEFAULT_THEME_CONTENT.replacen(
+        "text_color = \"white\"\nbg_color = \"black\"\ntime_format",
+        &format!("text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"),
+        1,
+    );
+    assert!(
+        content.contains(&format!(
+            "text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"
+        )),
+        "theme anchor must match the default theme"
+    );
+    content
+}
+
+fn palette_toml(red: &str) -> String {
+    format!("name = \"{ACTIVE_PALETTE}\"\n\n[colors]\nred = \"{red}\"\ngreen = \"green\"\n")
 }
 
 fn external_config_path(h: &Harness) {
@@ -392,25 +471,12 @@ impl Harness {
         self.home.join(".config").join("gpy").join("config.toml")
     }
 
-    /// A full theme whose only distinguishing field is the clock text colour,
-    /// which the prompt values carry as `__color_clock_fg`.
     fn write_theme(&self, name: &str, clock_text_color: &str) {
-        let content = DEFAULT_THEME_CONTENT.replacen(
-            "text_color = \"white\"\nbg_color = \"black\"\ntime_format",
-            &format!("text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"),
-            1,
-        );
-        assert!(
-            content.contains(&format!(
-                "text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"
-            )),
-            "theme anchor must match the default theme"
-        );
         let path = self
             .gpy_config_dir()
             .join("themes")
             .join(format!("{name}.toml"));
-        fs::write(path, content).expect("write theme");
+        fs::write(path, theme_toml(clock_text_color)).expect("write theme");
     }
 
     fn write_palette(&self, red: &str) {
@@ -418,13 +484,7 @@ impl Harness {
             .gpy_config_dir()
             .join("palettes")
             .join(format!("{ACTIVE_PALETTE}.toml"));
-        fs::write(
-            path,
-            format!(
-                "name = \"{ACTIVE_PALETTE}\"\n\n[colors]\nred = \"{red}\"\ngreen = \"green\"\n"
-            ),
-        )
-        .expect("write palette");
+        fs::write(path, palette_toml(red)).expect("write palette");
     }
 
     fn write_config(&self, theme: &str, transient_prompt: bool) {
@@ -618,6 +678,24 @@ fn hot_reload_edit_gitignored_palette() {
 #[serial]
 fn hot_reload_edit_theme_in_linked_directory() {
     run_mechanism(&EDIT_THEME_IN_LINKED_DIRECTORY);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_linked_palette_target() {
+    run_mechanism(&EDIT_LINKED_PALETTE_TARGET);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_linked_theme_target() {
+    run_mechanism(&EDIT_LINKED_THEME_TARGET);
+}
+
+#[test]
+#[serial]
+fn hot_reload_relink_palette_then_edit() {
+    run_mechanism(&RELINK_PALETTE_THEN_EDIT);
 }
 
 #[test]

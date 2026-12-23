@@ -4,7 +4,8 @@
 use crate::debug_log;
 use crate::theme::overlay::ThemeChain;
 use crate::watcher::dir_identity::DirState;
-use crate::watcher::{ReloadKind, WatchCoordinator, WatchRegistry};
+use crate::watcher::hot_reload::{CanonicalTarget, is_dangling};
+use crate::watcher::{FileEvent, ReloadKind, WatchCoordinator, WatchRegistry};
 use std::path::{Path, PathBuf};
 
 /// A path to watch for the active chain.
@@ -13,8 +14,11 @@ struct SourceWatch {
     /// Its directory's links are resolved, so a moved directory gives another
     /// path and the watch on the old one can still be named.
     path: PathBuf,
-    /// The directory to register as a theme source: one outside the config
-    /// root, which nothing else registers.
+    /// Whether `path` is a directory watched only for the link target in it,
+    /// so shallowly.
+    target_dir: bool,
+    /// The path to register as a theme source, where nothing else does: a
+    /// directory outside the config root, or a link's target file.
     register: Option<PathBuf>,
 }
 
@@ -43,13 +47,20 @@ fn is_outside(dir: &Path, config_root: Option<&Path>) -> bool {
 /// Watches `chain` needs beyond the always-watched user themes dir (none
 /// without a config root): the directory of each file outside it (a plugin's
 /// `themes/`), and each file on disk, since some notify backends report
-/// truncate/write saves only on a file watch.
+/// truncate/write saves only on a file watch. For a symlink to another
+/// directory, that directory instead: a save that replaces the target, or
+/// another target, would leave a watch on the link behind.
 fn wanted_watches(chain: &ThemeChain, config_root: Option<&Path>) -> Vec<SourceWatch> {
     let user_themes_dir = config_root.map(|root| root.join("themes"));
     let mut wanted: Vec<SourceWatch> = Vec::new();
-    let mut want = |path: PathBuf, register: Option<PathBuf>| {
-        if !wanted.iter().any(|known| known.path == path) {
-            wanted.push(SourceWatch { path, register });
+    let mut want = |path: PathBuf, target_dir: bool, register: Option<PathBuf>| {
+        let source = SourceWatch {
+            path,
+            target_dir,
+            register,
+        };
+        if !wanted.contains(&source) {
+            wanted.push(source);
         }
     };
     for link in chain.iter() {
@@ -57,13 +68,19 @@ fn wanted_watches(chain: &ThemeChain, config_root: Option<&Path>) -> Vec<SourceW
             continue;
         };
         let real_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let file = real_dir.join(name);
+        let entry = real_dir.join(name);
         if Some(dir) != user_themes_dir.as_deref() {
             let register = is_outside(dir, config_root).then(|| dir.to_path_buf());
-            want(real_dir, register);
+            want(real_dir, false, register);
         }
         if link.on_disk {
-            want(file, None);
+            match CanonicalTarget::resolve(&link.path) {
+                Some(CanonicalTarget {
+                    file,
+                    watch_dir: Some(target_dir),
+                }) => want(target_dir, true, Some(file)),
+                _ => want(entry, false, None),
+            }
         }
     }
     wanted
@@ -85,11 +102,44 @@ impl SourceWatches {
 
     /// Bring the watches in line with the user themes directory now there and
     /// with `chain`, touching only what changed. A watch that fails is logged
-    /// and retried on the next call.
+    /// and retried on the next call. While a link of the chain dangles,
+    /// nothing is released, so its target is seen to return.
     pub(super) fn follow(&mut self, coordinator: &mut WatchCoordinator, chain: &ThemeChain) {
         let config_root = crate::paths::config_root().ok();
         self.follow_themes_dir(coordinator, config_root.as_deref());
-        self.follow_chain(coordinator, wanted_watches(chain, config_root.as_deref()));
+        let wanted = wanted_watches(chain, config_root.as_deref());
+        if !chain.iter().any(|link| is_dangling(&link.path)) {
+            self.release_except(coordinator, &wanted);
+        }
+        self.acquire(coordinator, wanted);
+    }
+
+    /// Whether `event` is only about other files beside a link's target,
+    /// whose directory (perhaps the home directory) is busy with them.
+    pub(super) fn is_unrelated(&self, event: &FileEvent) -> bool {
+        let paths = match event {
+            FileEvent::Git { paths } => paths.as_slice().unwrap_or_default(),
+            FileEvent::Language { path } => std::slice::from_ref(path),
+            FileEvent::Config { .. } | FileEvent::Theme { .. } => &[],
+        };
+        let beside_a_target = |path: &PathBuf| {
+            self.sources.iter().any(|source| {
+                source.watch.target_dir && path.parent() == Some(source.watch.path.as_path())
+            })
+        };
+        let below_a_source = |path: &PathBuf| {
+            let themes_dir = self.themes_dir.iter().map(|dir| &dir.canonical);
+            self.sources
+                .iter()
+                .filter(|source| !source.watch.target_dir)
+                .map(|source| &source.watch.path)
+                .chain(themes_dir)
+                .any(|watched| path.starts_with(watched))
+        };
+        !paths.is_empty()
+            && paths
+                .iter()
+                .all(|path| beside_a_target(path) && !below_a_source(path))
     }
 
     /// Point the recursive watch at the user themes directory now there.
@@ -104,36 +154,40 @@ impl SourceWatches {
         }
         // The watches of files below a replaced directory are stale too, even
         // where their paths are unchanged.
-        self.follow_chain(coordinator, Vec::new());
+        self.release_except(coordinator, &[]);
         if let Some(old) = self.themes_dir.take() {
-            unwatch(coordinator, &old.canonical);
+            unwatch(coordinator, &old.canonical, false);
         }
         if let Some(state) = now
-            && watch(coordinator, &state.canonical)
+            && watch(coordinator, &state.canonical, false)
         {
             self.themes_dir = Some(state);
         }
     }
 
-    /// Make the source watches match `wanted`, releasing stale ones first.
-    fn follow_chain(&mut self, coordinator: &mut WatchCoordinator, wanted: Vec<SourceWatch>) {
+    /// Release every source watch not in `wanted`.
+    fn release_except(&mut self, coordinator: &mut WatchCoordinator, wanted: &[SourceWatch]) {
         for stale in self
             .sources
             .extract_if(.., |source| !wanted.contains(&source.watch))
         {
-            unwatch(coordinator, &stale.watch.path);
+            unwatch(coordinator, &stale.watch.path, stale.watch.target_dir);
             unregister(coordinator.registry(), &stale);
         }
+    }
+
+    /// Watch and register whatever of `wanted` is not armed yet.
+    fn acquire(&mut self, coordinator: &mut WatchCoordinator, wanted: Vec<SourceWatch>) {
         for source in wanted {
             if self.sources.iter().any(|armed| armed.watch == source)
-                || !watch(coordinator, &source.path)
+                || !watch(coordinator, &source.path, source.target_dir)
             {
                 continue;
             }
-            let spellings = source.register.as_ref().map_or_else(Vec::new, |dir| {
+            let spellings = source.register.as_ref().map_or_else(Vec::new, |path| {
                 coordinator
                     .registry()
-                    .register_reload_path(dir, ReloadKind::Theme)
+                    .register_reload_path(path, ReloadKind::Theme)
             });
             self.sources.push(ArmedSource {
                 watch: source,
@@ -156,16 +210,26 @@ fn unregister(registry: &WatchRegistry, source: &ArmedSource) {
     }
 }
 
-/// Watch `path` recursively; whether that worked.
-fn watch(coordinator: &mut WatchCoordinator, path: &Path) -> bool {
-    coordinator
-        .watch_directory(path)
+/// Watch `path`, recursively unless `shallow`; whether that worked.
+fn watch(coordinator: &mut WatchCoordinator, path: &Path, shallow: bool) -> bool {
+    let watched = if shallow {
+        coordinator.watch_directory_shallow(path)
+    } else {
+        coordinator.watch_directory(path)
+    };
+    watched
         .inspect_err(|e| debug_log!("theme", "Failed to watch {}: {e}", path.display()))
         .is_ok()
 }
 
-fn unwatch(coordinator: &mut WatchCoordinator, path: &Path) {
-    if let Err(e) = coordinator.unwatch_directory(path) {
+/// Undo one [`watch`] of `path` in the same mode.
+fn unwatch(coordinator: &mut WatchCoordinator, path: &Path, shallow: bool) {
+    let released = if shallow {
+        coordinator.unwatch_directory_shallow(path)
+    } else {
+        coordinator.unwatch_directory(path)
+    };
+    if let Err(e) = released {
         debug_log!("theme", "Failed to unwatch {}: {e}", path.display());
     }
 }

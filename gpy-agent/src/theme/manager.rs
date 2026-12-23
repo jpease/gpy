@@ -148,9 +148,12 @@ impl ReloadTarget {
         }
     }
 
-    /// Reload the active name from its current chain, logging failures, and
-    /// re-arm the source watches if the theme changed. Returns whether it did.
+    /// Reload the active name from its current chain, logging failures.
+    /// Returns whether the theme changed. The watches are re-armed before, as
+    /// a link may lead elsewhere now even if the theme there is the same or
+    /// broken, and again for a changed chain.
     fn reload_step(&self, context: &str) -> bool {
+        self.try_rearm();
         let check = |loaded: &LoadedTheme, active: &ThemeConfig| {
             run_check(&self.reload_check, loaded, active)
         };
@@ -166,11 +169,16 @@ impl ReloadTarget {
                 return false;
             }
         }
-        // Only `try_lock`: `stop` holds the slot while joining the thread we run on.
+        self.try_rearm();
+        true
+    }
+
+    /// [`rearm`](Self::rearm) from a watcher thread. Only `try_lock`: `stop`
+    /// holds the slot while joining the thread we run on.
+    fn try_rearm(&self) {
         if let Ok(mut slot) = self.watcher.try_lock() {
             self.rearm(&mut slot);
         }
-        true
     }
 
     /// Point the watches at the user themes dir now there and at the active
@@ -429,11 +437,11 @@ impl ThemeManager {
     /// # Errors
     /// Returns an error if there is no config root or the directory cannot be created.
     fn create_user_themes_dir() -> Result<()> {
-        let dir = Self::user_themes_dir()?;
-        if dir.is_dir() {
-            return Ok(());
+        let root = crate::paths::config_root()?;
+        if !root.is_dir() {
+            return Err(Error::config(format!("{} does not exist", root.display())));
         }
-        std::fs::create_dir(&dir).map_err(Error::from)
+        std::fs::create_dir_all(root.join("themes")).map_err(Error::from)
     }
 
     /// Switch to a different theme, installed in a single write.
@@ -535,8 +543,14 @@ impl ThemeManager {
 
         let started = self.hot_reload.start_watcher(|| {
             let target = self.reload_target();
-            let callback = Box::new(move |_event: crate::watcher::DebouncedEvent| {
-                target.reload_and_apply("watch callback");
+            let callback = Box::new(move |event: crate::watcher::DebouncedEvent| {
+                let unrelated = target
+                    .source_watches
+                    .lock_or_recover()
+                    .is_unrelated(&event.event);
+                if !unrelated {
+                    target.reload_and_apply("watch callback");
+                }
             });
 
             let mut watcher = WatchCoordinator::new(

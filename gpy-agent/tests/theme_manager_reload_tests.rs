@@ -577,3 +577,87 @@ fn switching_themes_does_not_recreate_a_missing_config_directory() {
     manager.stop_watching();
     assert!(!gpy_dir.exists());
 }
+
+/// A theme linked into another directory: every save that replaces the target
+/// reloads, not just the first; after the link is switched, edits to the new
+/// target reload and edits to the old one run no reload; a target missing for
+/// a while is seen to return; and other files beside the target run none.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn a_linked_theme_follows_its_target() {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SETTLE: Duration = Duration::from_millis(1500);
+    let temp_dir = TempDir::new().unwrap();
+    let base = fs::canonicalize(temp_dir.path()).unwrap();
+    let _env = EnvGuard::set_one("XDG_CONFIG_HOME", &base);
+    let user_themes = base.join("gpy/themes");
+    fs::create_dir_all(&user_themes).unwrap();
+    let (first, second) = (base.join("one/t.toml"), base.join("two/u.toml"));
+    for target in [&first, &second] {
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, icon_theme("A")).unwrap();
+    }
+    let link = user_themes.join("mine.toml");
+    symlink(&first, &link).unwrap();
+
+    let manager = ThemeManager::new("mine").unwrap();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    manager.set_reload_callback(Arc::new(move |reload| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        reload();
+    }));
+    manager.start_watching(Duration::from_millis(50)).unwrap();
+    std::thread::sleep(SETTLE);
+    // Saved once: repeating it would hide a watch lost to an earlier save.
+    let save = |target: &Path, icon: &str| {
+        let staged = target.with_extension("tmp");
+        fs::write(&staged, icon_theme(icon)).unwrap();
+        fs::rename(&staged, target).unwrap();
+    };
+    let shows = |icon: &str| {
+        wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+            prompt_symbol(&manager) == icon
+        })
+    };
+    for icon in ["B", "C", "D"] {
+        save(&first, icon);
+        assert!(shows(icon), "save {icon}");
+        std::thread::sleep(SETTLE);
+    }
+
+    // To an identical file: only the target changes, not the theme.
+    save(&second, "D");
+    let staged = base.join("staged");
+    symlink(&second, &staged).unwrap();
+    fs::rename(&staged, &link).unwrap();
+    std::thread::sleep(SETTLE);
+    save(&second, "E");
+    assert!(shows("E"), "an edit to the new target");
+    std::thread::sleep(SETTLE);
+
+    let before = runs.load(Ordering::SeqCst);
+    save(&first, "X");
+    fs::write(second.with_file_name("other.txt"), "x").unwrap();
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        before,
+        "neither the old target nor a neighbour may reload"
+    );
+
+    fs::remove_file(&second).unwrap();
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        prompt_symbol(&manager),
+        "E",
+        "a dangling link keeps the theme"
+    );
+    save(&second, "F");
+    assert!(shows("F"), "the target returned");
+    manager.stop_watching();
+}
