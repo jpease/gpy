@@ -7,10 +7,12 @@ use super::lifecycle;
 use super::output;
 use super::rc_block::{has_start, remove_blocks};
 use super::setup::{DataRoot, Environment, SHELLS, shell_dir_for};
-use super::setup_fish::{is_gpy_prompt_link, legacy_trees};
+use super::setup_fish::is_gpy_prompt_link;
 use super::setup_install::{
     fish_completions_dir, install_lock_file, plugins_target, roots_overlap,
 };
+use super::setup_leftovers::legacy_trees;
+use super::setup_wiring::startup_files;
 use crate::shell::Shell;
 use crate::{Error, Result, paths};
 use std::fs;
@@ -204,19 +206,11 @@ fn build_plan(env: &Environment) -> Result<Plan> {
         integration.push(plugins_target(&data_root));
     }
     integration.push(install_lock_file(&data_root));
-    integration.extend(legacy_trees(&config_home, &data_root.0));
+    integration.extend(legacy_trees(&config_home, &data_root.0).map(|(_, dir)| dir));
 
-    let mut candidates = vec![
-        home.join(".bashrc"),
-        home.join(".bash_profile"),
-        home.join(".bash_login"),
-        home.join(".profile"),
-    ];
-    if let Some(zdotdir) = env.zdotdir.as_deref().filter(|dir| *dir != home) {
-        candidates.push(zdotdir.join(".zshrc"));
-    }
-    candidates.push(home.join(".zshrc"));
-    candidates.push(fish_dir.join("config.fish"));
+    let candidates = [Shell::Bash, Shell::Zsh, Shell::Fish]
+        .into_iter()
+        .flat_map(|shell| startup_files(env, shell));
 
     let mut rc_files = Vec::new();
     let mut unreadable = Vec::new();

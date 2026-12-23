@@ -6,6 +6,7 @@
 use super::output;
 use super::rc_block::{BlockState, block_state, body_lines_match};
 use super::setup::{Environment, SHELLS, rc_file_for, shell_dir_for};
+use super::setup_bash::LOGIN_FILES;
 use super::setup_refresh::stamped_version;
 use crate::shell::Shell;
 use std::path::{Path, PathBuf};
@@ -51,16 +52,31 @@ pub(super) fn pre_0_9_tree(config_home: &Path, shell: Shell) -> PathBuf {
     }
 }
 
-/// The tree an rc block body sources, when the body is exactly a text
+/// The startup files that can hold a GPY block for `shell`: the one setup
+/// wires first, then the others it wrote to at some time or under another
+/// environment.
+pub(super) fn startup_files(env: &Environment, shell: Shell) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = rc_file_for(env, shell).into_iter().collect();
+    if let Some(home) = env.home.as_deref() {
+        match shell {
+            Shell::Fish => {}
+            Shell::Zsh => files.push(home.join(".zshrc")),
+            Shell::Bash => files.extend(LOGIN_FILES.map(|name| home.join(name))),
+        }
+    }
+    files.dedup();
+    files
+}
+
+/// The file an rc block body sources, when the body is exactly a text
 /// `gpy setup` wrote. `None` for a body the user edited, including one that
 /// spells the path with `$HOME` or relative, which setup never wrote.
-fn unedited_tree(shell: Shell, body: &str, home: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn unedited_entry(shell: Shell, body: &str, home: Option<&Path>) -> Option<PathBuf> {
     let entry = sourced_entry(body, home).filter(|path| path.is_absolute())?;
-    let tree = tree_dir_of(shell, &entry);
-    generated_bodies(shell, &tree)
+    generated_bodies(shell, &tree_dir_of(shell, &entry))
         .iter()
         .any(|text| body_lines_match(body.as_bytes(), text))
-        .then_some(tree)
+        .then_some(entry)
 }
 
 /// The block bodies in `rc` that `gpy setup` replaces with the one sourcing
@@ -78,11 +94,12 @@ pub(super) fn repointable_bodies(
     let mut bodies = generated_bodies(shell, shell_dir);
     bodies.extend(generated_bodies(shell, &pre_0_9_tree(config_home, shell)));
     if let BlockState::Present(body) = block_state(rc)
-        && let Some(tree) = unedited_tree(shell, &body, env.home.as_deref())
-        && (matches!(entry_file(shell, &tree).try_exists(), Ok(false))
-            || stamped_version(&tree).is_some())
+        && let Some(entry) = unedited_entry(shell, &body, env.home.as_deref())
     {
-        bodies.extend(generated_bodies(shell, &tree));
+        let tree = tree_dir_of(shell, &entry);
+        if matches!(entry.try_exists(), Ok(false)) || stamped_version(&tree).is_some() {
+            bodies.extend(generated_bodies(shell, &tree));
+        }
     }
     bodies
 }

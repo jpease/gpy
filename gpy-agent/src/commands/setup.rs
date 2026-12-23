@@ -7,10 +7,11 @@
 
 use super::rc_block::{BlockChange, ensure_block, has_block};
 use super::setup_bash::wire_bash;
-use super::setup_fish::{leftover_trees, link_fish_prompt, report_leftovers, retire_fish_loader};
+use super::setup_fish::{link_fish_prompt, retire_fish_loader};
 use super::setup_install::{
     InstallMode, install_bundled_plugins, install_files, install_root, lock_install, preflight,
 };
+use super::setup_leftovers::{Leftover, leftover_trees, report_leftovers};
 use super::setup_wiring::{rc_body, repointable_bodies, report_configured};
 use crate::commands::exit_codes::SETUP_INCOMPLETE;
 use crate::commands::init::{self, InitOptions};
@@ -132,7 +133,7 @@ struct Outcome {
     /// Where the bundled plugins went; `None` for a source without them.
     plugins_dir: Option<PathBuf>,
     /// Directories of the pre-0.9 layout still on disk.
-    leftovers: Vec<PathBuf>,
+    leftovers: Vec<Leftover>,
 }
 
 /// Run `gpy setup`. `completions` renders the structural completion script,
@@ -435,7 +436,7 @@ fn install(
         rc_file,
         rc_change,
         plugins_dir,
-        leftovers: leftover_trees(&config_home, &root.0),
+        leftovers: leftover_trees(env, &config_home, &root.0, shell),
     })
 }
 

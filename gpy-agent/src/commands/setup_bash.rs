@@ -1,7 +1,7 @@
 //! Bash wiring for `gpy setup`: the `.bashrc` block and the login-file loader
 //! that makes login shells read `~/.bashrc`.
 
-use super::rc_block::{BlockChange, ensure_block, has_block};
+use super::rc_block::{BlockChange, body_lines_match, ensure_block, has_block};
 use super::setup::{Environment, RC_BLOCK_HEADER, ensure_and_report, rc_file_for};
 use super::setup_wiring::{rc_body, repointable_bodies};
 use crate::Result;
@@ -21,6 +21,17 @@ const LEGACY_BASH_LOGIN_LOADERS: [&str; 2] = [
 ];
 /// Header line of the login-file loader block.
 const BASH_LOGIN_HEADER: &str = "GPY: load ~/.bashrc in login shells";
+
+/// Whether a block body is a login-file loader `gpy setup` wrote, which runs
+/// `~/.bashrc` and nothing else.
+pub(super) fn is_login_loader(body: &str) -> bool {
+    std::iter::once(BASH_LOGIN_LOADER)
+        .chain(LEGACY_BASH_LOGIN_LOADERS)
+        .any(|loader| body_lines_match(body.as_bytes(), loader))
+}
+
+/// Bash's login files, in the order a login shell looks for the first one.
+pub(super) const LOGIN_FILES: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
 
 /// Wire Bash: rc block in `~/.bashrc`, plus a login-shell loader.
 pub(super) fn wire_bash(
@@ -45,7 +56,7 @@ pub(super) fn wire_bash(
 
     // Upgrade loaders earlier releases wrote before deciding whether one is
     // needed: `sources_bashrc` accepts the old loader as a working one.
-    let login_files = [".bash_profile", ".bash_login", ".profile"].map(|name| home.join(name));
+    let login_files = LOGIN_FILES.map(|name| home.join(name));
     let legacy_loaders = LEGACY_BASH_LOGIN_LOADERS.map(str::to_owned);
     for path in login_files.iter().filter(|path| !is_rc(path)) {
         if has_block(path) {

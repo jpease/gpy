@@ -127,13 +127,15 @@ pub(super) enum BlockState {
 
 /// Classify the GPY block in `rc`.
 pub(super) fn block_state(rc: &Path) -> BlockState {
-    let Ok(bytes) = fs::read(rc) else {
-        return BlockState::Missing;
-    };
-    if !has_start(&bytes) {
+    fs::read(rc).map_or(BlockState::Missing, |bytes| block_in(&bytes))
+}
+
+/// Classify the GPY block in the text of an rc file.
+pub(super) fn block_in(bytes: &[u8]) -> BlockState {
+    if !has_start(bytes) {
         return BlockState::Missing;
     }
-    find_block(&bytes)
+    find_block(bytes)
         .and_then(|span| bytes.get(span.body_start..span.body_end))
         .map_or(BlockState::Incomplete, |body| {
             BlockState::Present(String::from_utf8_lossy(body).into_owned())

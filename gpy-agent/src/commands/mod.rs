@@ -52,10 +52,12 @@ pub mod segments;
 pub mod setup;
 /// `gpy setup` Bash steps: the `.bashrc` block and the login-file loader.
 mod setup_bash;
-/// `gpy setup` Fish steps: prompt link, old loader, old directories.
+/// `gpy setup` Fish steps: prompt link and old loader.
 mod setup_fish;
 /// `gpy setup` step that stages and swaps in the installed shell trees.
 mod setup_install;
+/// Old-layout directories `gpy setup` finds, and which are safe to delete.
+mod setup_leftovers;
 /// `gpy setup --refresh-stale`: reinstall trees an upgrade left behind.
 mod setup_refresh;
 /// `gpy setup` step that retires unedited copies of builtin themes.

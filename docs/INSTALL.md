@@ -340,9 +340,12 @@ It:
    it is not already there. For Fish it also links `fish_prompt`, moving any
    existing one aside, and retires an older `conf.d/gpy_init.fish` (a link is
    removed; any other file moves to `gpy_init.fish.backup.<stamp>`). Setup
-   prints `rm -rf '<dir>'` lines for old trees it no longer uses
-   (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`), and
-   `gpy uninstall` removes them too. A start marker with no matching end (an
+   prints `rm -rf '<dir>'` lines for old trees that no shell's GPY startup
+   wiring loads any more (`~/.config/fish/gpy`,
+   `~/.config/gpy/{bash,zsh,bundled-plugins}`). It lists a tree another shell
+   still loads, or may load through an edited, incomplete or unreadable startup
+   file, apart as one to keep, with what to do next: usually
+   `gpy setup --shell <shell>`. `gpy uninstall` removes them all. A start marker with no matching end (an
    incomplete block) is left alone and reported on stderr; setup still
    finishes every other step, then exits `5` because the shell does not load
    GPY. Delete the lines from `# >>> gpy-init >>>` that GPY added and run

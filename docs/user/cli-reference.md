@@ -112,10 +112,18 @@ and exits 0, or prints the error setup itself would give and exits 1. The
 installers run it with the downloaded `gpy` before replacing any binary.
 
 With `--shell fish`, setup retires `~/.config/fish/conf.d/gpy_init.fish` (a link is
-removed; any other file moves to `gpy_init.fish.backup.<stamp>`) and, after the
-run, prints one `rm -rf '<dir>'` line for each old-layout tree that is still
-there (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`); run
-them after restarting your shells. `--from` follows symlinks (Nix, stow). An
+removed; any other file moves to `gpy_init.fish.backup.<stamp>`).
+
+For any shell, setup ends with the old-layout trees that are still there
+(`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`). It prints
+one `rm -rf '<dir>'` line for each that no shell's GPY startup wiring loads any
+more; run them after restarting your shells. A tree to keep is listed apart,
+with the reason and the next step: another shell still loads it (run
+`gpy setup --shell <shell>`), or a GPY block was edited, is incomplete or could
+not be read (review that file). Setup reads those files as text and changes
+only the chosen shell's.
+
+`--from` follows symlinks (Nix, stow). An
 incomplete rc block (a start marker without its end) makes setup warn on
 stderr, leave the block alone, finish every other step, and exit `5`: the
 files are installed but the shell does not load GPY. Delete the lines from
