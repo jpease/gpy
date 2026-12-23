@@ -10,6 +10,7 @@ use crate::plugin::{
 };
 use crate::{Error, Result, VERSION};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Validated segment manifests of a script plugin, keyed by segment.
@@ -516,19 +517,14 @@ pub fn list(verbose: bool) {
 }
 
 /// Validate a plugin by filesystem path (directory containing `plugin.toml`) or plugin ID.
+/// The ID of a plugin that did not load is its directory name.
 ///
 /// # Errors
-/// Returns an error if the target plugin is invalid or cannot be found.
+/// Returns an error if the target plugin is invalid, is not in use or cannot be found.
 pub fn validate(path_or_id: &str) -> Result<()> {
     let path = Path::new(path_or_id);
     if path.exists() {
-        let (manifest, root, segments) = load_manifest_from_path(path)?;
-        let checks = check_scripts(&root, &segments);
-        ensure_lints_pass(&checks)?;
-        let themes = super::plugin_themes::validate_plugin_themes(&root)?;
-        print_manifest_validation(&manifest, &root, &segments);
-        print_script_checks(&checks);
-        super::plugin_themes::print_plugin_themes(&themes);
+        check_path(path)?();
         return Ok(());
     }
 
@@ -553,9 +549,40 @@ pub fn validate(path_or_id: &str) -> Result<()> {
         return Ok(());
     }
 
+    // A plugin root that could not be read has a diagnostic too, but no manifest.
+    let unloaded = discovery
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.plugin_dir.file_name() == Some(OsStr::new(path_or_id))
+                && diagnostic.plugin_dir.join("plugin.toml").exists()
+        })
+        .max_by_key(|diagnostic| matches!(diagnostic.source, PluginSource::User));
+    if let Some(diagnostic) = unloaded {
+        // A plugin that passes on its own was dropped because of another one.
+        let _unprinted = check_path(&diagnostic.plugin_dir)?;
+        return Err(Error::invalid(
+            escape_controls(&diagnostic.message).into_owned(),
+        ));
+    }
+
     Err(Error::invalid(format!(
         "no discovered plugin with id '{path_or_id}', and path does not exist"
     )))
+}
+
+/// Check the plugin at `path`, returning what prints the report of one that
+/// passes. A failing script lint prints its findings here.
+fn check_path(path: &Path) -> Result<impl FnOnce()> {
+    let (manifest, root, segments) = load_manifest_from_path(path)?;
+    let checks = check_scripts(&root, &segments);
+    ensure_lints_pass(&checks)?;
+    let themes = super::plugin_themes::validate_plugin_themes(&root)?;
+    Ok(move || {
+        print_manifest_validation(&manifest, &root, &segments);
+        print_script_checks(&checks);
+        super::plugin_themes::print_plugin_themes(&themes);
+    })
 }
 
 /// Validate first-party (built-in) plugin metadata, which has no filesystem root.

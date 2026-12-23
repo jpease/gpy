@@ -1340,6 +1340,10 @@ refused (disable their segments with `gpy disable`). Like `install --force`, it 
 
 Validate a plugin manifest and filesystem layout.
 
+An id also finds a plugin that did not load, by its directory name, so every
+plugin that `gpy plugin list` reports under "Diagnostics" can be checked that
+way. The command then prints why the plugin does not load and exits 1.
+
 Checks:
 - `plugin.toml` parses successfully
 - the declared plugin API version is supported
