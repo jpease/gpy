@@ -19,4 +19,5 @@ mod harness;
 mod injection;
 mod late;
 mod registration;
+mod scripts;
 mod warnings;

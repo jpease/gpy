@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,6 +73,9 @@ struct TokenState {
     scan_strikes: u8,
     /// Set once the circuit breaker tripped.
     off: bool,
+    /// The [`script_identity`] the fields above came from.
+    #[serde(default)]
+    script: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -154,6 +158,7 @@ impl Scripts {
         }
         args.cmd.clone_into(&mut scripts.session.cmd);
         inputs.pwd.clone_into(&mut scripts.session.pwd);
+        scripts.forget_replaced();
         // Emptied and stored first: a run cut short (Ctrl-C) leaves its
         // segments hidden and is not started again by the redraw.
         for state in scripts.session.tokens.values_mut() {
@@ -170,6 +175,23 @@ impl Scripts {
             }
         }
         scripts
+    }
+
+    /// Forget the strikes, the breaker and the cache of each segment whose
+    /// script was replaced or edited. A script that cannot be read keeps its
+    /// state, else every command would clear the breaker.
+    fn forget_replaced(&mut self) {
+        for segment in &self.segments {
+            if let Some(identity) = script_identity(segment)
+                && let Some(state) = self.session.tokens.get_mut(&segment.token)
+                && state.script != identity
+            {
+                *state = TokenState {
+                    script: identity,
+                    ..TokenState::default()
+                };
+            }
+        }
     }
 
     /// `__gpy_g_run_due`: triggers, the cache, then one runner child for
@@ -544,6 +566,29 @@ fn dedup(segments: Vec<ScriptSegmentExport>) -> Vec<ScriptSegmentExport> {
         .into_iter()
         .filter(|segment| seen.insert(segment.token.clone()))
         .collect()
+}
+
+/// What tells one installed copy of a segment's scripts from another: the
+/// static cache key, then the file identity of the script and of its
+/// `require_command`. An install writes new files, so a reinstall of the same
+/// version changes it. `None` when a file cannot be read.
+fn script_identity(segment: &ScriptSegmentExport) -> Option<String> {
+    use std::fmt::Write as _;
+    let mut identity = segment.key.clone();
+    let require = Some(&segment.require_command).filter(|path| !path.is_empty());
+    for path in std::iter::once(&segment.command).chain(require) {
+        let file = std::fs::metadata(path).ok()?;
+        let _ = write!(
+            identity,
+            "|{}:{}:{}:{}:{}",
+            file.dev(),
+            file.ino(),
+            file.size(),
+            file.mtime(),
+            file.mtime_nsec()
+        );
+    }
+    Some(identity)
 }
 
 /// `<runtime root>/refresh-throttle/<pid>.scripts`: the shell's exit

@@ -291,8 +291,10 @@ collide with an earlier one's in sorted order, so no variable is set twice.
   either reaches two, the segment is disabled for that shell, with one line
   on stderr (`gpy: script segment <name> disabled for this shell after <N>
   failures (timeout or output over 4096 bytes)`, the same in every shell). A completed scan resets the scan counter, a successful run the
-  run counter; the reload doorbell or a new shell resets both. Ctrl-C, a
-  non-zero exit and a failed `require_command` do not count.
+  run counter; the reload doorbell or a new shell resets both, and so does a
+  replaced or edited script (`command` or `require_command`), which the next
+  command runs again. Ctrl-C, a non-zero exit and a failed `require_command`
+  do not count.
 
 ### Resolution
 
@@ -384,7 +386,9 @@ verdicts and environment. With no Bash at all, script segments are disabled
   of the declared inputs and `env` names and expires after `ttl_secs` (`0` =
   no cache). Ages come from the `gpy` binary's wall clock (seconds since the
   epoch); a result stamped in the future, after the clock stepped back,
-  expires.
+  expires. A replaced or edited script also drops the cached result, so a
+  reinstall of the same version shows on the next command. A helper file the
+  script sources is not watched: reinstall the plugin after editing one.
 - **Output.** Capped at 4096 bytes, C0/DEL stripped independently of the
   locale, hidden on a C1 control, escaped for the shell, then stored. Raw
   output is never kept.
