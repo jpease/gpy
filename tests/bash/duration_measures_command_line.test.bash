@@ -169,6 +169,15 @@ else
     fail "the user's own PS0 is no longer printed"
 fi
 
+feed_idle_empty_failed() {
+    printf '%s\n' 'false'
+    sleep 1.5
+    printf '%s\n' '' 'echo "D_empty=$(tail -n 1 "$GPY_DUR_LOG")"' 'exit'
+}
+make_rc err_trap "trap 'echo err-trap' ERR" ""
+out="$(run_session err_trap feed_idle_empty_failed)"
+expect_report "$out" D_empty - "empty Enter 1.5 s after a failed command, with an ERR trap"
+
 echo "=== a line that is only a subshell is counted once and timed ==="
 feed_subshell() {
     printf '%s\n' 'true' 'echo "C_base=$(tail -n 1 "$GPY_DUR_LOG.cmd")"' \
@@ -240,6 +249,9 @@ expect_report "$out" D_empty - "empty Enter after 1.5 s idle"
 make_rc debug_functrace "__gpy_test_preexec=debug" "set -T"
 out="$(run_session debug_functrace feed_idle_empty)"
 expect_report "$out" D_empty - "empty Enter after 1.5 s idle under set -T"
+make_rc debug_err_trap "__gpy_test_preexec=debug; trap 'echo err-trap' ERR" ""
+out="$(run_session debug_err_trap feed_idle_empty_failed)"
+expect_report "$out" D_empty - "empty Enter 1.5 s after a failed command, with an ERR trap"
 out="$(run_session debug_plain feed_resource)"
 expect_hooks "$out" 1 1 0 "string PROMPT_COMMAND"
 

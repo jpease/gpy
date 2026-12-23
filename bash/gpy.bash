@@ -50,6 +50,13 @@ if [[ ${__gpy_test_preexec-} != debug ]] &&
     __gpy_ps0='${__gpy_instance:$((__gpy_cmd_count+=1,__gpy_ps0_start='"$__gpy_ps0"',0)):0}'
 fi
 
+# GPY's PROMPT_COMMAND entries. Each passes `$?` on to the next entry, and a
+# bare command with a nonzero status would run the user's ERR trap and end a
+# `set -e` shell: before `&&` it does neither, and `:` is skipped then, so
+# `$?` still gets through.
+__gpy_hook='__gpy_precmd && :'
+__gpy_arm_hook='__gpy_arm && :'
+
 __gpy_cmd_start=""
 __gpy_ps0_start=""
 __gpy_cmd_count=0
@@ -156,10 +163,15 @@ __gpy_precmd() {
 
 # DEBUG-trap path only. Armed last in PROMPT_COMMAND (the bash-preexec
 # technique), so the first DEBUG firing after it is the user's command.
-# Preserves `$?`.
+# Preserves `$?`. After a zero status the `:` of its PROMPT_COMMAND entry
+# still runs and fires the trap: 2 tells the trap to let that one pass.
 __gpy_arm() {
     local s=$?
-    __gpy_armed=1
+    if ((s == 0)); then
+        __gpy_armed=2
+    else
+        __gpy_armed=1
+    fi
     return $s
 }
 
@@ -177,15 +189,21 @@ __gpy_debug_trap() {
     # the arm and are not the user's command either.
     if [[ -z $__gpy_ps0 && -n $__gpy_armed && $BASH_COMMAND != __bp_* &&
         ! ($BASH_COMMAND == 'trap - DEBUG' && ${PROMPT_COMMAND-} == *__bp_trap_string=*) ]]; then
-        __gpy_armed=""
-        # The first DEBUG after arming is the user's command or, on an empty
-        # Enter or Ctrl-C, the first PROMPT_COMMAND command (up to `;` or the
-        # newline the arm hook joins with).
-        local pc="${PROMPT_COMMAND-}"
-        pc="${pc%%;*}"
-        if [[ $BASH_COMMAND != "${pc%%$'\n'*}" ]]; then
-            ((__gpy_cmd_count += 1))
-            __gpy_now_into __gpy_cmd_start
+        if [[ $__gpy_armed == 2 && $BASH_COMMAND == : ]]; then
+            __gpy_armed=1
+        else
+            __gpy_armed=""
+            # The first DEBUG after arming is the user's command or, on an
+            # empty Enter or Ctrl-C, the first PROMPT_COMMAND command (up to
+            # `;`, the newline the arm hook joins with, or the ` && :` of
+            # our own entry).
+            local pc="${PROMPT_COMMAND-}"
+            pc="${pc%%;*}"
+            pc="${pc%%$'\n'*}"
+            if [[ $BASH_COMMAND != "${pc% && :}" ]]; then
+                ((__gpy_cmd_count += 1))
+                __gpy_now_into __gpy_cmd_start
+            fi
         fi
     fi
     # `if`, not `&&`, so a missing prior trap does not leak status 1.
@@ -207,7 +225,7 @@ __gpy_trap_body() {
 # level, on the first prompt. Passes `$?` through.
 : "${__gpy_prev_debug_trap=}"
 # shellcheck disable=SC2016
-__gpy_debug_oneshot='__gpy_dbg_s=$?; __gpy_dbg_seen="$(trap -p DEBUG)"; __gpy_install_debug_trap "$__gpy_dbg_s"'
+__gpy_debug_oneshot='__gpy_dbg_s=$?; __gpy_dbg_seen="$(trap -p DEBUG)"; __gpy_install_debug_trap "$__gpy_dbg_s" && :'
 __gpy_install_debug_trap() {
     # Run by another tool's wrapper around PROMPT_COMMAND (VS Code): a DEBUG
     # trap that tool owns is invisible from inside a function, so installing
@@ -244,7 +262,7 @@ __gpy_pc_remove() {
 # after them would be taken for the user's, whose own command would then get
 # no preexec. Idempotent and fork-free.
 __gpy_keep_arm_last() {
-    local hook=__gpy_arm pc="${PROMPT_COMMAND:-}" tail="" mark
+    local hook=$__gpy_arm_hook pc="${PROMPT_COMMAND:-}" tail="" mark
     while [[ $pc == *[\;[:space:]] ]]; do pc="${pc%?}"; done
     [[ $pc != "$hook" ]] || pc=""
     pc="${pc//"; $hook"/}"
@@ -269,13 +287,13 @@ __gpy_keep_arm_last() {
     [[ $pc == "${PROMPT_COMMAND:-}" ]] || PROMPT_COMMAND="$pc"
 }
 
-# Command string $1 with `__gpy_precmd` moved to its front, into variable $2.
-# Two leads may stay ahead of it, as both pass `$?` through: bash-preexec's
-# first line, which that tool puts back at every prompt, and the DEBUG-trap
-# oneshot. The rest keeps its order and separators. Status 1 when $1 holds no
-# `__gpy_precmd`.
+# Command string $1 with GPY's precmd entry moved to its front, into variable
+# $2. Two leads may stay ahead of it, as both pass `$?` through:
+# bash-preexec's first line, which that tool puts back at every prompt, and
+# the DEBUG-trap oneshot. The rest keeps its order and separators. Status 1
+# when $1 does not hold the entry.
 __gpy_precmd_first_into() {
-    local __gpy_pf_s="$1" __gpy_pf_h=__gpy_precmd __gpy_pf_lead="" __gpy_pf_t __gpy_pf_l __gpy_pf_r
+    local __gpy_pf_s="$1" __gpy_pf_h=$__gpy_hook __gpy_pf_lead="" __gpy_pf_t __gpy_pf_l __gpy_pf_r
     if [[ $__gpy_pf_s == __bp_precmd_invoke_cmd*$'\n'* ]]; then
         __gpy_pf_lead="${__gpy_pf_s%%$'\n'*}"$'\n'
         __gpy_pf_s="${__gpy_pf_s#*$'\n'}"
@@ -352,7 +370,7 @@ unset __gpy_existing_exit
 if [[ ! ${PROMPT_COMMAND:-} =~ __gpy_precmd ]]; then
     # Bash >= 5.1 array form: the hook is prepended to element 0.
     # shellcheck disable=SC2128,SC2178
-    PROMPT_COMMAND="__gpy_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+    PROMPT_COMMAND="$__gpy_hook${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
 if [[ -z $__gpy_ps0 ]]; then
     # Once: the oneshot removes itself when it has installed the trap.
