@@ -146,6 +146,15 @@ impl HandlerRegistry {
         }
     }
 
+    /// The CI state to draw into the reply to `message`: that of the
+    /// repository a git request names.
+    pub(crate) fn ci_state(&self, message: &Message) -> Option<crate::ci::CiState> {
+        match message {
+            Message::RepositoryStatus { path, .. } => self.git.ci_state(path.as_path()),
+            _ => None,
+        }
+    }
+
     /// Route a message to the handler method for its variant.
     ///
     /// `Ping` and `Shutdown` are acknowledged here; `connection.rs` stops the

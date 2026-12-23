@@ -938,6 +938,8 @@ gpy config show git
 # ==================
 
 [git]
+ci_enabled = false
+ci_hosts = []
 icon_set = "unicode"
 max_ahead_behind = 100
 max_branch_length = 0
@@ -950,6 +952,10 @@ watch_worktree = true
 [git.icons]
 ahead = "↑"
 behind = "↓"
+ci_failed = "✗"
+ci_passed = "✓"
+ci_running = "●"
+ci_warnings = "!"
 conflicts = "✖"
 detached = "➦"
 in_progress = "↻"

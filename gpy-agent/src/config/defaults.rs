@@ -86,6 +86,14 @@ pub(crate) struct GitGlyphs {
     pub(crate) detached: &'static str,
     /// In-progress-operation indicator.
     pub(crate) in_progress: &'static str,
+    /// CI passed.
+    pub(crate) ci_passed: &'static str,
+    /// CI finished with warnings.
+    pub(crate) ci_warnings: &'static str,
+    /// CI failed.
+    pub(crate) ci_failed: &'static str,
+    /// CI running.
+    pub(crate) ci_running: &'static str,
 }
 
 /// Git glyphs for `git.icon_set = "unicode"`.
@@ -99,14 +107,22 @@ pub(crate) const GIT_GLYPHS_UNICODE: GitGlyphs = GitGlyphs {
     stash: "≡",
     detached: "➦",
     in_progress: "↻",
+    ci_passed: "✓",
+    ci_warnings: "!",
+    ci_failed: "✗",
+    ci_running: "●",
 };
 
 /// Git glyphs for `git.icon_set = "nerd_font"`: the Unicode set with a Nerd
-/// Font stash, detached-HEAD and in-progress glyph.
+/// Font stash, detached-HEAD, in-progress and CI glyph.
 pub(crate) const GIT_GLYPHS_NERD_FONT: GitGlyphs = GitGlyphs {
     stash: "\u{f187}",
     detached: "\u{f126}",
     in_progress: "\u{f021}",
+    ci_passed: "\u{f058}",
+    ci_warnings: "\u{f071}",
+    ci_failed: "\u{f057}",
+    ci_running: "\u{f192}",
     ..GIT_GLYPHS_UNICODE
 };
 

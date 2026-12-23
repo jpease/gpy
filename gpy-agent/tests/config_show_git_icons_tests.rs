@@ -29,7 +29,7 @@ fn icon<'a>(icons: &'a toml::Table, name: &str) -> Option<&'a str> {
 #[test]
 fn config_show_git_prints_effective_icons() {
     let icons = icons_table(&show_git("[git]\nicon_set = \"nerd_font\"\n"));
-    assert_eq!(icons.len(), 9, "{icons:?}");
+    assert_eq!(icons.len(), 13, "{icons:?}");
     assert_eq!(icon(&icons, "stash"), Some("\u{f187}"));
     assert_eq!(icon(&icons, "detached"), Some("\u{f126}"));
     assert_eq!(icon(&icons, "in_progress"), Some("\u{f021}"));
@@ -38,6 +38,6 @@ fn config_show_git_prints_effective_icons() {
     let custom = icons_table(&show_git(
         "[git]\nicon_set = \"nerd_font\"\n[git.icons]\nstash = \"≡\"\n",
     ));
-    assert_eq!(custom.len(), 9, "{custom:?}");
+    assert_eq!(custom.len(), 13, "{custom:?}");
     assert_eq!(icon(&custom, "stash"), Some("≡"));
 }

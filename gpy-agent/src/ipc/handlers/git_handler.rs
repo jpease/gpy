@@ -6,6 +6,7 @@ use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
 use crate::cache::bounded::GIT_STATUS_CACHE_CAPACITY;
 use crate::cache::instant_prompt::CachedStatus;
 use crate::cache::ttl_map::TtlMap;
+use crate::ci::{cli::CliSource, poller::CiPoller};
 use crate::config::Config;
 use crate::git::{self, cache::GitStatusCache};
 use crate::ipc::Response;
@@ -83,6 +84,8 @@ pub struct GitHandler {
     watcher: Option<WatcherSlot>,
     /// Told the `HEAD` commit each full scan saw; see [`Self::with_language_cache`].
     language_cache: Option<crate::language::DetectionCache>,
+    /// Asked about a commit as soon as a scan finds it.
+    ci: CiPoller,
 }
 
 type SharedGitStatusResult = Result<Option<JobStatus>, String>;
@@ -125,6 +128,7 @@ struct GitStatusJob {
     /// Whether each scan starts with the repository unwatched; see [`watch_state`].
     watcher: Option<WatcherSlot>,
     language_cache: Option<crate::language::DetectionCache>,
+    ci: CiPoller,
     /// Frees the single-flight slot even if the status capture panics.
     guard: JobGuard<PathBuf, SharedGitStatusResult>,
 }
@@ -144,7 +148,7 @@ struct GitStatusJob {
 /// suppression left by an exclusion that has since lapsed is released when
 /// that config enables `git_root`; an exclusion a reload applied meanwhile
 /// keeps it.
-pub(super) fn publish_and_repaint(
+pub(crate) fn publish_and_repaint(
     deps: &RenderDeps,
     git_cache: &GitStatusCache,
     git_root: &Path,
@@ -204,6 +208,11 @@ impl GitHandler {
     #[must_use]
     pub fn new(render: RenderDeps, git_cache: Arc<GitStatusCache>) -> Self {
         Self {
+            ci: CiPoller {
+                render: render.clone(),
+                git_cache: Arc::clone(&git_cache),
+                source: Arc::new(CliSource::from_env()),
+            },
             git_cache,
             render,
             in_flight: SingleFlight::new(),
@@ -232,6 +241,19 @@ impl GitHandler {
     pub fn with_language_cache(mut self, language_cache: crate::language::DetectionCache) -> Self {
         self.language_cache = Some(language_cache);
         self
+    }
+
+    /// CI state of the commit checked out in the repository holding `path`, as
+    /// the instant entries draw it.
+    pub(crate) fn ci_state(&self, path: &Path) -> Option<crate::ci::CiState> {
+        self.render
+            .config_manager
+            .get()
+            .git
+            .ci_enabled
+            .then(|| git::find_repo_root(path))
+            .flatten()
+            .and_then(|root| self.render.instant_cache.ci().shown(&root))
     }
 
     /// What keeps `git_root`'s cached status current; see [`Watch`].
@@ -486,6 +508,7 @@ impl GitHandler {
         let render = self.render.clone();
         let watcher = self.watcher.clone();
         let language_cache = self.language_cache.clone();
+        let ci = self.ci.clone();
         let git_root_owned = git_root.to_path_buf();
         // Fallback if the job panics before finishing.
         let fallback: SharedGitStatusResult = Err("git status job panicked".to_owned());
@@ -500,6 +523,7 @@ impl GitHandler {
                     render,
                     watcher,
                     language_cache,
+                    ci,
                     guard,
                 });
             })
@@ -527,11 +551,15 @@ impl GitHandler {
                 job_spec.failures.remove(&job_spec.git_root);
             }
             let shared_result = match result {
-                Ok(Some(crate::git::CompleteStatus {
-                    status,
-                    files,
-                    head,
-                })) => {
+                Ok(Some(scan)) => {
+                    let board = job_spec.render.instant_cache.ci();
+                    board.note_scan(&job_spec.git_root, started, &scan, Instant::now());
+                    let git::CompleteStatus {
+                        status,
+                        files,
+                        head,
+                        ..
+                    } = scan;
                     // `git_root` is already canonical.
                     let applied = if unwatched {
                         job_spec.cache.apply_unwatched_full_scan(
@@ -561,6 +589,7 @@ impl GitHandler {
                             &published,
                             None,
                         );
+                        job_spec.ci.poll(&job_spec.git_root);
                         Ok(Some(JobStatus::cached(published)))
                     } else if job_spec
                         .cache

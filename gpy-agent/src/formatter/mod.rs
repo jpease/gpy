@@ -22,6 +22,7 @@ pub use prompt::PromptFormatter;
 pub use style_encoder::{PromptDialect, encode_ansi, encode_bash_prompt, encode_zsh_prompt};
 
 use crate::Result;
+use crate::ci::CiState;
 use crate::config::Config;
 use crate::ipc::Response;
 use crate::theme::ThemeConfig;
@@ -167,6 +168,8 @@ pub struct RenderContext<'a> {
     pub palette: crate::template::Palette,
     /// What the caller gathered about a directory response's `cwd`.
     pub directory: &'a DirectoryEnv,
+    /// CI state of the repository's checked-out commit, for the git segment.
+    pub ci: Option<CiState>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -182,6 +185,7 @@ impl<'a> RenderContext<'a> {
             prev_bg: None,
             palette: crate::template::Palette::default(),
             directory: DirectoryEnv::unprobed(),
+            ci: None,
         }
     }
 
@@ -209,6 +213,13 @@ impl<'a> RenderContext<'a> {
     #[must_use]
     pub const fn with_directory(mut self, env: &'a DirectoryEnv) -> Self {
         self.directory = env;
+        self
+    }
+
+    /// Attach the CI state of the checked-out commit.
+    #[must_use]
+    pub const fn with_ci(mut self, state: Option<CiState>) -> Self {
+        self.ci = state;
         self
     }
 }

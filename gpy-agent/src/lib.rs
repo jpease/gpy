@@ -15,6 +15,8 @@
 pub mod agent;
 /// Cache policy abstractions and timing parameters.
 pub mod cache;
+/// CI state of the checked-out commit.
+pub mod ci;
 /// CLI command implementations.
 pub mod commands;
 /// Configuration loading and schema definition.

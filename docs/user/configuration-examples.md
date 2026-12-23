@@ -8,7 +8,7 @@ A task-oriented cookbook: pick the goal you want, copy the snippet, adapt the va
 
 ## Goal: Switch to Nerd Font icons
 
-`git.icon_set` controls the glyph set used for the stash, detached-HEAD, and in-progress indicators only — the four core git status icons (staged/unstaged/untracked/conflicts) are unaffected and stay Unicode either way:
+`git.icon_set` controls the glyph set used for the stash, detached-HEAD, in-progress and CI indicators only — the four core git status icons (staged/unstaged/untracked/conflicts) are unaffected and stay Unicode either way:
 
 ```toml
 # ~/.config/gpy/config.toml

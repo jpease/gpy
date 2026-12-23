@@ -325,6 +325,11 @@ pub(in crate::agent) fn handle_config_reload(
         // one that re-renders, so the render epoch's config never falls
         // behind the one the manager is about to store.
         ctx.instant_cache.adopt_render_config(new_config);
+        if old_config.git.ci_enabled != new_config.git.ci_enabled
+            || old_config.git.ci_hosts != new_config.git.ci_hosts
+        {
+            ctx.instant_cache.ci().restart(std::time::Instant::now());
+        }
 
         crate::language::version::set_version_cache_ttl(new_config.language.cache_ttl_hours.get());
         refresh::apply_watch_settings(&ctx.watch_registry, new_config);

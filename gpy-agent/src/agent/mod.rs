@@ -327,6 +327,7 @@ impl Agent {
             watch_registry,
             announce_gate: Arc::new(Mutex::new(())),
             reconcile_pace: Arc::default(),
+            ci_source: Arc::new(crate::ci::cli::CliSource::from_env()),
         };
 
         Self::setup_hot_reload(&ctx, &watcher_slot, watcher_config);
@@ -545,6 +546,7 @@ impl Agent {
         let mut clock_timer = startup::create_clock_timer();
         let mut pruning_timer = startup::create_pruning_timer();
         let mut cache_sweep_timer = startup::create_cache_sweep_timer();
+        let mut ci_timer = startup::create_ci_timer();
         // Bounded per-PID re-nudge budget; see [`ShellRenudger`].
         #[cfg(unix)]
         let mut shell_renudger = ShellRenudger::default();
@@ -639,6 +641,11 @@ impl Agent {
                     // so off the event loop.
                     let instant_cache = Arc::clone(&ctx.instant_cache);
                     tokio::task::spawn_blocking(move || instant_cache.sweep_stale_entries());
+                }
+                _ = ci_timer.tick() => {
+                    if ctx.config_manager.get().agent.live_updates {
+                        ctx.ci_poller().poll_due();
+                    }
                 }
                 _ = reconcile_timer.tick() => {
                     let reconcile_config = ctx.config_manager.get();

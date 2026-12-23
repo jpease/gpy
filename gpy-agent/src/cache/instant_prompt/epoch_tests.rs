@@ -31,6 +31,7 @@ fn a_write_rendered_before_a_reload_does_not_replace_its_rerender() {
         .write_git(&repo, &status, &config, &new_theme, None, &palette)
         .expect("re-render");
     let stale = GitRendering {
+        ci: None,
         generation: Some(read_before.generation),
         newest: None,
         config: &config,
@@ -413,6 +414,7 @@ fn a_language_write_refused_for_its_epoch_writes_no_presence_marker() {
     cache.begin_render_epoch();
 
     let stale = WriteGate {
+        ci: None,
         generation: Some(read_before.generation),
         status: None,
         detection: None,
@@ -427,7 +429,8 @@ fn a_language_write_refused_for_its_epoch_writes_no_presence_marker() {
             None,
             Some(&stale),
             |position, color| {
-                render_all_dialects(&response, &config, &theme, &palette, position, color)
+                let ctx = render_context(&config, &theme, &palette, position, color);
+                render_all_dialects(&response, &ctx)
             },
         )
         .expect("refused write");

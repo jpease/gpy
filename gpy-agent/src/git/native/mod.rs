@@ -32,6 +32,7 @@ use parser::{BranchHead, V2ParseState};
 #[cfg(any(target_os = "macos", test))]
 mod locale;
 mod program;
+pub(crate) mod remotes;
 mod sequencer;
 use sequencer::{count_todo_steps, parse_msgnum, parse_sequencer_command};
 
@@ -517,6 +518,7 @@ impl NativeGitBackend {
             status,
             files: parsed.files,
             head: parsed.oid,
+            upstream: parsed.upstream,
         }))
     }
 

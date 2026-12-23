@@ -83,7 +83,15 @@
 #watch_worktree = true
 # Capture the stash count and render $stash
 #stash_enabled = true
-# Default glyphs for the stash, detached-HEAD and in-progress icons: unicode
+# Show the CI state of the checked-out commit ($ci). The agent asks GitHub
+# through gh or GitLab through glab, so this uses the network and needs that
+# client installed and logged in.
+#ci_enabled = false
+# Self-hosted servers to ask, as "<host>=github" or "<host>=gitlab".
+# github.com and gitlab.com need no entry; any other host is never asked.
+# Example: ci_hosts = ["git.example.com=gitlab"]
+#ci_hosts = []
+# Default glyphs for the stash, detached-HEAD, in-progress and CI icons: unicode
 # or nerd_font (needs a patched font). The branch glyph and the powerline caps
 # follow ui.show_icons and need a patched font in either set.
 #icon_set = "unicode"
@@ -100,6 +108,10 @@
 #stash = "≡"
 #detached = "➦"
 #in_progress = "↻"
+#ci_passed = "✓"
+#ci_warnings = "!"
+#ci_failed = "✗"
+#ci_running = "●"
 
 [language]
 # Show language versions

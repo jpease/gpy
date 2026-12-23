@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The git segment can show the CI state of the checked-out commit (#236). `git.ci_enabled` turns it on; it is off by default because it uses the network, through `gh` for GitHub and `glab` for GitLab. List self-hosted servers in `git.ci_hosts`; a theme with its own git `format` needs `$ci`. See "CI status" in `docs/user/configuration-reference.md`.
+
 ## [0.16.1] - 2026-12-22
 
 ### Changed

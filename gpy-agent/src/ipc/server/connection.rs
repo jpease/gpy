@@ -1,6 +1,7 @@
 //! Per-connection request serving. [`ConnectionHandler`] owns only what one
 //! accepted connection needs; transport concerns stay in `EndpointHandle`.
 
+use crate::ci::CiState;
 use crate::formatter::{
     DirectoryEnv, Format, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
 };
@@ -23,6 +24,23 @@ pub(super) struct RouteResult {
     pub(super) response: Response,
     /// Render position and format; the default (JSON, middle) for control messages.
     pub(super) segment: Segment,
+}
+
+/// Where a reply is drawn, and what is drawn beside its response.
+struct Placement<'a> {
+    position: SegmentPosition,
+    prev_bg: Option<&'a str>,
+    /// CI state for a git reply.
+    ci: Option<CiState>,
+}
+
+impl Placement<'_> {
+    /// For replies that are no segment.
+    const MIDDLE: Self = Self {
+        position: SegmentPosition::MIDDLE,
+        prev_bg: None,
+        ci: None,
+    };
 }
 
 /// Result of [`ConnectionHandler::parse_and_route_blocking`].
@@ -184,8 +202,7 @@ impl ConnectionHandler {
                 let payload = Self::render_payload(
                     &response,
                     Format::Json,
-                    SegmentPosition::MIDDLE,
-                    None,
+                    &Placement::MIDDLE,
                     &self.config_manager,
                     &self.theme_manager,
                     &self.palette_cache,
@@ -245,15 +262,18 @@ impl ConnectionHandler {
 
                 let response = route_result.response;
                 let segment = route_result.segment;
-                let position = SegmentPosition::new(
-                    IsLast::from(segment.is_last),
-                    IsFirst::from(segment.is_first),
-                );
+                let place = Placement {
+                    position: SegmentPosition::new(
+                        IsLast::from(segment.is_last),
+                        IsFirst::from(segment.is_first),
+                    ),
+                    prev_bg: segment.prev_bg.as_deref(),
+                    ci: handler_registry.ci_state(&message),
+                };
                 let payload = Self::render_payload(
                     &response,
                     segment.format,
-                    position,
-                    segment.prev_bg.as_deref(),
+                    &place,
                     config_manager,
                     theme_manager,
                     palette_cache,
@@ -275,8 +295,7 @@ impl ConnectionHandler {
                 let payload = Self::render_payload(
                     &response,
                     Format::Json,
-                    SegmentPosition::MIDDLE,
-                    None,
+                    &Placement::MIDDLE,
                     config_manager,
                     theme_manager,
                     palette_cache,
@@ -326,8 +345,7 @@ impl ConnectionHandler {
     fn render_payload(
         response: &Response,
         format: Format,
-        position: SegmentPosition,
-        prev_bg: Option<&str>,
+        place: &Placement<'_>,
         config_manager: &crate::config::manager::ConfigManager,
         theme_manager: &ThemeManager,
         palette_cache: &PaletteCache,
@@ -338,8 +356,7 @@ impl ConnectionHandler {
             palette_cache,
             response,
             format,
-            position,
-            prev_bg,
+            place,
         ) {
             Ok(rendered) => Ok(rendered),
             Err(e) => {
@@ -350,7 +367,7 @@ impl ConnectionHandler {
                 };
                 let config = config_manager.get();
                 let theme = theme_manager.get();
-                let ctx = RenderContext::new(&config, &theme, position);
+                let ctx = RenderContext::new(&config, &theme, place.position);
                 create_formatter(Format::Json).render(&error, &ctx)
             }
         }
@@ -400,15 +417,15 @@ impl ConnectionHandler {
         palette_cache: &PaletteCache,
         response: &Response,
         format: Format,
-        position: SegmentPosition,
-        prev_bg: Option<&str>,
+        place: &Placement<'_>,
     ) -> Result<String> {
         let config = config_manager.get();
         let theme = theme_manager.get();
         let palette = palette_cache.get();
-        let parsed_prev_bg: Option<Color> = prev_bg.and_then(|s| parse_color(s).ok());
+        let parsed_prev_bg: Option<Color> = place.prev_bg.and_then(|s| parse_color(s).ok());
         let directory = DirectoryEnv::for_response(response, format, &config.ui.directory);
-        let ctx = RenderContext::new(&config, &theme, position)
+        let ctx = RenderContext::new(&config, &theme, place.position)
+            .with_ci(place.ci)
             .with_palette(palette)
             .with_prev_colors(None, parsed_prev_bg)
             .with_directory(&directory);
@@ -642,5 +659,66 @@ mod tests {
             u64::try_from(expected).expect("small count"),
             "one language request must write each of the 4 variant files exactly once per dialect, not twice"
         );
+    }
+
+    /// A reply drawn as prompt text carries the same CI state as the instant
+    /// entries; the wire format of a JSON reply does not change.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_reply_draws_the_ci_state_and_json_leaves_it_out() {
+        let mut config = crate::config::Config::default();
+        config.git.ci_enabled = true;
+        let manager = crate::config::manager::ConfigManager::from_config(config).expect("config");
+        let deps = crate::ipc::fixtures::render_deps(Arc::new(manager));
+        let (handler_registry, render, _language_cache) = handler_registry_over(deps);
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        for args in [
+            &["init", "-q", "--initial-branch=main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .expect("run git");
+            assert!(done.success(), "git {args:?}");
+        }
+        let root = dir.path().canonicalize().expect("canonical root");
+        let reply = |format: &str| {
+            let request = serde_json::json!({"op": "git", "cwd": &root, "format": format});
+            ConnectionHandler::parse_and_route_blocking(
+                request.to_string().as_bytes(),
+                &handler_registry,
+                &GuardSettings::default(),
+                &render.config_manager,
+                &render.theme_manager,
+                &render.palette_cache,
+            )
+            .payload
+            .expect("a rendered reply")
+        };
+
+        let before = reply("ansi");
+        assert!(before.contains("main") && !before.contains('✓'), "{before}");
+        let now = std::time::Instant::now();
+        let board = render.instant_cache.ci();
+        let claim = board.claim(&root, now).expect("the scan made it due");
+        claim.finish(Ok(Some(crate::ci::CiState::Passed)), now);
+        let after = reply("ansi");
+        assert!(after.contains('✓'), "{after}");
+        assert_eq!(reply("json").matches("ci").count(), 0);
     }
 }
