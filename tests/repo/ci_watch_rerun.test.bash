@@ -140,4 +140,27 @@ else
     fail "reruns disabled: rc=$rc: $out"
 fi
 
+new_state run_without_pr
+attempt 1 failure "$MACOS"
+attempt 2 success
+out="$(PATH="$tmp/bin:$PATH" GH_STUB_STATE="$state" GPY_CI_WATCH_POLL=0 \
+    "$ROOT/scripts/ci-watch.sh" --run 4242 2>&1)"
+rc=$?
+if [[ "$rc" -eq 0 && "$(wc -l <"$state/reruns")" -eq 1 && "$out" == *"watching run 4242"* && "$out" != *PR* ]]; then
+    pass "--run watches a run that has no pull request"
+else
+    fail "--run: rc=$rc: $out"
+fi
+
+for args in "" "--run"; do
+    # shellcheck disable=SC2086 # an empty `args` must pass no argument
+    out="$(PATH="$tmp/bin:$PATH" GH_STUB_STATE="$state" "$ROOT/scripts/ci-watch.sh" $args 2>&1)"
+    rc=$?
+    if [[ "$rc" -eq 2 && "$out" == usage:* ]]; then
+        pass "'ci-watch.sh $args' is a usage error"
+    else
+        fail "'ci-watch.sh $args': rc=$rc: $out"
+    fi
+done
+
 test_finish "ci-watch.sh re-runs only never-acquired jobs, at most three times"

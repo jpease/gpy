@@ -75,8 +75,10 @@ behind them. The Windows and WSL workflows are in the tiers table above.
 
 `pr-gate.yml` runs on every pull request to `main` (and on manual dispatch).
 `cross-platform-test.yml` runs after every push to `main`, weekly, and on
-manual dispatch. The PR gate runs, each as its own job so one failure never
-hides another's verdict:
+manual dispatch. When it fails on `main` only because GitHub never assigned a
+runner to some jobs, `rerun-unacquired.yml` re-runs those jobs, up to three
+times. The PR gate runs, each as its own job so one failure never hides
+another's verdict:
 
 - the Rust gate (format, strict clippy, nextest, doc tests, `cargo audit`,
   `cargo deny`, a release build);

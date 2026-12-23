@@ -12,6 +12,8 @@
 #       exactly once, so sharding cannot drop a suite
 #   (d) release.yml's build, package, smoke and create-release jobs carry
 #       `!cancelled()`, so a proven gate (skipped legs) still builds and publishes
+#   (e) rerun-unacquired.yml watches exactly the cross-platform run on main,
+#       once per run, and names it as that workflow does
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -99,5 +101,31 @@ for job in build package smoke create-release; do
         fail "release job $job has no !cancelled() in its if: a skipped gate leg would skip it"
     fi
 done
+
+echo "--- (e) never-acquired jobs on main are re-run ---"
+RERUN=".github/workflows/rerun-unacquired.yml"
+if [[ ! -f "$RERUN" ]]; then
+    fail "$RERUN is missing"
+else
+    # workflow_run matches by display name, so a rename would stop it silently.
+    watched="$(yq '.on.workflow_run.workflows | join(",")' "$RERUN")"
+    name="$(yq '.name' .github/workflows/cross-platform-test.yml)"
+    if [[ -n "$name" && "$watched" == "$name" ]]; then
+        pass "it watches exactly '$name'"
+    else
+        fail "it watches [$watched], but cross-platform-test.yml is named '$name'"
+    fi
+    if [[ "$(yq '.on.workflow_run.branches | join(",")' "$RERUN")" == main ]]; then
+        pass "it watches main only"
+    else
+        fail "it is not limited to branches: [main]"
+    fi
+    rerun_if="$(yq '.jobs.rerun.if' "$RERUN")"
+    if [[ "$rerun_if" == *"workflow_run.run_attempt == 1"* && "$rerun_if" == *"workflow_run.conclusion == 'failure'"* ]]; then
+        pass "it starts one watcher, on the failed first attempt"
+    else
+        fail "the rerun job must be limited to a failed first attempt: $rerun_if"
+    fi
+fi
 
 test_finish "the CI gate keeps its shape"

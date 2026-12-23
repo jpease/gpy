@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Watch a pull request's PR Quality Gate run on jpease/gpy until it finishes,
-# then print every job that did not succeed with its check-run annotations.
+# Watch a pull request's PR Quality Gate run on jpease/gpy, or any run by ID,
+# until it finishes, then print every job that did not succeed with its
+# check-run annotations.
 # The annotations carry the reason: a test failure, a timeout, or GitHub
 # never assigning a runner ("not acquired by Runner of type hosted").
 #
@@ -10,7 +11,10 @@
 # again, up to GPY_CI_WATCH_RERUNS times (default 3; 0 never re-runs). A run
 # with any other failure is never re-run.
 #
+# rerun-unacquired.yml runs this for Cross-Platform Test runs on main.
+#
 # Usage: scripts/ci-watch.sh <pr-number> [run-id]
+#        scripts/ci-watch.sh --run <run-id>
 # Environment: GPY_CI_WATCH_RERUNS (see above), GPY_CI_WATCH_POLL (seconds
 # between status polls, default 60).
 # Exit status: 0 when the run succeeded, 1 otherwise, 2 on usage error.
@@ -24,12 +28,15 @@ unacquired='not acquired by Runner'
 aggregates=$'gate-result\nRelease gate'
 
 pr="${1:-}"
-if [ -z "$pr" ]; then
-    echo "usage: $0 <pr-number> [run-id]" >&2
+run="${2:-}"
+if [ -z "$pr" ] || { [ "$pr" = --run ] && [ -z "$run" ]; }; then
+    echo "usage: $0 <pr-number> [run-id] | --run <run-id>" >&2
     exit 2
 fi
+if [ "$pr" = --run ]; then
+    pr=""
+fi
 
-run="${2:-}"
 if [ -z "$run" ]; then
     branch="$(gh pr view "$pr" -R "$repo" --json headRefName -q .headRefName)"
     run="$(gh run list -R "$repo" --branch "$branch" --workflow pr-gate.yml \
@@ -75,7 +82,7 @@ only_unacquired() {
     return "$found"
 }
 
-echo "watching run $run (PR $pr)"
+echo "watching run $run${pr:+ (PR $pr)}"
 reruns=0
 while :; do
     # Poll the run itself: `gh run watch` can exit non-zero while jobs still run.

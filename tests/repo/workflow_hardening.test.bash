@@ -5,11 +5,13 @@
 # The hardening of .github/ cannot regress silently.
 #   (a) every non-local `uses:` is pinned to a full commit SHA plus `# vX.Y.Z`
 #   (b) every workflow declares top-level `permissions:` with no write grant
-#   (c) only release.yml's create-release job holds write grants
+#   (c) only release.yml's create-release job and rerun-unacquired.yml's rerun
+#       job hold write grants, and the latter only `actions: write`
 #   (d) every actions/checkout sets `persist-credentials: false`
 #   (e) no `run:` script interpolates `${{ github.event.* }}` (pass it via env)
 #   (f) dependabot.yml covers github-actions weekly and no cargo ecosystem
 #   (g) nothing downloads a script and pipes it into a shell
+#   (h) a `workflow_run` workflow checks out the default branch only
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -58,15 +60,21 @@ for wf in "${workflows[@]}"; do
     fi
 done
 
-echo "--- (c) write grants exist only in release.yml create-release ---"
+echo "--- (c) write grants exist only in the two jobs allowed them ---"
+RERUN=".github/workflows/rerun-unacquired.yml"
 for wf in "${workflows[@]}"; do
     writes="$(yq "$WRITES" "$wf")"
-    if [[ "$wf" == ".github/workflows/release.yml" ]]; then
-        inblock="$(yq ".jobs.create-release | $WRITES" "$wf")"
+    case "$wf" in
+    .github/workflows/release.yml) job=create-release ;;
+    "$RERUN") job=rerun ;;
+    *) job="" ;;
+    esac
+    if [[ -n "$job" ]]; then
+        inblock="$(yq ".jobs.\"$job\" | $WRITES" "$wf")"
         if [[ "$writes" -eq "$inblock" && "$inblock" -gt 0 ]]; then
-            pass "$wf: all $writes write grants sit in create-release"
+            pass "$wf: all $writes write grants sit in $job"
         else
-            fail "$wf: write grants outside create-release ($writes total, $inblock inside)"
+            fail "$wf: write grants outside $job ($writes total, $inblock inside)"
         fi
     elif [[ "$writes" -ne 0 ]]; then
         fail "$wf: unexpected write permission"
@@ -74,6 +82,16 @@ for wf in "${workflows[@]}"; do
         pass "$wf: no write permissions"
     fi
 done
+if [[ ! -f "$RERUN" ]]; then
+    fail "$RERUN is missing"
+else
+    grants="$(yq '.jobs.rerun.permissions | to_entries | map(select(.value == "write") | .key) | join(",")' "$RERUN")"
+    if [[ "$grants" == actions ]]; then
+        pass "$RERUN: rerun may write actions only"
+    else
+        fail "$RERUN: rerun must hold exactly actions: write, has write on [$grants]"
+    fi
+fi
 
 echo "--- (d) checkout never persists credentials ---"
 for wf in "${workflows[@]}"; do
@@ -122,5 +140,22 @@ for wf in "${workflows[@]}" "${actions[@]}"; do
         pass "$wf: no curl/wget piped into a shell"
     fi
 done
+
+echo "--- (h) workflow_run workflows run default-branch code ---"
+# A workflow_run job holds the repository's trust, so it must not check out the
+# commit that triggered it. Without `ref` or `repository`, checkout takes the
+# default branch.
+triggered=0
+for wf in "${workflows[@]}"; do
+    [[ "$(yq '.on | has("workflow_run")' "$wf")" == true ]] || continue
+    triggered=$((triggered + 1))
+    chosen="$(yq "[$STEPS | select(has(\"uses\")) | select(.uses | test(\"^actions/checkout@\")) | select((.with | has(\"ref\")) or (.with | has(\"repository\")))] | length" "$wf")"
+    if [[ "$chosen" == 0 ]]; then
+        pass "$wf: checks out the default branch"
+    else
+        fail "$wf: a checkout names a ref or repository"
+    fi
+done
+[[ "$triggered" -gt 0 ]] || fail "found no workflow_run workflow to check"
 
 test_finish "workflows keep their hardening"

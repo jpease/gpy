@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `notify` is updated to 9.0.1 (#140). On macOS the idle agent no longer wakes its file-watcher threads twice a second.
+- A new workflow re-runs the jobs of a failed Cross-Platform Test run on `main`, up to three times, when its only unsuccessful jobs were never assigned a hosted runner (#238). `scripts/ci-watch.sh --run <run-id>` watches a run without a pull request.
 
 ## [0.16.0] - 2026-12-09
 
