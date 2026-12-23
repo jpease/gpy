@@ -76,6 +76,8 @@ fn test_git_config_creation() {
         icons: GitIcons::default(),
         icon_set: GitIconSet::default(),
         stash_enabled: true,
+        ci_enabled: false,
+        ci_hosts: Vec::new(),
     };
 
     assert!(!git_config.show_upstream);

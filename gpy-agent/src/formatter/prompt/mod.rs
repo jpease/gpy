@@ -40,7 +40,7 @@ impl Formatter for PromptFormatter {
                 dialect,
                 || {
                     let state = crate::theme::GitState::from_status(repo);
-                    GitResolver::new(repo, state, config, theme, pos)
+                    GitResolver::new(repo, state, config, theme, pos).with_ci(ctx.ci)
                 },
             ),
             Response::Language { languages } => render_segment(

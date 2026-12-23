@@ -100,7 +100,7 @@ bg_color = "transparent"
 # Git — combines Starship's `git_branch` (bold purple) and `git_status` (bold red)
 # into GPY's single git segment. The status group is hidden when the tree is clean.
 [segments.git]
-format = 'on [$symbol $branch](bold purple) ([\[$status$ahead_behind\]](bold red) )'
+format = 'on [$symbol $branch](bold purple) ([\[$status$ahead_behind\]](bold red) )([$ci](bold purple) )'
 text_color = "magenta"
 bg_color = "transparent"
 # Starship's git_status shows symbols only (e.g. `[!?]`), no per-category counts.

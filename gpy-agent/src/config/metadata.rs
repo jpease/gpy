@@ -1,5 +1,6 @@
 //! Registry and parsers for dot-notation config keys (`config list/get/set`).
 
+use crate::ci::CiState;
 use crate::config::validation::{ValidationError, ValidationErrorKind};
 use crate::config::{Config, GitIconKind, types};
 use crate::{Error, Result};
@@ -35,15 +36,10 @@ pub struct ConfigKeyMeta {
 /// One `git.icons.<name>` entry: `get` is the effective glyph for the current
 /// `git.icon_set`, `set` stores an explicit override.
 macro_rules! git_icon_key {
-    ($field:ident, $kind:ident, $description:expr) => {
+    ($field:ident, $kind:expr, $description:expr) => {
         ConfigKeyMeta {
             key: concat!("git.icons.", stringify!($field)),
-            get: |c| {
-                c.git
-                    .icons
-                    .glyph(GitIconKind::$kind, c.git.icon_set)
-                    .to_owned()
-            },
+            get: |c| c.git.icons.glyph($kind, c.git.icon_set).to_owned(),
             set: Some(|c, v| {
                 c.git.icons.$field = Some(types::Icon::new(v).ok().ok_or_else(|| {
                     invalid_value(concat!("git.icons.", stringify!($field)), "icon", v)
@@ -201,23 +197,69 @@ pub const CONFIG_KEYS: &[ConfigKeyMeta] = &[
         description: "Enable the git stash count capture",
     },
     ConfigKeyMeta {
+        key: "git.ci_enabled",
+        get: |c| c.git.ci_enabled.to_string(),
+        set: Some(|c, v| {
+            c.git.ci_enabled = parse_bool_field(v, "git.ci_enabled")?;
+            Ok(())
+        }),
+        description: "Show the commit's CI state, asked over the network through gh or glab",
+    },
+    ConfigKeyMeta {
+        key: "git.ci_hosts",
+        get: |c| {
+            let entries: Vec<String> = c.git.ci_hosts.iter().map(ToString::to_string).collect();
+            entries.join(" ")
+        },
+        set: None, // List-valued; read-only like ui.enabled_segments
+        description: "Self-hosted CI servers as <host>=github or <host>=gitlab (space-separated in `config get`)",
+    },
+    ConfigKeyMeta {
         key: "git.icon_set",
         get: |c| c.git.icon_set.to_string(),
         set: Some(|c, v| {
             c.git.icon_set = v.parse()?;
             Ok(())
         }),
-        description: "Glyph set for stash/detached/in-progress icons: 'unicode' or 'nerd_font'",
+        description: "Glyph set for stash/detached/in-progress/CI icons: 'unicode' or 'nerd_font'",
     },
-    git_icon_key!(ahead, Ahead, "Ahead indicator"),
-    git_icon_key!(behind, Behind, "Behind indicator"),
-    git_icon_key!(staged, Staged, "Staged files indicator"),
-    git_icon_key!(unstaged, Unstaged, "Unstaged files indicator"),
-    git_icon_key!(untracked, Untracked, "Untracked files indicator"),
-    git_icon_key!(conflicts, Conflicts, "Conflicts indicator"),
-    git_icon_key!(stash, Stash, "Stash indicator"),
-    git_icon_key!(detached, Detached, "Detached-HEAD indicator"),
-    git_icon_key!(in_progress, InProgress, "In-progress operation indicator"),
+    git_icon_key!(ahead, GitIconKind::Ahead, "Ahead indicator"),
+    git_icon_key!(behind, GitIconKind::Behind, "Behind indicator"),
+    git_icon_key!(staged, GitIconKind::Staged, "Staged files indicator"),
+    git_icon_key!(unstaged, GitIconKind::Unstaged, "Unstaged files indicator"),
+    git_icon_key!(
+        untracked,
+        GitIconKind::Untracked,
+        "Untracked files indicator"
+    ),
+    git_icon_key!(conflicts, GitIconKind::Conflicts, "Conflicts indicator"),
+    git_icon_key!(stash, GitIconKind::Stash, "Stash indicator"),
+    git_icon_key!(detached, GitIconKind::Detached, "Detached-HEAD indicator"),
+    git_icon_key!(
+        in_progress,
+        GitIconKind::InProgress,
+        "In-progress operation indicator"
+    ),
+    git_icon_key!(
+        ci_passed,
+        GitIconKind::Ci(CiState::Passed),
+        "CI passed indicator"
+    ),
+    git_icon_key!(
+        ci_warnings,
+        GitIconKind::Ci(CiState::Warnings),
+        "CI warnings indicator"
+    ),
+    git_icon_key!(
+        ci_failed,
+        GitIconKind::Ci(CiState::Failed),
+        "CI failed indicator"
+    ),
+    git_icon_key!(
+        ci_running,
+        GitIconKind::Ci(CiState::Running),
+        "CI running indicator"
+    ),
     ConfigKeyMeta {
         key: "language.show_versions",
         get: |c| c.language.show_versions.to_string(),

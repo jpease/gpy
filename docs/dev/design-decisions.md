@@ -20,7 +20,7 @@ IPC over a Unix socket is already well under a millisecond (`ipc_latency` budget
 
 ### Enterprise features
 
-GPY runs locally, with one user per agent and no network communication beyond its local socket. Authentication, audit logging and distributed deployment are out of scope.
+GPY runs locally, with one user per agent, and opens no network connection itself. The one feature that uses the network, `git.ci_enabled` (off by default), runs `gh` or `glab`, which hold the login ([ADR-0013](adr/adr-0013-ci-status-through-forge-clis.md)). Authentication, audit logging and distributed deployment are out of scope.
 
 ## Accepted Complexity
 
@@ -45,6 +45,10 @@ The agent runs `git status --porcelain=v2` and parses the output.
 - The `git` binary gets git's own optimisations (`core.untrackedCache`, fsmonitor) for free.
 
 Cost: output parsing and version compatibility.
+
+### CI status through `gh` and `glab`
+
+With `git.ci_enabled`, the agent asks the forge's own command-line client for the checked-out commit's CI state, in the background and only while a shell is in the repository ([ADR-0013](adr/adr-0013-ci-status-through-forge-clis.md)). The clients bring login, proxies and self-hosted servers, so GPY needs no HTTP or TLS dependency and stores no credential. Cost: two external programs whose behaviour can change, and polling.
 
 ### Language detection (Linguist tables)
 

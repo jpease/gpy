@@ -2,6 +2,8 @@
 //! Lookup order: `$GPY_CONFIG_PATH`, `$XDG_CONFIG_HOME/gpy/config.toml`,
 //! `~/.config/gpy/config.toml`, then built-in defaults.
 
+/// `git.ci_hosts`: which CI provider answers for a git host.
+pub mod ci_hosts;
 pub mod defaults;
 pub mod discovery;
 pub mod language_icons;
@@ -21,6 +23,7 @@ pub mod types;
 /// Configuration validation logic.
 pub mod validation;
 
+use crate::ci::CiState;
 use serde::{Deserialize, Serialize};
 
 pub use defaults::{
@@ -144,6 +147,10 @@ impl Default for SupervisorSettings {
 /// Git-related configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off settings, each a config key of its own"
+)]
 pub struct GitSettings {
     /// Show ahead/behind counts
     pub show_upstream: bool,
@@ -161,10 +168,15 @@ pub struct GitSettings {
     pub watch_worktree: bool,
     /// Git icons configuration
     pub icons: GitIcons,
-    /// Default glyph set for the stash, detached-HEAD and in-progress icons only.
+    /// Default glyph set for the stash, detached-HEAD, in-progress and CI icons only.
     pub icon_set: GitIconSet,
     /// Enable the `git stash list` capture (and `$stash` rendering).
     pub stash_enabled: bool,
+    /// Ask `GitHub` (`gh`) or `GitLab` (`glab`) for the checked-out commit's CI
+    /// state and render it as `$ci`. Off by default: it uses the network.
+    pub ci_enabled: bool,
+    /// Self-hosted servers to ask, as `<host>=github` or `<host>=gitlab`.
+    pub ci_hosts: Vec<ci_hosts::CiHost>,
 }
 
 impl Default for GitSettings {
@@ -179,21 +191,23 @@ impl Default for GitSettings {
             icons: GitIcons::default(),
             icon_set: GitIconSet::default(),
             stash_enabled: true,
+            ci_enabled: false,
+            ci_hosts: Vec::new(),
         }
     }
 }
 
-/// Default-glyph selector for the stash, detached-HEAD and in-progress icons.
+/// Default-glyph selector for the stash, detached-HEAD, in-progress and CI icons.
 ///
 /// It does not touch the branch glyph or the powerline caps: those follow
 /// `ui.show_icons` and need a patched font in either set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", try_from = "String")]
 pub enum GitIconSet {
-    /// Plain Unicode glyphs for the three icons (default).
+    /// Plain Unicode glyphs for these icons (default).
     #[default]
     Unicode,
-    /// Nerd Font glyphs for the three icons (requires a patched font).
+    /// Nerd Font glyphs for these icons (requires a patched font).
     NerdFont,
 }
 impl std::fmt::Display for GitIconSet {
@@ -267,6 +281,18 @@ pub struct GitIcons {
     /// In-progress-operation indicator
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_progress: Option<types::Icon>,
+    /// CI passed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_passed: Option<types::Icon>,
+    /// CI finished with warnings
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_warnings: Option<types::Icon>,
+    /// CI failed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_failed: Option<types::Icon>,
+    /// CI running
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_running: Option<types::Icon>,
 }
 
 /// One git status icon, for [`GitIcons::glyph`].
@@ -290,6 +316,8 @@ pub enum GitIconKind {
     Detached,
     /// In-progress-operation indicator
     InProgress,
+    /// CI state of the checked-out commit
+    Ci(CiState),
 }
 
 impl GitIcons {
@@ -311,6 +339,10 @@ impl GitIcons {
             GitIconKind::Stash => (&self.stash, table.stash),
             GitIconKind::Detached => (&self.detached, table.detached),
             GitIconKind::InProgress => (&self.in_progress, table.in_progress),
+            GitIconKind::Ci(CiState::Passed) => (&self.ci_passed, table.ci_passed),
+            GitIconKind::Ci(CiState::Warnings) => (&self.ci_warnings, table.ci_warnings),
+            GitIconKind::Ci(CiState::Failed) => (&self.ci_failed, table.ci_failed),
+            GitIconKind::Ci(CiState::Running) => (&self.ci_running, table.ci_running),
         };
         explicit.as_ref().map_or(default, types::Icon::as_str)
     }
@@ -330,6 +362,10 @@ impl GitIcons {
             stash: fill(GitIconKind::Stash),
             detached: fill(GitIconKind::Detached),
             in_progress: fill(GitIconKind::InProgress),
+            ci_passed: fill(GitIconKind::Ci(CiState::Passed)),
+            ci_warnings: fill(GitIconKind::Ci(CiState::Warnings)),
+            ci_failed: fill(GitIconKind::Ci(CiState::Failed)),
+            ci_running: fill(GitIconKind::Ci(CiState::Running)),
         }
     }
 }

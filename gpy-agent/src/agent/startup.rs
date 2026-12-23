@@ -144,6 +144,14 @@ pub(super) fn create_pruning_timer() -> tokio::time::Interval {
     pruning_timer
 }
 
+/// Creates the timer that looks for due CI queries. It ticks with the feature
+/// off too, since a reload can turn it on; such a tick only reads the config.
+pub(super) fn create_ci_timer() -> tokio::time::Interval {
+    let mut ci_timer = tokio::time::interval(crate::ci::poller::POLL_TICK);
+    ci_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ci_timer
+}
+
 /// Creates the instant-prompt cache sweep timer; the first tick is one
 /// interval out, since `InstantPromptCache::new` sweeps at startup.
 pub(super) fn create_cache_sweep_timer() -> tokio::time::Interval {

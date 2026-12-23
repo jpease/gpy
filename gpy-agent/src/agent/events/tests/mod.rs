@@ -4,7 +4,7 @@ use super::refresh::{
 use super::*;
 use crate::Result;
 use crate::config::Config;
-use crate::git::{FileStatus, RepositoryState, StatusAggregate};
+use crate::git::{CompleteStatus, FileStatus, RepositoryState, StatusAggregate};
 use crate::ipc::ClientDirectory;
 use crate::theme::ThemeManager;
 use crate::watcher::{DebouncedEvent, FileEvent, WatcherConfig, multi_repo::MultiRepoWatcher};
@@ -16,6 +16,7 @@ use std::thread;
 use tempfile::tempdir;
 
 mod cache_regen;
+mod ci;
 mod config_reload;
 mod detection_mode;
 #[cfg(unix)]
@@ -68,6 +69,7 @@ impl AgentContext {
             watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
             announce_gate: Arc::new(Mutex::new(())),
             reconcile_pace: Arc::default(),
+            ci_source: Arc::new(ci::Answers::default()),
         }
     }
 }

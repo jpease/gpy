@@ -1,6 +1,7 @@
 //! Maps git repository state to Starship-exact template variables
 //! (`git_branch`/`git_status`) so imported Starship `format` strings work verbatim.
 
+use crate::ci::CiState;
 use crate::config::defaults::BRANCH_GLYPH;
 use crate::config::{Config, GitIconKind, GitIconSet, GitIcons};
 use crate::formatter::chrome::SegmentChrome;
@@ -22,6 +23,7 @@ pub struct GitResolver<'a> {
     theme: &'a ThemeConfig,
     state: GitState,
     chrome: SegmentChrome<'a>,
+    ci: Option<CiState>,
 }
 
 impl<'a> GitResolver<'a> {
@@ -49,7 +51,21 @@ impl<'a> GitResolver<'a> {
             theme,
             state,
             chrome,
+            ci: None,
         }
+    }
+
+    /// Attach the CI state of the checked-out commit.
+    #[must_use]
+    pub const fn with_ci(mut self, state: Option<CiState>) -> Self {
+        self.ci = state;
+        self
+    }
+
+    /// CI state icon, or `None` without a result or with `git.ci_enabled` off.
+    fn ci(&self) -> Option<String> {
+        let state = self.ci.filter(|_| self.config.git.ci_enabled)?;
+        Some(self.icon(GitIconKind::Ci(state), None).to_owned())
     }
 
     /// Branch glyph, or the detached-HEAD indicator when detached.
@@ -212,6 +228,7 @@ impl VariableResolver for GitResolver<'_> {
                 .then(|| self.ahead_behind())
                 .flatten(),
             "state" => self.state(),
+            "ci" => self.ci(),
             "stash" => self
                 .theme
                 .segments
@@ -251,6 +268,36 @@ mod tests {
             stale_error: false,
             rebase_progress: None,
         }
+    }
+
+    #[test]
+    fn ci_draws_the_states_icon_only_with_the_feature_on() {
+        use crate::ci::CiState::{Failed, Passed, Running, Warnings};
+        let (mut config, theme, st) = (Config::default(), ThemeConfig::default(), status());
+        let resolved = |shown: &Config, state| {
+            GitResolver::new(&st, GitState::Clean, shown, &theme, SegmentPosition::MIDDLE)
+                .with_ci(state)
+                .resolve("ci")
+        };
+        assert_eq!(resolved(&config, Some(Failed)), None, "off by default");
+
+        config.git.ci_enabled = true;
+        assert_eq!(resolved(&config, None), None, "no result draws nothing");
+        for (state, unicode, nerd_font) in [
+            (Passed, "✓", "\u{f058}"),
+            (Warnings, "!", "\u{f071}"),
+            (Failed, "✗", "\u{f057}"),
+            (Running, "●", "\u{f192}"),
+        ] {
+            config.git.icon_set = crate::config::GitIconSet::Unicode;
+            assert_eq!(resolved(&config, Some(state)).as_deref(), Some(unicode));
+            config.git.icon_set = crate::config::GitIconSet::NerdFont;
+            assert_eq!(resolved(&config, Some(state)).as_deref(), Some(nerd_font));
+        }
+        config.ui.show_icons = false;
+        assert_eq!(resolved(&config, Some(Passed)).as_deref(), Some("✓"));
+        config.git.icons.ci_passed = crate::config::types::Icon::new("ok").ok();
+        assert_eq!(resolved(&config, Some(Passed)).as_deref(), Some("ok"));
     }
 
     #[test]

@@ -128,10 +128,31 @@ Controls git status detection: what's computed, how it's capped, and which icons
 | `max_branch_length` | integer | `0` | `0`–`500` | Maximum displayed branch name length; `0` means unlimited. Longer names are truncated with an ellipsis. Branch names are shown whole by default; truncating hides information. |
 | `max_ahead_behind` | integer | `100` | `0`–`4294967295`; `0` = unlimited (larger values in a hand-edited file act as `4294967295`) | Largest ahead/behind count displayed; larger counts show as `N+`. Display only: git still counts them all; `0` = no cap. The cap keeps a stale branch from drawing a five-digit counter. |
 | `watch_worktree` | bool | `true` | — | Watches the working tree (not just `.git`) so editing a tracked file updates the prompt instantly (honors `.gitignore`). With the default `true` the agent watches the whole working tree of every repository you enter, recursively; a repository rooted at your home directory or `/` gets only its gitdir watched. Can be overridden at runtime with the `GPY_WATCH_WORKTREE` environment variable. **When disabled**, pure working-tree changes (new untracked file, editing/removing a tracked file — anything that touches nothing under `.git`) fire no event, so dirty/untracked state shows up only on the next `.git` write or the periodic reconcile scan (default 45s), not instantly. Lower `GPY_RECONCILE_INTERVAL_SECS` to tighten that bound at the cost of more frequent rescans. |
-| `icon_set` | string | `"unicode"` | `"unicode"`, `"nerd_font"` | Default glyphs for the stash, detached-HEAD, and in-progress indicators only (does **not** affect the staged/unstaged/untracked/conflicts icons below, the branch glyph, or the powerline caps: those follow `ui.show_icons` and need a patched font in either set). An explicit `[git.icons]` value always wins over the `icon_set` default. |
+| `icon_set` | string | `"unicode"` | `"unicode"`, `"nerd_font"` | Default glyphs for the stash, detached-HEAD, in-progress and CI indicators only (does **not** affect the staged/unstaged/untracked/conflicts icons below, the branch glyph, or the powerline caps: those follow `ui.show_icons` and need a patched font in either set). An explicit `[git.icons]` value always wins over the `icon_set` default. |
 | `stash_enabled` | bool | `true` | — | Shows the stash count (`$stash`). The count is read from the stash reflog file, with no extra git process; only a repository on git's reftable backend needs one `git stash list` call per status refresh. Disabling it skips the count. |
+| `ci_enabled` | bool | `false` | — | Shows the CI state of the checked-out commit (`$ci`), asked over the network through `gh` (GitHub) or `glab` (GitLab). See [CI status](#ci-status). |
+| `ci_hosts` | array of strings | `[]` | `"<host>=github"`, `"<host>=gitlab"` | Self-hosted servers to ask, for example `["git.example.com=gitlab"]`. `github.com` and `gitlab.com` need no entry. Any other host is never asked, whatever its name. Add the port when the web server uses a non-standard one and the remote URL names it. |
 
 In repositories where `core.untrackedCache` is unset, the GPY agent adds git's untracked cache to the index, and git keeps it from then on. GPY never writes your git config, and a value you set yourself is respected. The one-shot fallback (`gpy-agent oneshot`) and the `gpy` CLI do not do this. Git validates the cache by whole-second directory mtime, so a directory that changes twice in one second can leave a stale listing behind (a deleted untracked file still shown, or a new one missed), in your own `git status` as well. The agent checks for this once per index write: it compares the untracked files with an uncached walk and, on a mismatch, shows the correct result and has git discard the stale cache (one `git update-index` that rewrites the index). It skips the repair while a rebase, merge, cherry-pick or revert is in progress or `index.lock` exists. To opt out, run `git config --global core.untrackedCache keep` (leave git's default behaviour and stop GPY adding the cache) or set it to `false` (which also removes it).
+
+#### CI status
+
+With `ci_enabled = true` the git segment shows one icon for the checked-out commit:
+
+| Icon | State | GitHub | GitLab |
+|---|---|---|---|
+| `ci_passed` | Finished, nothing needs attention | every check succeeded or was skipped | pipeline passed |
+| `ci_warnings` | Nothing failed, something needs a look | a check was cancelled, is neutral or stale, or needs action | passed with warnings, cancelled, or waiting for a manual job |
+| `ci_running` | Queued or in progress | a check has not completed | pipeline not finished |
+| `ci_failed` | At least one check failed | any check failed, optional ones included | pipeline failed |
+
+Nothing is drawn when there is no result: an unpushed commit, no CI, a host that is not listed, a client that is missing or logged out, or no network.
+
+Setup: install [`gh`](https://cli.github.com/) or [`glab`](https://gitlab.com/gitlab-org/cli), log in with `gh auth login` or `glab auth login`, then run `gpy config set git.ci_enabled true`. The agent must be running. It uses the environment it was started with, so run `gpy restart` after exporting a new `GH_TOKEN` or `GITLAB_TOKEN`. A theme with its own git `format` needs `$ci` in it; the built-in themes have it.
+
+The agent asks only about repositories a shell is in: every 20 seconds while CI runs, every 5 minutes once it has finished, and at once after a commit, checkout or push. Without a result it asks after 10 seconds, then less often, up to every 5 minutes; after an error it waits 30 seconds, up to 30 minutes. Fish and Zsh repaint an idle prompt; Bash shows the change at its next prompt.
+
+The remote your branch tracks is asked first, then a remote named `upstream` if the first has no result. GitLab merged-results pipelines run on a different commit and are not shown.
 
 ### `[git.icons]`
 
@@ -150,6 +171,10 @@ Icon precedence, for git and language icons alike: `ui.show_icons` gates first; 
 | `stash` | `"≡"` | `""` | Stash entries present. Overrides the `icon_set` default when set. |
 | `detached` | `"➦"` | `""` | Detached HEAD state. Overrides the `icon_set` default when set. |
 | `in_progress` | `"↻"` | `""` | Rebase/merge/cherry-pick in progress. Overrides the `icon_set` default when set. |
+| `ci_passed` | `"✓"` | `""` | CI passed. Overrides the `icon_set` default when set. |
+| `ci_warnings` | `"!"` | `""` | CI finished, but something needs a look. Overrides the `icon_set` default when set. |
+| `ci_failed` | `"✗"` | `""` | CI failed. Overrides the `icon_set` default when set. |
+| `ci_running` | `"●"` | `""` | CI queued or in progress. Overrides the `icon_set` default when set. |
 
 ---
 

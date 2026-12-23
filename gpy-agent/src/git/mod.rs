@@ -314,6 +314,8 @@ pub struct CompleteStatus {
     pub files: HashMap<PathBuf, FileStatus>,
     /// Commit id of `HEAD`; `None` for an unborn branch.
     pub head: Option<String>,
+    /// The upstream the branch tracks (`origin/main`), if it has one.
+    pub upstream: Option<String>,
 }
 
 /// An incremental scan of named paths: their statuses and the

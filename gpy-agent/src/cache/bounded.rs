@@ -18,6 +18,10 @@ pub const FILE_DETAIL_BYTES_PER_FILE: usize = 80;
 /// [`FILE_DETAIL_BYTES_PER_FILE`] per file this is about 131 000 files.
 pub const GIT_STATUS_CACHE_MAX_FILE_DETAIL_BYTES: usize = 10 * 1024 * 1024;
 
+/// Maximum CI results kept, one per repository and commit: a few recent commits
+/// for each repository the git status cache can hold.
+pub const CI_RESULT_CAPACITY: usize = 1024;
+
 /// Maximum number of directories tracked by the language detection cache.
 pub const DETECTION_CACHE_CAPACITY: usize = 512;
 

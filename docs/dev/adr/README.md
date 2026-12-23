@@ -41,6 +41,7 @@ What becomes easier or more difficult to do because of this change?
 - [ADR-0011](adr-0011-plugin-shell-coverage.md) - Plugin Segments Across Shells
   - [ADR-0011 Addendum](adr-0011-addendum-script-segment-security.md) - Script Segment Security
 - [ADR-0012](adr-0012-theme-overlays.md) - Theme Overlays (**accepted**)
+- [ADR-0013](adr-0013-ci-status-through-forge-clis.md) - CI Status Through the Forge CLIs
 
 ## Creating a New ADR
 

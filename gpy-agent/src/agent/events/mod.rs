@@ -4,10 +4,10 @@ use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::{CachedDetection, CachedStatus};
 use crate::config::Config;
 use crate::debug_log;
+use crate::git::RepositoryStatus;
 use crate::git::cache::GitStatusCache;
 use crate::git::native::NativeGitBackend;
 use crate::git::status::GitBackend;
-use crate::git::{CompleteStatus, RepositoryStatus};
 use crate::ipc::ClientDirectory;
 use crate::language::detection_cache::{Detection, LANGUAGE_REFRESH_INTERVAL};
 use crate::language::display::background_display_info;
@@ -61,6 +61,8 @@ pub struct AgentContext {
     pub announce_gate: Arc<Mutex<()>>,
     /// Which watched repositories each reconcile tick scans.
     pub reconcile_pace: Arc<ReconcilePace>,
+    /// Who the CI poller asks.
+    pub(crate) ci_source: Arc<dyn crate::ci::cli::CiSource>,
 }
 
 /// Handle a debounced file system event.
@@ -570,11 +572,9 @@ fn refresh_repo_status_with<B: GitBackend>(
         config.git.stash_enabled,
         Duration::from_secs(config.git.timeout_seconds.get()),
     ) {
-        Ok(Some(CompleteStatus {
-            status: scanned,
-            files,
-            head,
-        })) => {
+        Ok(Some(scan)) => {
+            let board = ctx.instant_cache.ci();
+            board.note_scan(git_root, started, &scan, Instant::now());
             debug_log!(
                 "agent",
                 "Refreshing cache (full scan) for: {}",
@@ -582,7 +582,7 @@ fn refresh_repo_status_with<B: GitBackend>(
             );
             let Some(status) = ctx
                 .cache
-                .apply_full_scan(git_root, started, scanned, files)
+                .apply_full_scan(git_root, started, scan.status, scan.files)
                 .or_else(|| ctx.cache.get_any_canonical(git_root))
             else {
                 // Invalidated while scanning: this scan predates the change,
@@ -592,8 +592,9 @@ fn refresh_repo_status_with<B: GitBackend>(
                     cache_write: CacheWriteOutcome::NotAttempted,
                 };
             };
-            ctx.language_cache.note_head(git_root, head.as_deref());
+            ctx.language_cache.note_head(git_root, scan.head.as_deref());
             let cache_write = write_status_caches(ctx, git_root, config, &status);
+            ctx.ci_poller().poll(git_root);
             RepoRefresh {
                 status: Some(status),
                 cache_write,

@@ -1,14 +1,17 @@
 //! Render epochs, status and detection order: an instant entry rendered
 //! with inputs read before a reload re-rendered never lands after it, a git
 //! entry never lands with a status older than the one the status cache
-//! holds, and a language entry never with a detection older than the one
-//! the detection cache holds.
+//! holds, a language entry never with a detection older than the one the
+//! detection cache holds, and a git entry never with another CI state than
+//! the one the CI board shows.
 
 use super::key::{cache_file_parts, find_project_root, path_to_cache_key};
 use super::name::{CacheKind, parse_cache_file_name};
 use super::sweep::remove_git_files_except;
-use super::{InstantPromptCache, render_all_dialects};
+use super::{InstantPromptCache, render_all_dialects, render_context};
 use crate::Result;
+use crate::ci::CiState;
+use crate::ci::board::CiBoard;
 use crate::config::Config;
 use crate::git::RepositoryStatus;
 use crate::ipc::{LanguageInfo, Response};
@@ -164,6 +167,22 @@ pub(super) struct WriteGate<'a> {
     pub(super) status: Option<CachedStatus<'a>>,
     /// The detection rendered; `None` for git files.
     pub(super) detection: Option<CachedDetection<'a>>,
+    /// The CI state rendered; `None` for language files.
+    pub(super) ci: Option<RenderedCi<'a>>,
+}
+
+/// The CI state a git file renders, with where to read the current one.
+///
+/// Invariant, as for [`CachedStatus`]: a git file is written only while the
+/// board shows the state it renders for the repository, checked under the
+/// `last_written` lock, and a writer whose state was replaced renders again.
+/// So a result that lands during a scan or a reload is in whichever write is
+/// last. Lock order: the board's lock is a leaf.
+#[derive(Clone, Copy)]
+pub(super) struct RenderedCi<'a> {
+    pub(super) state: Option<CiState>,
+    pub(super) board: &'a CiBoard,
+    pub(super) root: &'a Path,
 }
 
 impl WriteGate<'_> {
@@ -177,6 +196,7 @@ impl WriteGate<'_> {
             && self
                 .detection
                 .is_none_or(|cached| cached.cache.holds(cached.root, cached.detection))
+            && self.ci.is_none_or(|ci| ci.board.shown(ci.root) == ci.state)
     }
 }
 
@@ -186,6 +206,8 @@ impl WriteGate<'_> {
 pub(super) struct GitRendering<'a> {
     pub(super) generation: Option<u64>,
     pub(super) newest: Option<&'a dyn Fn() -> Option<RepositoryStatus>>,
+    /// What the CI board shows for the repository.
+    pub(super) ci: Option<CiState>,
     pub(super) config: &'a Config,
     pub(super) theme: &'a ThemeConfig,
     pub(super) palette: &'a Palette,
@@ -220,6 +242,11 @@ impl InstantPromptCache {
     #[must_use]
     pub fn render_config(&self, fallback: Arc<Config>) -> Arc<Config> {
         self.render_epoch().config.unwrap_or(fallback)
+    }
+
+    /// The CI results drawn into the git entries.
+    pub(crate) const fn ci(&self) -> &Arc<CiBoard> {
+        &self.ci
     }
 
     /// The current render epoch.
@@ -288,10 +315,12 @@ impl InstantPromptCache {
             if !render_config.git_enabled_for(path) {
                 return Ok(changed);
             }
+            let ci = self.ci.shown(path);
             let (theme, palette) = read_inputs();
             let rendering = GitRendering {
                 generation: Some(epoch.generation),
                 newest: Some(cached.newest),
+                ci,
                 config: render_config,
                 theme: &theme,
                 palette: &palette,
@@ -300,9 +329,9 @@ impl InstantPromptCache {
             match (cached.newest)() {
                 // A writer put a newer status in its place: render that.
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
-                // Still current, but a reload began meanwhile: render again
-                // with its inputs.
-                Some(_) if !self.epoch_is(epoch.generation) => {}
+                // Still current, but a reload began or a CI result landed
+                // meanwhile: render again with it.
+                Some(_) if !self.epoch_is(epoch.generation) || self.ci.shown(path) != ci => {}
                 // Written in the current epoch, or dropped from the status
                 // cache (invalidated): nothing is left to write.
                 _ => return Ok(changed),
@@ -330,19 +359,22 @@ impl InstantPromptCache {
         prev_bg: Option<&str>,
         palette: &Palette,
     ) -> Result<bool> {
-        let rendering = GitRendering {
-            generation: None,
-            newest: Some(cached.newest),
-            config,
-            theme,
-            palette,
-        };
         let mut status = Cow::Borrowed(cached.status);
         let mut changed = false;
         loop {
+            let ci = self.ci.shown(path);
+            let rendering = GitRendering {
+                generation: None,
+                newest: Some(cached.newest),
+                ci,
+                config,
+                theme,
+                palette,
+            };
             changed |= self.write_git_as(path, &status, &rendering, prev_bg)?;
             match (cached.newest)() {
                 Some(newest) if newest != *status => status = Cow::Owned(newest),
+                Some(_) if self.ci.shown(path) != ci => {}
                 _ => return Ok(changed),
             }
         }
@@ -361,6 +393,7 @@ impl InstantPromptCache {
         let &GitRendering {
             generation,
             newest,
+            ci,
             config,
             theme,
             palette,
@@ -372,6 +405,11 @@ impl InstantPromptCache {
                 newest: current,
             }),
             detection: None,
+            ci: Some(RenderedCi {
+                state: ci,
+                board: &self.ci,
+                root: path,
+            }),
         };
         let key = path_to_cache_key(&find_project_root(path));
         let rendered = if config.git.show_upstream {
@@ -388,7 +426,8 @@ impl InstantPromptCache {
             prev_bg,
             Some(&gate),
             |position, prev_bg_color| {
-                render_all_dialects(&response, config, theme, palette, position, prev_bg_color)
+                let ctx = render_context(config, theme, palette, position, prev_bg_color);
+                render_all_dialects(&response, &ctx.with_ci(ci))
             },
         )?;
         Ok(bg_changed || variants_changed)
@@ -474,6 +513,7 @@ impl InstantPromptCache {
                     detection: &detection,
                     ..cached
                 }),
+                ci: None,
             };
             changed |= self.write_variants(
                 &key,
@@ -481,14 +521,9 @@ impl InstantPromptCache {
                 written_with,
                 Some(&gate),
                 |position, prev_bg_color| {
-                    render_all_dialects(
-                        &response,
-                        render_config,
-                        &theme,
-                        &palette,
-                        position,
-                        prev_bg_color,
-                    )
+                    let ctx =
+                        render_context(render_config, &theme, &palette, position, prev_bg_color);
+                    render_all_dialects(&response, &ctx)
                 },
             )?;
             #[cfg(test)]

@@ -1,7 +1,9 @@
 //! Which config changes require shells to redraw after a reload.
 
 use super::AgentContext;
+use crate::ci::poller::CiPoller;
 use crate::config::Config;
+use crate::ipc::handlers::RenderDeps;
 use crate::theme::{GitState, ThemeConfig};
 use crate::watcher::{RepoFilter, WatchRegistry};
 use std::path::Path;
@@ -40,6 +42,23 @@ pub(crate) fn git_segment_bg<'a>(
         GitState::from_status(&rendered)
     });
     theme.segments.git.get_bg_color(state)
+}
+
+impl AgentContext {
+    /// The CI poller over this context's subsystems.
+    pub(in crate::agent) fn ci_poller(&self) -> CiPoller {
+        CiPoller {
+            render: RenderDeps {
+                config_manager: Arc::clone(&self.config_manager),
+                theme_manager: Arc::clone(&self.theme_manager),
+                palette_cache: Arc::clone(&self.palette_cache),
+                instant_cache: Arc::clone(&self.instant_cache),
+                client_registry: Arc::clone(&self.registry),
+            },
+            git_cache: Arc::clone(&self.cache),
+            source: Arc::clone(&self.ci_source),
+        }
+    }
 }
 
 /// Whether a config reload changes the rendered prompt and shells should redraw.
@@ -119,6 +138,8 @@ pub(super) fn git_refresh_required(
         icons: old_icons,
         icon_set: old_icon_set,
         stash_enabled: old_stash_enabled,
+        ci_enabled: old_ci_enabled,
+        ci_hosts: old_ci_hosts,
     } = old;
     let crate::config::GitSettings {
         show_upstream: new_show_upstream,
@@ -130,6 +151,8 @@ pub(super) fn git_refresh_required(
         icons: new_icons,
         icon_set: new_icon_set,
         stash_enabled: new_stash_enabled,
+        ci_enabled: new_ci_enabled,
+        ci_hosts: new_ci_hosts,
     } = new;
 
     old_skip_paths != new_skip_paths
@@ -139,6 +162,8 @@ pub(super) fn git_refresh_required(
         || old_icons != new_icons
         || old_icon_set != new_icon_set
         || old_stash_enabled != new_stash_enabled
+        || old_ci_enabled != new_ci_enabled
+        || old_ci_hosts != new_ci_hosts
 }
 
 /// Detection-time fields (`cache_ttl_hours`, `detection_mode`) are excluded:

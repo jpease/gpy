@@ -18,6 +18,7 @@ mod test_dir;
 use crate::cache::bounded::{
     INSTANT_PROMPT_KEY_CAPACITY, INSTANT_PROMPT_LAST_WRITTEN_CAPACITY, evict_to_capacity,
 };
+use crate::ci::board::CiBoard;
 use crate::config::Config;
 use crate::debug_log;
 use crate::formatter::{Formatter, PromptDialect, PromptFormatter, RenderContext, SegmentPosition};
@@ -39,7 +40,7 @@ use name::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 use sweep::{clear_unrefreshable_files, prune_stale_entries, remove_git_files};
 
@@ -103,6 +104,8 @@ pub struct InstantPromptCache {
     /// write already in flight when the repo was excluded cannot republish it.
     /// Locked only while `last_written` is held.
     suppressed_git: Mutex<HashMap<String, PathBuf>>,
+    /// CI results, drawn into the git entries; see [`Self::ci`].
+    ci: Arc<CiBoard>,
     /// Temp directory backing `cache_dir` for [`Self::new_for_test`]; removed on drop.
     #[cfg(any(test, feature = "test-support"))]
     _temp_dir: Option<test_dir::TestDir>,
@@ -127,6 +130,7 @@ impl InstantPromptCache {
             }),
             unwritable_keys: Mutex::new(HashSet::new()),
             suppressed_git: Mutex::new(HashMap::new()),
+            ci: Arc::default(),
             last_written_capacity: INSTANT_PROMPT_LAST_WRITTEN_CAPACITY,
             #[cfg(any(test, feature = "test-support"))]
             _temp_dir: None,
@@ -226,6 +230,7 @@ impl InstantPromptCache {
         let rendering = GitRendering {
             generation: None,
             newest: None,
+            ci: self.ci.shown(path),
             config,
             theme,
             palette,
@@ -377,7 +382,8 @@ impl InstantPromptCache {
             prev_bg,
             None,
             |position, prev_bg_color| {
-                render_all_dialects(&response, config, theme, palette, position, prev_bg_color)
+                let ctx = render_context(config, theme, palette, position, prev_bg_color);
+                render_all_dialects(&response, &ctx)
             },
         )
     }
@@ -712,27 +718,30 @@ const fn lang_marker(key: &str, dialect: PromptDialect) -> CacheFileName<'_> {
 /// A rendered cache entry for each [`PromptDialect`].
 type DialectPrompts = Vec<(PromptDialect, String)>;
 
-/// Render `response` at `position`, after a segment with background
-/// `prev_bg`, once per [`PromptDialect`].
-/// # Errors
-/// Returns an error if prompt rendering fails.
-fn render_all_dialects(
-    response: &Response,
-    config: &Config,
-    theme: &ThemeConfig,
+/// The context for one entry at `position`, after a segment with background
+/// `prev_bg`.
+fn render_context<'a>(
+    config: &'a Config,
+    theme: &'a ThemeConfig,
     palette: &Palette,
     position: SegmentPosition,
     prev_bg: Option<Color>,
-) -> Result<DialectPrompts> {
-    let ctx = RenderContext::new(config, theme, position)
+) -> RenderContext<'a> {
+    RenderContext::new(config, theme, position)
         .with_palette(palette.clone())
-        .with_prev_colors(None, prev_bg);
+        .with_prev_colors(None, prev_bg)
+}
+
+/// Render `response` in `ctx` once per [`PromptDialect`].
+/// # Errors
+/// Returns an error if prompt rendering fails.
+fn render_all_dialects(response: &Response, ctx: &RenderContext<'_>) -> Result<DialectPrompts> {
     PromptDialect::ALL
         .iter()
         .map(|&dialect| {
             Ok((
                 dialect,
-                PromptFormatter::new(dialect).render(response, &ctx)?,
+                PromptFormatter::new(dialect).render(response, ctx)?,
             ))
         })
         .collect()

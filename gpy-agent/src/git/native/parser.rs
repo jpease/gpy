@@ -43,6 +43,8 @@ pub struct V2ParseState {
     pub branch: Option<BranchHead>,
     /// Commit id from `# branch.oid`; `None` for an unborn branch or a missing header.
     pub oid: Option<String>,
+    /// The branch's upstream from `# branch.upstream`, if it tracks one.
+    pub upstream: Option<String>,
     /// Number of commits ahead of upstream.
     pub ahead: u32,
     /// Number of commits behind upstream.
@@ -124,6 +126,8 @@ fn parse_v2_state(output: &[u8], max_ahead_behind: usize) -> V2ParseState {
             state.oid = (header_content != "(initial)").then(|| header_content.into_owned());
         } else if let Some(header) = record.strip_prefix(b"# branch.head ") {
             state.branch = Some(BranchHead::parse(&String::from_utf8_lossy(header)));
+        } else if let Some(header) = record.strip_prefix(b"# branch.upstream ") {
+            state.upstream = Some(String::from_utf8_lossy(header).into_owned());
         } else if let Some(header) = record.strip_prefix(b"# branch.ab ") {
             let (ahead, behind, ahead_capped, behind_capped) =
                 parse_v2_ahead_behind(&String::from_utf8_lossy(header), max_ahead_behind);
@@ -405,6 +409,18 @@ mod tests {
         assert_eq!(
             result.oid.as_deref(),
             Some("8fb1ddef85e4672c6150364dcb5df6711fd16b65")
+        );
+    }
+
+    /// `git push -u` sets the upstream and may leave the counts as they were.
+    #[test]
+    fn parse_v2_records_reads_the_upstream() {
+        let tracking = "# branch.head main\0# branch.upstream origin/main\0# branch.ab +0 -0\0";
+        let parsed = super::parse_v2_records(tracking, 0);
+        assert_eq!(parsed.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(
+            super::parse_v2_records("# branch.head main\0", 0).upstream,
+            None
         );
     }
 
