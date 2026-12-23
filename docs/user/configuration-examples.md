@@ -16,12 +16,12 @@ A task-oriented cookbook: pick the goal you want, copy the snippet, adapt the va
 icon_set = "nerd_font"
 ```
 
-This requires a [patched Nerd Font](https://www.nerdfonts.com/) installed and selected in your terminal — without one, the glyphs render as boxes or blanks. The built-in `default` theme already ships some Nerd Font glyphs out of the box (e.g. `[segments.duration] icon = "󰑧"` in `config/themes/default.toml`); if your terminal font isn't patched, use `gpy theme use text` instead, which sticks to plain ASCII/Unicode throughout. In `text`, a language shows its name until you give it an icon; to use Nerd Font codepoints, override `[language.icons]` (`config/config.example.toml` lists a set to start from):
+This requires a [patched Nerd Font](https://www.nerdfonts.com/) installed and selected in your terminal — without one, the glyphs render as boxes or blanks. The built-in `default` theme already ships some Nerd Font glyphs out of the box (e.g. `[segments.duration] icon = "󰑧"` in `config/themes/default.toml`); if your terminal font isn't patched, use `gpy theme use text` instead, which sticks to plain ASCII/Unicode throughout. The common languages also have a built-in Nerd Font icon, drawn by default, and any other language shows its name; [`[language.icons]` in the configuration reference](configuration-reference.md#languageicons) lists which have one. `ui.show_icons = false` shows names, and so does `text`, which leaves out the built-in icons. An entry in `[language.icons]` replaces the built-in icon, or gives a language one, in every theme:
 
 ```toml
 [language.icons]
-rust = ""
-python = ""
+rust = ""  # replaces the built-in icon
+lua = ""   # has none built in
 ```
 
 ---
