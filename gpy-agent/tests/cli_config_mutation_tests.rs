@@ -10,6 +10,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "cli_config_mutation/line_endings.rs"]
+mod line_endings;
 #[path = "cli_config_mutation/list_layout.rs"]
 mod list_layout;
 

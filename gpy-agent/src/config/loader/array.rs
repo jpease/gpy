@@ -20,6 +20,9 @@ struct Element {
 /// of `old` that `same` matches keeps its spelling, comments and indent; a
 /// removed one takes only its own same-line comment with it.
 pub(super) fn update_array(old: &mut Array, wanted: &Array, same: impl Fn(&Value, &Value) -> bool) {
+    if old.len() == wanted.len() && old.iter().zip(wanted).all(|(a, b)| same(a, b)) {
+        return;
+    }
     let gaps = gaps(old);
     if gaps.iter().any(|gap| gap.contains('\n')) {
         update_lines(old, &gaps, wanted, same);

@@ -328,3 +328,22 @@ fn rebase_help_lists_its_options() {
         assert!(output.stdout.contains(option), "{option}: {output:?}");
     }
 }
+
+#[test]
+fn write_keeps_crlf_line_endings() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let path = write_theme(
+        &env,
+        "default",
+        &DEFAULT_THEME_CONTENT.replace('\n', "\r\n"),
+    );
+
+    run(&env, &["default", "--write"]).assert_success("gpy theme rebase default --write");
+
+    let written = fs::read_to_string(&path).expect("read theme");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count(),
+        "{written:?}"
+    );
+}

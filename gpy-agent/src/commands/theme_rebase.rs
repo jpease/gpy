@@ -127,7 +127,8 @@ pub fn rebase(options: &RebaseOptions<'_>) -> Result<()> {
         return Ok(());
     }
     let backup = user_copy::copy_aside(&link.path)?;
-    crate::fs_util::write_atomically(&link.path, rebased.as_bytes())
+    let written = crate::fs_util::like_original(&rebased, &text);
+    crate::fs_util::write_atomically(&link.path, written.as_bytes())
         .map_err(|e| Error::io_context(format_args!("write {label}"), &e))?;
     output::plain(format!(
         "Rewrote {label} as an overlay of '{base_name}' (original kept at {})",

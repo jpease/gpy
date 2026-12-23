@@ -3,6 +3,7 @@
 //! The marker lines are the contract `gpy uninstall` removes the block by:
 //! [`BLOCK_START`], a `# <header>` line, the body, then [`BLOCK_END`].
 
+use crate::fs_util::mostly_crlf;
 use crate::{Error, Result};
 use std::fs;
 use std::io::ErrorKind;
@@ -101,14 +102,6 @@ pub(super) fn append_block(
         Error::io_context(format!("updating {}", rc.display()), &err)
     })?;
     Ok(true)
-}
-
-/// Whether most of the line endings in `text` are `\r\n`, so a block appended
-/// to it should end its lines that way too.
-fn mostly_crlf(text: &[u8]) -> bool {
-    let crlf = text.windows(2).filter(|pair| *pair == b"\r\n").count();
-    let lf = text.split(|byte| *byte == b'\n').count().saturating_sub(1);
-    crlf > 0 && crlf >= lf.saturating_sub(crlf)
 }
 
 /// What an rc file holds of the GPY block.

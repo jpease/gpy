@@ -176,6 +176,8 @@ fn save_locked(
         })?,
         None => toml_edit::DocumentMut::new(),
     };
+    // Printing alone drops the file's `\r`s, so edits are judged against this.
+    let unedited = document.to_string();
 
     let mut changes: BTreeMap<Vec<String>, Option<&toml::Value>> = BTreeMap::new();
     for (leaf, value) in &updated_leaves {
@@ -204,11 +206,13 @@ fn save_locked(
     }
 
     let rendered = document.to_string();
-    if existing.as_deref() == Some(rendered.as_str()) || (existing.is_none() && changes.is_empty())
-    {
+    if rendered == unedited {
         return Ok(());
     }
-    write_atomically(target, &rendered)
+    match existing {
+        Some(text) => write_atomically(target, &crate::fs_util::like_original(&rendered, &text)),
+        None => write_atomically(target, &rendered),
+    }
 }
 
 /// Flatten to sorted `dotted-path -> leaf`; arrays are single leaves.
@@ -364,6 +368,10 @@ fn set_leaf(
             return Ok(());
         }
         if let Some(old_value) = old.as_value() {
+            // An unchanged value keeps its spelling.
+            if same_scalar(old_value, &new_value) {
+                return Ok(());
+            }
             *new_value.decor_mut() = old_value.decor().clone();
         }
         *old = toml_edit::Item::Value(new_value);
@@ -381,7 +389,7 @@ fn same_segment(old: &toml_edit::Value, wanted: &toml_edit::Value) -> bool {
         .is_some_and(|name| wanted.as_str() == Some(name.as_str()))
 }
 
-/// Whether two array elements hold the same scalar, however each is spelled.
+/// Whether two values hold the same scalar, however each is spelled.
 fn same_scalar(old: &toml_edit::Value, wanted: &toml_edit::Value) -> bool {
     old.as_str()
         .is_some_and(|text| wanted.as_str() == Some(text))

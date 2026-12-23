@@ -44,9 +44,12 @@ pub fn migrate(name: &str) -> Result<()> {
         ))
     })?;
 
+    // Printing alone drops the file's `\r`s, so the rules' work is judged
+    // against this.
+    let unedited = theme.to_string();
     let migration = theme_migrate_rules::apply(&mut theme);
     let migrated = theme.to_string();
-    if migrated == original {
+    if migrated == unedited {
         for note in &migration.notes {
             output::plain(note);
         }
@@ -85,6 +88,7 @@ pub fn migrate(name: &str) -> Result<()> {
     if config_changed {
         save_config(&config_path, &config_before, &config_after, &[])?;
     }
+    let migrated = crate::fs_util::like_original(&migrated, &original);
     crate::fs_util::write_atomically(&path, migrated.as_bytes())
         .map_err(|e| Error::io_context(format_args!("write {}", path.display()), &e))?;
 
