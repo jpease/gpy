@@ -490,7 +490,13 @@ impl Render<'_> {
             "git" => self.git(place, prev_bg),
             "language" => Drawn::plain(self.language(place, prev_bg)),
             _ => Drawn::plain(self.scripts.as_ref().map_or_else(String::new, |scripts| {
-                scripts.pill(&self.vars, self.dialect, segment, place)
+                scripts.pill(
+                    &self.vars,
+                    &self.theme.segments.plugin,
+                    self.dialect,
+                    segment,
+                    place,
+                )
             })),
         }
     }
@@ -741,10 +747,9 @@ impl Render<'_> {
             "clock" => var("__color_clock_bg", ""),
             "status" if self.args.status == 0_i32 => var("__color_status_ok_bg", "green"),
             "status" => var("__color_status_fail_bg", "red"),
-            _ => self
-                .scripts
-                .as_ref()
-                .map_or_else(String::new, |scripts| scripts.bg(&self.vars, segment)),
+            _ => self.scripts.as_ref().map_or_else(String::new, |scripts| {
+                scripts.bg(&self.vars, &self.theme.segments.plugin, segment)
+            }),
         }
     }
 

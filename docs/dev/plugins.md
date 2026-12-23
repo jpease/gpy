@@ -230,8 +230,9 @@ Settings never go in the theme.
 
 GPY draws the colours, caps and separators: a script segment is a pill styled
 by `[segments.<segment>]` (`icon`, `bg_color`, `text_color`, `open`, `close`
-and the variant colours). The theme's `format` templates are not available to
-script segments.
+and the variant colours). A segment uses only the styles in its own section,
+even when another section or a built-in's colours name the same value below.
+The theme's `format` templates are not available to script segments.
 
 `gpy prompt` reads these styles as values named from the segment token
 (`<tok>`) and the variant: `__gpy_segment_<tok>_{id,bg_color,text_color,icon}`,
