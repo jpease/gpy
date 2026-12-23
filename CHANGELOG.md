@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-22
+
 ### Changed
 - `notify` is updated to 9.0.1 (#140). On macOS the idle agent no longer wakes its file-watcher threads twice a second.
 - A new workflow re-runs the jobs of a failed Cross-Platform Test run on `main`, up to three times, when its only unsuccessful jobs were never assigned a hosted runner (#238). `scripts/ci-watch.sh --run <run-id>` watches a run without a pull request.
@@ -1352,7 +1354,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/jpease/gpy/releases/tag/v0.16.1
 [0.16.0]: https://github.com/jpease/gpy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/jpease/gpy/releases/tag/v0.14.0
