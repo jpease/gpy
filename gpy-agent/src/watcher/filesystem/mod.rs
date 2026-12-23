@@ -8,7 +8,8 @@ mod queue;
 
 use super::watch_set::WatchMode;
 use super::{
-    DelayedEventScheduler, PendingCallback, PendingEvent, WatchRegistry, should_trigger_update,
+    DelayedEventScheduler, PendingCallback, PendingEvent, WatchRegistry,
+    language_event_below_reload_path, should_trigger_update,
 };
 use crate::Result;
 use crate::sync_ext::MutexExt;
@@ -518,6 +519,16 @@ impl FileSystemWatcher {
 
         if is_language && verdict.language_marker_is_ignored() {
             return;
+        }
+        if !is_language
+            && let Some(language) = language_event_below_reload_path(path, worktree_ctx.registry)
+            && !verdict.language_marker_is_ignored()
+        {
+            let repo = pending.repo.clone();
+            callback_arc(PendingEvent {
+                event: language,
+                repo,
+            });
         }
 
         callback_arc(pending);

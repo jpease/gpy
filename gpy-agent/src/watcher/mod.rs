@@ -335,6 +335,19 @@ fn classify_event(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
     Some(event)
 }
 
+/// The language change a language marker is as well as the config or theme
+/// change its registered directory makes of it: a shell may be working there.
+fn language_event_below_reload_path(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
+    let file_name = path.file_name()?.to_str()?;
+    let is_marker = registry.reload_kind(path).is_some()
+        && !registry.is_registered_config_path(path)
+        && !is_in_gpy_themes(path)
+        && is_language_cache_trigger(path, file_name);
+    is_marker.then(|| FileEvent::Language {
+        path: path.to_path_buf(),
+    })
+}
+
 /// Lockfiles and version pins that invalidate the language cache but are not
 /// language-detection markers; mise's are
 /// [`TOOL_VERSION_CONFIG_FILES`](crate::language::version::TOOL_VERSION_CONFIG_FILES).

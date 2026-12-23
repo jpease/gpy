@@ -152,6 +152,48 @@ fn worktree_config_like_filename_edit_also_emits_git_refresh() {
     });
 }
 
+/// A language marker below a registered config directory still refreshes the
+/// language of a shell working there, besides reloading the config; other
+/// files there, themes and ignored markers are no language change.
+#[test]
+fn language_markers_in_a_config_directory_also_refresh_the_language() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonical repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+    std::fs::write(repo.join(".gitignore"), "ignored/\n").expect("write .gitignore");
+    let config = repo.join("gpy");
+    let registry = test_registry(true, HashSet::from([repo]));
+    let _ = registry.register_reload_path(&config, crate::watcher::ReloadKind::Config);
+    let kinds = |relative: &str| {
+        let file = config.join(relative);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("parent dirs");
+        std::fs::write(&file, "data").expect("write file");
+        let mut kinds: Vec<&str> = events_for(
+            &registry,
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            vec![file],
+        )
+        .iter()
+        .map(|pending| match pending.event {
+            FileEvent::Git { .. } => "git",
+            FileEvent::Language { .. } => "language",
+            FileEvent::Config { .. } => "config",
+            FileEvent::Theme { .. } => "theme",
+        })
+        .collect();
+        kinds.sort_unstable();
+        kinds
+    };
+
+    assert_eq!(
+        kinds("plugins/demo/package.json"),
+        ["config", "git", "language"]
+    );
+    assert_eq!(kinds("palettes/p.toml"), ["config", "git"]);
+    assert_eq!(kinds("ignored/package.json"), ["config"]);
+    assert_eq!(kinds("themes/package.json"), ["git", "theme"]);
+}
+
 /// A tracked gpy theme in a dotfiles repo emits a Git refresh and a `Theme` signal.
 #[test]
 fn tracked_theme_file_in_repo_also_emits_git() {
