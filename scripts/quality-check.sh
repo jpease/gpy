@@ -73,8 +73,7 @@ with_tool() {
 }
 
 fish_files() {
-    find . -name "*.fish" -type f -not -path "*/target/*" -not -path "*/.git/*" \
-        -not -path "*/demo/.fixture-home/*" "$@" -print0
+    find . -name "*.fish" -type f -not -path "*/target/*" -not -path "*/.git/*" "$@" -print0
 }
 
 # The check_* functions are dispatched through run_check's eval.
