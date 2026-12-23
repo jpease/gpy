@@ -229,6 +229,18 @@ if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )
     expect_below "$out" D_idle 200 "true after 1.5 s idle, ':' element appended after gpy"
     out="$(run_session array_appended feed_idle_empty)"
     expect_report "$out" D_empty - "empty Enter after 1.5 s idle, ':' element appended after gpy"
+    # An rc file that puts its own hook first, as direnv's does: sourced
+    # again, it leaves gpy's hook in a later element.
+    make_rc array_first "first() { :; }; PROMPT_COMMAND=(first \"\${PROMPT_COMMAND[@]}\")" ""
+    feed_resource_rc() {
+        printf '%s\n' 'source "$HOME/array_first.rc"' 'source "$HOME/array_first.rc"' 'sleep 1.2' \
+            'echo "D_sleep=$(tail -n 1 "$GPY_DUR_LOG")"' "$count_fn" \
+            'echo "PRECMDS=$(__count __gpy_precmd "${PROMPT_COMMAND[*]}")"' 'exit'
+    }
+    out="$(run_session array_first feed_resource_rc)"
+    expect_at_least "$out" D_sleep 1100 "sleep 1.2 after re-sourcing an rc that prepends to the array"
+    expect_report "$out" PRECMDS 1 "one precmd hook after re-sourcing an rc that prepends to the array"
+
     make_rc array_late "" "PROMPT_COMMAND+=(':')"
     out="$(run_session array_late feed_idle_empty)"
     expect_report "$out" D_empty - "empty Enter after 1.5 s idle, PROMPT_COMMAND made an array after gpy"

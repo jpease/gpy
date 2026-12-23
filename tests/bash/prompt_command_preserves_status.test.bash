@@ -142,6 +142,17 @@ echo "LS=$(tail -n 1 "$GPY_STATUS_LOG")"
 exit'
     expect "$label, command prepended after gpy" LS "1 42"
 
+    # An rc file that prepends its own hook to an array, sourced again: bash
+    # older than 5.1 runs only element 0, so gpy must be there again.
+    if [[ -z $PREEXEC ]]; then
+        run_child "$bin" 'first() { :; }
+PROMPT_COMMAND=(first "${PROMPT_COMMAND[@]}")' '' 'source "$HOME/rc.bash"
+false
+echo "LS=$(tail -n 1 "$GPY_STATUS_LOG")"
+exit'
+        expect "$label, rc with an array PROMPT_COMMAND sourced again" LS "1" 1
+    fi
+
     # The first prompt cycle also carries the status of the last rc command.
     run_child "$bin" 'PROMPT_COMMAND='"'"'echo "DS=$?"'"'" '(exit 7)' 'exit'
     expect "$label, first prompt" DS "7" 1

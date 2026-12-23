@@ -263,6 +263,17 @@ __gpy_pc_is_array() {
         [[ ${PROMPT_COMMAND@a} == *a* ]]
 }
 
+# Whether a PROMPT_COMMAND entry that bash runs contains $1: every element on
+# Bash >= 5.1, only the first one before. Not `${PROMPT_COMMAND@a}`: under
+# `set -u` that is an error while the variable is unset.
+__gpy_pc_has() {
+    if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+        [[ ${PROMPT_COMMAND[*]-} == *"$1"* ]]
+    else
+        [[ ${PROMPT_COMMAND-} == *"$1"* ]]
+    fi
+}
+
 # The DEBUG-trap path treats PROMPT_COMMAND as a string: the Bash it serves
 # (older than 5.1) runs only element 0 of an array.
 
@@ -382,7 +393,7 @@ fi
 trap '__gpy_handle_exit' EXIT
 unset __gpy_existing_exit
 
-if [[ ! ${PROMPT_COMMAND:-} =~ __gpy_precmd ]]; then
+if ! __gpy_pc_has __gpy_precmd; then
     # Bash >= 5.1 array form: the hook is prepended to element 0.
     # shellcheck disable=SC2128,SC2178
     PROMPT_COMMAND="$__gpy_hook${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
@@ -390,7 +401,7 @@ fi
 if [[ -z $__gpy_ps0 ]]; then
     # Once: the oneshot removes itself when it has installed the trap.
     # shellcheck disable=SC2128
-    if [[ ${PROMPT_COMMAND:-} != *"$__gpy_debug_oneshot"* && "$(trap -p DEBUG)" != *__gpy_debug_trap* ]]; then
+    if ! __gpy_pc_has "$__gpy_debug_oneshot" && [[ "$(trap -p DEBUG)" != *__gpy_debug_trap* ]]; then
         # shellcheck disable=SC2178
         PROMPT_COMMAND="$__gpy_debug_oneshot; $PROMPT_COMMAND"
     fi
