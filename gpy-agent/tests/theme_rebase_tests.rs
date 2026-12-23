@@ -347,3 +347,93 @@ fn write_keeps_crlf_line_endings() {
         "{written:?}"
     );
 }
+
+/// `DEFAULT_THEME_CONTENT` with the header of `section` kept and every key
+/// directly under it removed.
+fn with_emptied(section: &str) -> String {
+    let header = format!("[{section}]");
+    let mut inside = false;
+    DEFAULT_THEME_CONTENT
+        .lines()
+        .filter(|line| {
+            if line.starts_with('[') {
+                inside = *line == header;
+                return true;
+            }
+            !inside || line.starts_with('#') || line.is_empty()
+        })
+        .fold(String::new(), |mut text, line| {
+            text.push_str(line);
+            text.push('\n');
+            text
+        })
+}
+
+#[test]
+fn an_emptied_section_is_inherited_or_unset() {
+    for (section, inherited) in [
+        ("segments.character", "segments.character.format"),
+        ("segments.git", "segments.git.format"),
+    ] {
+        let env = CliTestEnv::new().expect("create isolated CLI test env");
+        let path = write_theme(&env, "default", &with_emptied(section));
+
+        let preview = run(&env, &["default"]);
+        preview.assert_success("gpy theme rebase default");
+        let report = preview
+            .stdout
+            .lines()
+            .find(|line| line.contains("Inherited from the base"))
+            .unwrap_or_else(|| panic!("{section}: nothing inherited: {preview:?}"));
+        assert!(report.contains(inherited), "{section}: {report}");
+        assert!(
+            !preview.stdout.contains("Kept, as different"),
+            "{preview:?}"
+        );
+
+        run(&env, &["default", "--unset-missing", "--write"])
+            .assert_success("gpy theme rebase default --unset-missing --write");
+        let written = read_table(&path);
+        assert_eq!(keys(&written), ["extends", "unset"], "{section}");
+        let unset = written
+            .get("unset")
+            .and_then(toml::Value::as_array)
+            .expect("unset list");
+        assert!(unset.contains(&string(inherited)), "{section}: {unset:?}");
+        validate(&env, "default");
+    }
+}
+
+#[test]
+fn an_empty_section_the_base_lacks_stays_in_the_overlay() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let copy = format!("{DEFAULT_THEME_CONTENT}\n[segments.mine]\n");
+    let path = write_theme(&env, "default", &copy);
+
+    run(&env, &["default", "--write"]).assert_success("gpy theme rebase default --write");
+
+    assert_eq!(keys(sub(&read_table(&path), "segments")), ["mine"]);
+}
+
+#[test]
+fn a_copy_that_validates_with_any_section_emptied_rebases() {
+    let sections: Vec<&str> = DEFAULT_THEME_CONTENT
+        .lines()
+        .filter_map(|line| line.strip_prefix('[')?.strip_suffix(']'))
+        .collect();
+    assert!(sections.contains(&"segments.language"), "{sections:?}");
+
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    for section in sections {
+        write_theme(&env, "default", &with_emptied(section));
+        let valid = env
+            .run_gpy(&["theme", "validate", "default"])
+            .expect("run gpy theme validate");
+        if valid.exit_code != 0_i32 {
+            continue;
+        }
+        for args in [&["default"][..], &["default", "--unset-missing"][..]] {
+            run(&env, args).assert_success(&format!("rebase {args:?} with {section} emptied"));
+        }
+    }
+}

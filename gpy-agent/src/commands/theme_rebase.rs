@@ -222,7 +222,15 @@ fn prune(
                 prune(child, path, compare, report, file);
                 child.is_empty()
             }
-            Some(child) => compare.drops(path, &normalised, child.is_some(), report),
+            // A section with no keys sets nothing, so the base's keys below it
+            // are inherited. Over a base table it is dropped unreported: it has
+            // no effect in an overlay.
+            Some(Some(_)) => {
+                file.parents.insert(normalised.clone());
+                lookup(compare.base, &normalised).is_some_and(toml::Value::is_table)
+                    || compare.drops(path, &normalised, true, report)
+            }
+            Some(None) => compare.drops(path, &normalised, false, report),
             None => false,
         };
         if remove {
@@ -574,6 +582,17 @@ mod tests {
         assert_eq!(
             inherited_paths(&copy, &base, &file),
             [path("segments.clock.open"), path("segments.hostname")]
+        );
+    }
+
+    #[test]
+    fn keys_below_an_emptied_section_are_inherited() {
+        let file = file_keys("[segments.character]\n");
+        let copy = table("[segments.character]\n");
+        let base = table("[segments.character]\nformat = \"x\"\n");
+        assert_eq!(
+            inherited_paths(&copy, &base, &file),
+            [path("segments.character.format")]
         );
     }
 
