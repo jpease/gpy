@@ -93,7 +93,7 @@ top-level `bg_color`/`text_color`:
 
 ```toml
 [segments.git]
-format = "[](fg:prev_bg bg:$bg)[ ($symbol )$branch]($style)([ $state]($style))([ $ahead_behind]($style))([ $status]($style))([ $stash]($style))([$sep_close](fg:$bg bg:default))"
+format = "[](fg:prev_bg bg:$bg)[ ($symbol )$branch]($style)([ $state]($style))([ $ahead_behind]($style))([ $status]($style))([ $stash]($style))([ $ci]($style))([$sep_close](fg:$bg bg:default))"
 bg_color = "white"
 text_color = "black"
 
@@ -116,7 +116,10 @@ step/total progress for an interactive rebase, e.g. `↻ REBASING 3/5`) and is
 empty for every other state. `$stash` renders a stash count (e.g. `≡2`) and is
 empty when there are no stashes; it also requires `[git] stash_enabled = true`
 in `config.toml` (the default — see [Advanced Configuration](../user/advanced-configuration.md)
-for the `[git]` `icon_set`/`stash_enabled` config keys). Detached HEAD is
+for the `[git]` `icon_set`/`stash_enabled` config keys). `$ci` renders one icon
+for the CI state of the checked-out commit and is empty without a result or
+unless `[git] ci_enabled = true` (off by default; see the
+[Configuration Reference](../user/configuration-reference.md#ci-status)). Detached HEAD is
 rendered as a distinct `$symbol` glyph whenever `[ui] show_icons` is true (no
 more `HEAD@<sha>` smuggled into `$branch` — `$branch` always renders the plain
 branch/SHA text); no extra config is needed beyond including `$symbol` in

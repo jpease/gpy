@@ -61,6 +61,10 @@ The full detail is in [the security model](docs/dev/security-model.md).
 - Script segments run as you in all three shells (see below).
 - The agent listens on a Unix socket only, not on the network, and trusts whoever
   can open that socket; the socket and its runtime directory are private to you.
+- GPY opens no network connection itself. With `git.ci_enabled` (off by default)
+  the agent runs `gh` or `glab` to read a commit's CI state, only for
+  `github.com`, `gitlab.com` and hosts you list, and only where that client is
+  logged in; see [the security model](docs/dev/security-model.md#subprocesses).
 - IPC guards: a maximum message size, a connection rate limit (a connection over
   it is closed without a reply), and PID and path validation. A PID is not
   authentication.

@@ -206,6 +206,26 @@ in [SECURITY.md](../../SECURITY.md#file-system-access).
   compares that path's content with the index, as it does for any `git
   status` in that checkout. The agent does not detect or disable filter
   drivers, so a prompt in an untrusted checkout can run them.
+- With `git.ci_enabled` (off by default) the agent runs `gh` and `glab`, the
+  only programs it starts to reach the network. The remote URL is the
+  repository's, so it is untrusted (`gpy-agent/src/ci/cli/mod.rs`):
+  - Only `github.com`, `gitlab.com` and the hosts you list in `git.ci_hosts`
+    are asked, and only when the client holds a login for the host. That is
+    looked up without contacting it (`gh auth token --no-refresh`,
+    `glab config get token`). GPY discards the output of the first and checks
+    that of the second only for being empty.
+  - `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` are passed to
+    `glab` only for the server `GITLAB_HOST` (or `GITLAB_URI`, `GL_HOST`)
+    names, or `gitlab.com` when none is set. `gh` sends
+    `GH_ENTERPRISE_TOKEN` to any host you list as GitHub.
+  - Host, repository path and commit are parsed into types that accept only
+    letters, digits, `.`, `_` and `-`, with no leading `-`, and are passed as
+    arguments.
+  - The client runs in `/`, outside the repository, so it reads no
+    repository-local configuration. It is found on absolute `PATH` entries
+    only and gets a `PATH` without the relative ones.
+  - The server learns which repository and commit you have checked out, and
+    how often it is asked, as it would from running the client yourself.
 - Language version probes run the repository-selected toolchain shim
   (`rustup`, `mise`, `go`, and so on), which can execute repo-chosen code.
   The probe child gets `RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`,
