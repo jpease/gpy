@@ -19,7 +19,7 @@ struct Element {
 /// Replace the elements of `old` with `wanted`, in `wanted`'s order. An element
 /// of `old` that `same` matches keeps its spelling, comments and indent; a
 /// removed one takes only its own same-line comment with it.
-pub(super) fn update_array(old: &mut Array, wanted: &Array, same: impl Fn(&Value, &Value) -> bool) {
+pub(crate) fn update_array(old: &mut Array, wanted: &Array, same: impl Fn(&Value, &Value) -> bool) {
     if old.len() == wanted.len() && old.iter().zip(wanted).all(|(a, b)| same(a, b)) {
         return;
     }
@@ -54,15 +54,17 @@ fn update_one_line(
     wanted: &Array,
     same: impl Fn(&Value, &Value) -> bool,
 ) {
-    let (first, separator) = match old.get(0) {
-        Some(value) => (
-            text(value.decor().prefix()).to_owned(),
-            old.get(1)
-                .map_or(" ", |second| text(second.decor().prefix()))
-                .to_owned(),
-        ),
-        None => (String::new(), " ".to_owned()),
-    };
+    let (first, separator) = old.get(0).map_or_else(
+        || (String::new(), " ".to_owned()),
+        |value| {
+            (
+                text(value.decor().prefix()).to_owned(),
+                old.get(1)
+                    .map_or(" ", |second| text(second.decor().prefix()))
+                    .to_owned(),
+            )
+        },
+    );
     let closing = gaps.last().cloned().unwrap_or_default();
     let mut existing: Vec<Option<Value>> = old.iter().cloned().map(Some).collect();
 
@@ -127,22 +129,18 @@ fn update_lines(
     wanted: &Array,
     same: impl Fn(&Value, &Value) -> bool,
 ) {
-    let mut gaps = gaps.iter();
-    let (opening, mut lead) = split_first_line(gaps.next().map_or("", String::as_str));
-    let mut closing = "";
+    let mut between = gaps.iter();
+    // `pending` ends as the closing text before `]`.
+    let (opening, mut pending) = split_first_line(between.next().map_or("", String::as_str));
     let mut elements = Vec::with_capacity(old.len());
-    for (value, gap) in old.iter().zip(gaps) {
+    for (value, gap) in old.iter().zip(between) {
         let (tail, rest) = split_first_line(gap);
         elements.push(Element {
             value: value.clone(),
-            lead: lead.to_owned(),
+            lead: pending.to_owned(),
             tail: tail.to_owned(),
         });
-        lead = rest;
-        closing = rest;
-    }
-    if elements.is_empty() {
-        closing = lead;
+        pending = rest;
     }
     let indent = elements
         .iter()
@@ -179,25 +177,25 @@ fn update_lines(
             carried.push_str(comments);
         }
     }
-    let closing = carry_over(&carried, closing, "");
+    let closing = carry_over(&carried, pending, "");
 
     old.clear();
     let mut before = opening.to_owned();
     for (wanted_value, index) in wanted.iter().zip(order) {
-        let (mut value, lead, tail) = match index.and_then(|at| elements.get(at)) {
-            Some(element) => (
-                element.value.clone(),
-                element.lead.as_str().to_owned(),
-                element.tail.clone(),
-            ),
-            None => (wanted_value.clone(), format!("\n{indent}"), String::new()),
-        };
+        let (mut value, mut lead, tail) = index.and_then(|at| elements.get(at)).map_or_else(
+            || (wanted_value.clone(), format!("\n{indent}"), String::new()),
+            |element| {
+                (
+                    element.value.clone(),
+                    element.lead.clone(),
+                    element.tail.clone(),
+                )
+            },
+        );
         // An element that shared the opening line needs a space elsewhere.
-        let lead = if lead.is_empty() && !old.is_empty() {
-            " ".to_owned()
-        } else {
-            lead
-        };
+        if lead.is_empty() && !old.is_empty() {
+            lead.push(' ');
+        }
         value.decor_mut().set_prefix(join(&before, &lead));
         value.decor_mut().set_suffix("");
         old.push_formatted(value);
@@ -217,13 +215,13 @@ mod tests {
     /// Rewrite the array `a` of `source` to hold `wanted`.
     fn rewrite(source: &str, wanted: &[&str]) -> String {
         let mut document: DocumentMut = source.parse().expect("valid TOML");
-        let wanted: Array = wanted.iter().copied().collect();
+        let list: Array = wanted.iter().copied().collect();
         let old = document
             .get_mut("a")
             .and_then(|item| item.as_value_mut())
             .and_then(Value::as_array_mut)
             .expect("array `a`");
-        update_array(old, &wanted, |old, new| old.as_str() == new.as_str());
+        update_array(old, &list, |a, b| a.as_str() == b.as_str());
         let written = document.to_string();
         written.parse::<toml::Table>().expect("still valid TOML");
         written

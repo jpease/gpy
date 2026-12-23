@@ -88,8 +88,8 @@ pub fn migrate(name: &str) -> Result<()> {
     if config_changed {
         save_config(&config_path, &config_before, &config_after, &[])?;
     }
-    let migrated = crate::fs_util::like_original(&migrated, &original);
-    crate::fs_util::write_atomically(&path, migrated.as_bytes())
+    let written = crate::fs_util::like_original(&migrated, &original);
+    crate::fs_util::write_atomically(&path, written.as_bytes())
         .map_err(|e| Error::io_context(format_args!("write {}", path.display()), &e))?;
 
     output::plain(format!(

@@ -1,8 +1,6 @@
 //! Configuration file loading, parsing, and comment-preserving saving.
 
-mod array;
-
-use super::{Config, GitIconSet, location, validation};
+use super::{Config, GitIconSet, list_edit, location, validation};
 use crate::plugin::SegmentName;
 use crate::{Error, Result};
 use std::collections::BTreeMap;
@@ -209,10 +207,11 @@ fn save_locked(
     if rendered == unedited {
         return Ok(());
     }
-    match existing {
-        Some(text) => write_atomically(target, &crate::fs_util::like_original(&rendered, &text)),
-        None => write_atomically(target, &rendered),
-    }
+    let original_text = existing.as_deref().unwrap_or_default();
+    write_atomically(
+        target,
+        &crate::fs_util::like_original(&rendered, original_text),
+    )
 }
 
 /// Flatten to sorted `dotted-path -> leaf`; arrays are single leaves.
@@ -361,9 +360,9 @@ fn set_leaf(
             && let toml_edit::Value::Array(wanted) = &new_value
         {
             if leaf == ["ui", "enabled_segments"] {
-                array::update_array(list, wanted, same_segment);
+                list_edit::update_array(list, wanted, same_segment);
             } else {
-                array::update_array(list, wanted, same_scalar);
+                list_edit::update_array(list, wanted, same_scalar);
             }
             return Ok(());
         }

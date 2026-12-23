@@ -54,9 +54,12 @@ fn remove_one_while_saving(env: &CliTestEnv, edit: impl FnOnce(&str) -> String) 
         .spawn()
         .expect("spawn gpy plugin remove");
     let moved = env.plugins_dir().join("one");
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let started = Instant::now();
     while moved.exists() {
-        assert!(Instant::now() < deadline, "the plugin was never moved");
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "the plugin was never moved"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let config = std::fs::read_to_string(env.config_path()).expect("read config");

@@ -16,7 +16,9 @@ fn config_after(before: &str, args: &[&str]) -> String {
 }
 
 fn bare_lf(text: &str) -> usize {
-    text.matches('\n').count() - text.matches("\r\n").count()
+    text.matches('\n')
+        .count()
+        .saturating_sub(text.matches("\r\n").count())
 }
 
 #[test]
