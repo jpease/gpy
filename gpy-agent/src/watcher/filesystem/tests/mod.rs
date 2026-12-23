@@ -36,6 +36,13 @@ impl FileSystemWatcher {
         }
     }
 
+    /// Queue what the backend sends when it dropped events and cannot say which.
+    pub(crate) fn report_dropped_events(&self) {
+        if let Some(event_tx) = self.event_tx.as_ref() {
+            event_tx.send(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+        }
+    }
+
     /// Registrations with owner counts, and the armed OS watches.
     pub(crate) fn held_watches(
         &self,

@@ -768,6 +768,55 @@ theme = "other"
         assert!(!registry.is_registered_config_path(&existing));
     }
 
+    /// Dropped events may have been config edits, so an overflow reloads the
+    /// config. A burst of ordinary Git events, which ends up covering the
+    /// whole repository too, does not.
+    #[test]
+    fn dropped_events_reload_the_config_but_git_bursts_do_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let base = std::fs::canonicalize(temp.path()).expect("canonical base");
+        let gpy_dir = base.join("gpy");
+        std::fs::create_dir_all(&gpy_dir).expect("create config dir");
+        let manager = ConfigManager::from_path(gpy_dir.join("config.toml")).expect("manager");
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reloads);
+        manager.set_reload_callback(Arc::new(move |_old, _new| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let registry = Arc::new(WatchRegistry::new());
+        registry.insert_root(base.join("watched-repo"));
+        manager
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .expect("start watching");
+        // Lets events of the fixture's own writes pass.
+        std::thread::sleep(Duration::from_millis(1500));
+
+        let settled = reloads.load(Ordering::SeqCst);
+        for index in 0_u32..50_u32 {
+            std::fs::write(base.join(format!("neighbour-{index}")), "x").expect("write");
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(reloads.load(Ordering::SeqCst), settled, "a Git burst");
+
+        if let Some(coordinator) = manager
+            .hot_reload
+            .watcher_handle()
+            .lock_or_recover()
+            .as_ref()
+        {
+            coordinator.report_dropped_events();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while reloads.load(Ordering::SeqCst) == settled && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        manager.stop_watching();
+        assert!(reloads.load(Ordering::SeqCst) > settled, "dropped events");
+    }
+
     /// Linked config and palette files are followed to their targets.
     /// Switching the palette or a link releases the old target, unless the
     /// link dangles, when it stays tracked for the target's return.

@@ -131,6 +131,16 @@ impl PendingEvent {
         }
     }
 
+    /// A `Config` pending event for `path`.
+    #[must_use]
+    pub fn config(path: PathBuf) -> Self {
+        let repo = path.parent().unwrap_or(&path).to_path_buf();
+        Self {
+            event: FileEvent::Config { path },
+            repo,
+        }
+    }
+
     /// A `Git` pending event covering the whole repository (rescan).
     #[must_use]
     pub const fn git_whole_repo(repo: PathBuf) -> Self {

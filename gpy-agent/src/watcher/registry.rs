@@ -224,6 +224,32 @@ impl WatchRegistry {
             .find_map(|ancestor| guard.get(ancestor).copied())
     }
 
+    /// A registered config path that a change somewhere in `scopes`, or
+    /// anywhere when empty, may have touched: one at, above or below a scope.
+    pub(crate) fn config_path_in_scopes(&self, scopes: &[PathBuf]) -> Option<PathBuf> {
+        let in_scope = |path: &&PathBuf| {
+            scopes.is_empty()
+                || scopes
+                    .iter()
+                    .any(|scope| path.starts_with(scope) || scope.starts_with(path))
+        };
+        let file = self
+            .config_paths
+            .read_or_recover()
+            .iter()
+            .find(in_scope)
+            .cloned();
+        file.or_else(|| {
+            self.reload_paths
+                .read_or_recover()
+                .iter()
+                .filter(|(_, kind)| **kind == ReloadKind::Config)
+                .map(|(path, _)| path)
+                .find(in_scope)
+                .cloned()
+        })
+    }
+
     /// Record an external gitdir → working-root mapping; both paths canonical.
     pub(crate) fn register_external_gitdir(&self, git_dir: &Path, git_root: &Path) {
         self.external_gitdirs

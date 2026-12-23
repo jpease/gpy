@@ -523,8 +523,12 @@ impl FileSystemWatcher {
         callback_arc(pending);
     }
 
-    /// Emit one whole-repo Git event per watched root affected by an overflow.
+    /// Emit one whole-repo Git event per watched root affected by an overflow,
+    /// and a config event if a config edit may be among the dropped events.
     fn handle_rescan(event: &Event, callback_arc: &Arc<PendingCallback>, registry: &WatchRegistry) {
+        if let Some(path) = registry.config_path_in_scopes(&event.paths) {
+            callback_arc(PendingEvent::config(path));
+        }
         for root in Self::affected_rescan_roots(event, registry) {
             callback_arc(PendingEvent::git_whole_repo(root));
         }

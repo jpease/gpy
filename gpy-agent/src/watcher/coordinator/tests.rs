@@ -25,6 +25,13 @@ impl WatchCoordinator {
         )
     }
 
+    /// Act as if the OS had dropped events without saying which.
+    pub(crate) fn report_dropped_events(&self) {
+        if let Some(watcher) = &self.watcher {
+            watcher.report_dropped_events();
+        }
+    }
+
     /// Feed `pending` through the production ingress path, kick included.
     fn ingest(&self, pending: PendingEvent) {
         ingest(&self.debouncer, &self.flush_kick, pending);
