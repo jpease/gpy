@@ -556,6 +556,41 @@ fn gpy_stop_fails_when_agent_does_not_answer() {
     assert!(direct.stderr.contains("Error:"), "{direct:?}");
 }
 
+/// An acknowledged shutdown is not a stop: the same agent still answers.
+#[test]
+fn gpy_stop_fails_when_the_agent_keeps_answering_after_the_ack() {
+    let sandbox = AgentSandbox::new();
+    let agent = FakeAgent::spawn(&sandbox.socket_path, true, Duration::ZERO);
+
+    let stopped = sandbox.gpy(&["stop"]);
+
+    assert_eq!(stopped.exit_code, 1_i32, "{stopped:?}");
+    assert!(stopped.stderr.contains("did not stop"), "{stopped:?}");
+    assert_eq!(agent.shutdown_requests(), 1);
+}
+
+/// Another shell's agent on the same path is not the one `stop` was asked to
+/// stop: its answers do not make the stop a failure, and it keeps running.
+#[test]
+fn gpy_stop_succeeds_when_a_new_agent_takes_the_socket() {
+    let sandbox = AgentSandbox::new();
+    let next = sandbox.socket_path.with_file_name("next.sock");
+    let replacement = FakeAgent::spawn(&next, true, Duration::ZERO);
+    let _old = FakeAgent::spawn_replaced_on_shutdown(&sandbox.socket_path, &next);
+
+    let started = std::time::Instant::now();
+    let stopped = sandbox.gpy(&["stop"]);
+    let took = started.elapsed();
+
+    stopped.assert_success("gpy stop");
+    assert_eq!(stopped.stdout.trim_end(), "Stopped agent.", "{stopped:?}");
+    assert!(!stopped.stderr.contains("kill"), "{stopped:?}");
+    assert!(took < Duration::from_secs(2), "waited {took:?}");
+    assert_eq!(replacement.shutdown_requests(), 0);
+    let _stream = std::os::unix::net::UnixStream::connect(&sandbox.socket_path)
+        .expect("the replacement keeps its socket");
+}
+
 /// A socket file with nothing listening is "not running", not a
 /// process to `kill`; the stale file is removed.
 #[test]

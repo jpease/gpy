@@ -4,7 +4,9 @@
 
 use super::exit_codes::STATUS_UNKNOWN;
 use super::utils::agent_binary;
+use crate::agent::lifecycle::{AgentClient, StatusProbe};
 use crate::error::CLI_FAILURE_EXIT_CODE;
+use crate::paths::SocketPath;
 use crate::{Error, Result};
 use std::process::{Command, ExitCode};
 
@@ -52,13 +54,29 @@ pub fn stop() -> Result<ExitCode> {
     run_agent("stop")
 }
 
-/// Run `gpy-agent stop`; `Ok(true)` when the agent is stopped afterwards.
-/// `gpy-agent stop` has already printed why not on `Ok(false)`.
+/// Agents [`stop_agent_for_removal`] stops before it gives up.
+const REMOVAL_STOPS_MAX: u32 = 3;
+
+/// Run `gpy-agent stop` until no agent listens; `Ok(true)` when none does.
+/// A successful stop leaves an agent that another shell started meanwhile
+/// running, so each one is followed by a probe. On `Ok(false)` the reason is
+/// already printed.
 ///
 /// # Errors
-/// Returns an error if `gpy-agent stop` cannot run.
+/// Returns an error if `gpy-agent stop` cannot run or the socket path cannot
+/// be determined.
 pub fn stop_agent_for_removal() -> Result<bool> {
-    Ok(run_agent_code("stop")? == 0)
+    for _ in 0..REMOVAL_STOPS_MAX {
+        if run_agent_code("stop")? != 0 {
+            return Ok(false);
+        }
+        let client = AgentClient::new(&SocketPath::resolve(None)?)?;
+        if matches!(client.probe_status(), StatusProbe::NotListening(_)) {
+            return Ok(true);
+        }
+    }
+    eprintln!("Error: a new agent started after each stop; close your other shells first");
+    Ok(false)
 }
 
 /// Restart the GPY agent daemon.

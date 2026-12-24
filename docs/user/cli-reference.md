@@ -249,6 +249,9 @@ PID prints `Stopped agent.`.
 Stopping is idempotent: with no agent running it prints `Agent not running.`
 and still exits `0`.
 
+Exit `0` means that the agent `stop` found has stopped. An agent that another
+shell starts meanwhile is left running.
+
 A socket file with nothing listening is a leftover, not a running agent: `stop`
 removes it, prints `Agent not running; removed stale socket <path>.` and exits
 `0`. If the socket's directory is being started into at the same moment
@@ -258,8 +261,8 @@ shutdown request, or still answers after the shutdown wait), `stop` prints one
 `Error:` line on stderr naming the socket (and `kill <pid>` when the agent
 reported its PID) and exits `1`.
 
-**Exit Codes:** `0` agent stopped afterwards (including not running), `1` the
-agent still answers or did not answer the shutdown, `2` usage error. `stop`
+**Exit Codes:** `0` the agent it found has stopped (including not running), `1`
+that agent still answers or did not answer the shutdown, `2` usage error. `stop`
 never exits `6`: a disabled agent that is still running must be stoppable.
 
 ---
@@ -1466,7 +1469,7 @@ commands.
 |---|---|---|---|---|---|---|---|
 | `gpy status`, `gpy-agent status` | the agent answered, or it is alive but shedding load (busy) | – | usage error | not running: no socket, or the socket refuses connections (stale file) | the socket accepts but the agent never replies (wedged), or the status could not be determined (an `Error:` line names it) | – | – |
 | `gpy start`, `gpy-agent start` | agent running afterwards: started, replaced an older agent, already running (including busy), or a newer agent left in place | error, including "could not verify whether an agent is running" | usage error | – | – | – | disabled by `agent.enabled = false` |
-| `gpy stop`, `gpy-agent stop` | agent stopped afterwards, including "was not running" and "removed a stale socket" | the agent is still answering or did not answer the shutdown | usage error | – | – | – | – |
+| `gpy stop`, `gpy-agent stop` | the agent it found has stopped, including "was not running" and "removed a stale socket"; an agent another shell starts meanwhile is left running | the agent it found is still answering or did not answer the shutdown | usage error | – | – | – | – |
 | `gpy restart`, `gpy-agent restart` | as `start` | as `start` | usage error | – | – | – | as `start` |
 | `gpy-agent config reload` | applied, or no agent running (unchanged) | rejected or not answered | usage error | – | – | – | – |
 | `gpy doctor` | no failed check (warnings allowed) | a check failed | usage error | – | – | – | – |

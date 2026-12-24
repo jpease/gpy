@@ -263,6 +263,22 @@ fn probed_socket(socket_path: &Path) -> ProbedSocket {
 #[cfg(not(unix))]
 const fn probed_socket(_socket_path: &Path) -> ProbedSocket {}
 
+/// Whether the agent on the socket `probed` stopped after it acknowledged the
+/// shutdown. A path with no identity (an explicit socket path may be a
+/// symlink) can only be asked whether anything still answers there.
+#[cfg(unix)]
+fn agent_stopped(client: &AgentClient, probed: ProbedSocket) -> bool {
+    probed.map_or_else(
+        || client.wait_for_shutdown(),
+        |identity| client.wait_for_release(identity),
+    )
+}
+
+#[cfg(not(unix))]
+fn agent_stopped(client: &AgentClient, _probed: ProbedSocket) -> bool {
+    client.wait_for_shutdown()
+}
+
 /// Remove the stale socket `probed` under the start lock. Returns `false`
 /// when the socket is not provably stale, so the caller reports a failed stop.
 ///
@@ -340,7 +356,7 @@ fn stop_agent(socket: &SocketPath, quiet: bool) -> Result<()> {
     };
 
     match client.shutdown() {
-        Ok(()) if client.wait_for_shutdown() => {
+        Ok(()) if agent_stopped(&client, probed) => {
             say(
                 quiet,
                 pid.map_or_else(

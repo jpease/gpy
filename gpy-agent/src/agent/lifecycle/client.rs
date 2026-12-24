@@ -3,8 +3,9 @@
 //! into a blocking call on it.
 
 use super::ConfigReload;
-use super::liveness::wait_for_agent_shutdown;
+use super::liveness::{ShutdownWait, wait_for_agent_shutdown, wait_for_socket_release};
 use super::outcome::StatusProbe;
+use crate::ipc::socket_identity::SocketIdentity;
 use crate::ipc::wire::{Op, decode_control_reply};
 use crate::ipc::{AgentStatus, Response};
 use crate::paths::SocketPath;
@@ -524,6 +525,14 @@ impl AgentClient {
     #[must_use]
     pub fn wait_for_shutdown(&self) -> bool {
         wait_for_agent_shutdown(self)
+    }
+
+    /// [`Self::wait_for_shutdown`] for the agent whose socket is `identity`:
+    /// another agent answering on the same path does not count as that one
+    /// still running.
+    #[must_use]
+    pub(crate) fn wait_for_release(&self, identity: SocketIdentity) -> bool {
+        wait_for_socket_release(self, identity) != ShutdownWait::TimedOut
     }
 }
 

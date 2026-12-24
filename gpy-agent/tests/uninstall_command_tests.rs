@@ -17,6 +17,7 @@ mod setup_harness;
 
 use common::child_guard::{KillOnDrop, PtyChild};
 use common::cli_harness::{CliCommandResult, CliTestEnv};
+use common::fake_agent::{Behaviour, FakeAgent};
 use common::pty::{
     EXIT_DEADLINE, OUTPUT_DEADLINE, open_pty, spawn_reader_thread, wait_for_exit, wait_for_output,
 };
@@ -27,6 +28,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// An inherited `ZDOTDIR` would send the uninstaller to the developer's real rc file.
 const SANDBOX_ENV: [(&str, &str); 1] = [("ZDOTDIR", "")];
@@ -468,17 +470,63 @@ fn write_supervisor_pid(env: &CliTestEnv, pid: u32) -> PathBuf {
     pidfile
 }
 
+/// The directory of the default agent socket, created.
+fn socket_dir(env: &CliTestEnv) -> PathBuf {
+    let dir = env.xdg_runtime_dir().join("gpy");
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// One agent another shell starts during the stop is stopped as well.
+#[test]
+fn uninstall_stops_an_agent_started_during_its_stop() {
+    let env = CliTestEnv::new().unwrap();
+    setup_shell(&env, "bash");
+    let dir = socket_dir(&env);
+    let next = dir.join("next.sock");
+    let replacement = FakeAgent::spawn_exiting_on_shutdown(&next, Duration::ZERO);
+    let old = FakeAgent::spawn_replaced_on_shutdown(&dir.join("gpy.sock"), &next);
+
+    uninstall(&env, &["--yes"]).assert_success("gpy uninstall --yes");
+
+    assert!(is_absent(&bash_dir(&env)));
+    assert_eq!(old.shutdown_requests(), 1);
+    assert_eq!(replacement.shutdown_requests(), 1);
+}
+
+#[test]
+fn uninstall_gives_up_and_says_why_when_agents_keep_appearing() {
+    let env = CliTestEnv::new().unwrap();
+    setup_shell(&env, "bash");
+    let dir = socket_dir(&env);
+    let [second, third, last] = ["2", "3", "4"].map(|name| dir.join(name));
+    let survivor = FakeAgent::spawn(&last, true, Duration::ZERO);
+    // Each agent hands the public path to the next one when asked to stop.
+    let public = dir.join("gpy.sock");
+    let _chain = [(&third, &last), (&second, &third), (&public, &second)]
+        .map(|(own, next)| FakeAgent::spawn_handing_over(own, &public, next));
+
+    let result = uninstall(&env, &["--yes"]);
+
+    assert_eq!(result.exit_code, 1_i32, "{}", combined(&result));
+    assert!(
+        result
+            .stderr
+            .contains("a new agent started after each stop"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stdout.contains("Nothing was removed"));
+    assert!(bash_dir(&env).exists());
+    assert_eq!(survivor.shutdown_requests(), 0);
+}
+
 #[test]
 fn uninstall_removes_nothing_and_exits_1_when_the_agent_does_not_stop() {
     let env = CliTestEnv::new().unwrap();
     setup_shell(&env, "bash");
-    let socket_dir = env.xdg_runtime_dir().join("gpy");
-    fs::create_dir_all(&socket_dir).unwrap();
-    let _agent = common::fake_agent::FakeAgent::spawn_with(
-        &socket_dir.join("gpy.sock"),
-        common::fake_agent::Behaviour::Wedged,
-        std::time::Duration::ZERO,
-    );
+    let socket = socket_dir(&env).join("gpy.sock");
+    let _agent = FakeAgent::spawn_with(&socket, Behaviour::Wedged, Duration::ZERO);
 
     let result = uninstall(&env, &["--yes"]);
 

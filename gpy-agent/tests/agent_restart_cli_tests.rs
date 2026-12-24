@@ -8,6 +8,7 @@
 mod common;
 
 use common::agent_sandbox::AgentSandbox;
+use common::fake_agent::FakeAgent;
 use common::fixtures::bind_silent_socket;
 
 /// The PID in an outcome line such as `Started agent (pid 42).`.
@@ -83,6 +84,28 @@ fn restart_with_agent_disabled_exits_6() {
         );
     }
     assert!(!sandbox.socket_path.exists(), "nothing was bound");
+}
+
+/// An agent another shell starts between the stop and the start is the
+/// running agent, not a failed stop.
+#[test]
+fn restart_keeps_an_agent_that_took_the_socket_during_the_stop() {
+    let sandbox = AgentSandbox::new();
+    let next = sandbox.socket_path.with_file_name("next.sock");
+    let replacement = FakeAgent::spawn(&next, true, std::time::Duration::ZERO);
+    let _old = FakeAgent::spawn_replaced_on_shutdown(&sandbox.socket_path, &next);
+
+    let restarted = sandbox.gpy(&["restart"]);
+
+    assert_eq!(restarted.exit_code, 0_i32, "{restarted:?}");
+    let lines: Vec<&str> = restarted.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        ["Stopped agent.", "Agent already running."],
+        "{restarted:?}"
+    );
+    assert!(!restarted.stderr.contains("warn:"), "{restarted:?}");
+    assert_eq!(replacement.shutdown_requests(), 0);
 }
 
 #[test]

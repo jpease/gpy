@@ -115,6 +115,22 @@ impl FakeAgent {
         )
     }
 
+    /// An agent at `socket_path` that another shell's agent, already listening
+    /// at `replacement` in the same directory, takes the path over from.
+    pub fn spawn_replaced_on_shutdown(socket_path: &Path, replacement: &Path) -> Self {
+        Self::spawn_handing_over(socket_path, socket_path, replacement)
+    }
+
+    /// An agent bound at `own` that renames `next` to `public` when asked to
+    /// shut down. The rename lands before the ack, so there is no moment
+    /// without an agent and the caller's wait always meets the next one.
+    pub fn spawn_handing_over(own: &Path, public: &Path, next: &Path) -> Self {
+        let (from, to) = (next.to_path_buf(), public.to_path_buf());
+        Self::spawn_old_exiting_on_shutdown_after(own, move || {
+            std::fs::rename(from, to).expect("publish the next agent's socket");
+        })
+    }
+
     fn spawn_inner(
         socket_path: &Path,
         behaviour: Behaviour,
