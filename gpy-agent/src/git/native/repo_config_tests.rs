@@ -134,6 +134,27 @@ fn global_excludes_file_follows_core_excludes_file() {
 /// `core.ignorecase` is read as git reads it, and is off when unset.
 #[test]
 fn ignore_case_follows_core_ignorecase() {
+    // Isolate the backend's own Git calls, not just fixture commands, without
+    // mutating the environment shared by concurrent tests.
+    const CHILD: &str = "GPY_TEST_IGNORE_CASE_ISOLATED";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "git::native::repo_config_tests::ignore_case_follows_core_ignorecase",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run isolated ignorecase test");
+        assert!(output.status.success(), "isolated test failed: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the isolated process must run the test: {output:?}"
+        );
+        return;
+    }
     let (_dir, repo) = init_test_repo();
 
     git(&repo, &["config", "core.ignorecase", "true"]);
