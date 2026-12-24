@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::debug_log;
 use crate::git::RepositoryStatus;
 use crate::git::cache::GitStatusCache;
+use crate::git::incremental::affects_other_paths;
 use crate::git::native::NativeGitBackend;
 use crate::git::status::GitBackend;
 use crate::ipc::ClientDirectory;
@@ -129,9 +130,9 @@ pub fn handle_file_event(ctx: &AgentContext, event: &DebouncedEvent, config: &Co
 
 /// Pathspec hint for an incremental scan of a git event, or `None` for a full scan.
 ///
-/// Escalates the whole burst on `.gitignore`, any `.git` path component (git
-/// never reports on `.git` internals, so an empty result would read as clean),
-/// the repo root or paths outside it, and [`GitPaths::WholeRepo`].
+/// Escalates the whole burst on a path that affects others
+/// ([`affects_other_paths`]), the repo root or paths outside it, and
+/// [`GitPaths::WholeRepo`].
 fn git_paths_hint(paths: &GitPaths, git_root: &Path) -> Option<Vec<PathBuf>> {
     let candidates = paths.as_slice()?;
     if candidates.is_empty() {
@@ -139,12 +140,7 @@ fn git_paths_hint(paths: &GitPaths, git_root: &Path) -> Option<Vec<PathBuf>> {
     }
 
     for path in candidates {
-        let relative = incremental_relative_path(path, git_root)?;
-        if relative.components().any(|c| c.as_os_str() == ".git") {
-            return None;
-        }
-        // Reclassifies files the pathspec would never name.
-        if relative.ends_with(".gitignore") {
+        if affects_other_paths(incremental_relative_path(path, git_root)?) {
             return None;
         }
     }

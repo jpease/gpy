@@ -5,6 +5,7 @@
 
 /// Caching layer for git operations
 pub mod cache;
+pub(crate) mod incremental;
 /// Native git subprocess backend implementation
 pub mod native;
 /// High-level git status detection

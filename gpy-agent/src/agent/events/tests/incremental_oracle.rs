@@ -292,6 +292,40 @@ fn deliver_path(
 }
 
 #[test]
+fn gitmodules_event_reveals_ignored_submodule_changes() {
+    let (_source, _tmp, repo) = repo_with_submodule();
+    assert!(git_in(
+        &repo,
+        &["config", "-f", ".gitmodules", "submodule.sub.ignore", "all"]
+    ));
+    commit_all(&repo);
+    fs::write(repo.join("sub/s.txt"), "changed\n").expect("submodule edit");
+    let ctx = make_agent_context();
+    let config = Config::default();
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+    assert_eq!(ctx.cache.get(&repo).expect("warm status").unstaged, 0);
+    assert!(git_in(
+        &repo,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "--unset",
+            "submodule.sub.ignore"
+        ]
+    ));
+    let refreshed = deliver_path(&ctx, &repo, &config, repo.join(".gitmodules"));
+    assert_eq!(refreshed.unstaged, 2);
+    ctx.cache.invalidate(&repo);
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+    assert_eq!(refreshed, ctx.cache.get(&repo).expect("full status"));
+    assert_eq!(
+        ctx.cache.files_for_test(&repo).expect("cached files"),
+        oracle_files(&repo)
+    );
+}
+
+#[test]
 /// Submodule child paths match no superproject pathspec; map them to the gitlink.
 fn incremental_refresh_maps_submodule_child_paths_to_gitlink() {
     let (_source, _tmp, repo) = repo_with_submodule();
