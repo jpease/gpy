@@ -197,6 +197,20 @@ pub fn backdate(path: &Path) {
         .expect("backdate cache entry");
 }
 
+/// Set `path`'s mtime an hour ahead, as a clock that stepped back leaves it.
+pub fn postdate(path: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| {
+            let ahead = SystemTime::now()
+                .checked_add(Duration::from_secs(3600))
+                .expect("an hour ahead is representable");
+            file.set_modified(ahead)
+        })
+        .expect("postdate cache entry");
+}
+
 /// How the scripted agent answers one request.
 pub enum Answer {
     /// This line, at once.

@@ -49,7 +49,7 @@ pub(super) fn language_presence(key: &Path, dialect: Dialect) -> Presence {
 /// One instant-cache read (`__gpy_read_instant_cache`).
 pub(super) struct Entry {
     pub(super) text: String,
-    /// Older than the shell-side TTL.
+    /// Older than the shell-side TTL, or stamped in the future.
     pub(super) stale: bool,
     /// Served from the `.none` file for a request with a real `prev_bg`.
     pub(super) variant: bool,
@@ -91,7 +91,7 @@ pub(super) fn read_entry(
         .modified()
         .ok()
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|m| link::now_secs().saturating_sub(m.as_secs()) >= ttl);
+        .is_some_and(|m| !link::is_recent(m.as_secs().into(), link::now_secs().into(), ttl.into()));
     let text = std::fs::read_to_string(&path).ok()?;
     Some(Entry {
         text: text.trim_end_matches('\n').to_owned(),

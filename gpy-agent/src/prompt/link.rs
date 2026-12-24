@@ -91,7 +91,9 @@ impl Link {
                 .is_some_and(|m| m.file_type().is_socket())
     }
 
-    /// `__gpy_agent_late_active`: a late window for this socket is open.
+    /// `__gpy_agent_late_active`: a late window for this socket is open. One
+    /// that ends later than a window lasts was opened before the clock
+    /// stepped back, and is over.
     fn late_active(&self) -> bool {
         let (Some(dir), Some(socket)) = (&self.throttle_dir, &self.socket) else {
             return false;
@@ -102,10 +104,11 @@ impl Link {
         let Some((until_secs, stamped_socket)) = stamp.split_once(' ') else {
             return false;
         };
+        let now = now_secs();
         stamped_socket == socket.to_string_lossy()
             && until_secs
                 .parse::<u64>()
-                .is_ok_and(|until| now_secs() < until)
+                .is_ok_and(|until| now < until && until <= now.saturating_add(LATE_SECS))
     }
 
     /// `__gpy_agent_late_mark`: open the late window for `socket` after
@@ -229,7 +232,7 @@ impl Link {
             })
             .unwrap_or(0);
         // Only a refresh that reached the agent leaves its stamp.
-        if now.saturating_sub(last) < REFRESH_GAP_MS {
+        if is_recent(last, now, REFRESH_GAP_MS) {
             return true;
         }
         let content = format!("{now} {bucket}");
@@ -374,6 +377,13 @@ fn stamp_name(pid: u32, bucket: &str) -> String {
     format!("{pid}.#{hash:08x}")
 }
 
+/// Whether `then` lies less than `span` before `now`. A `then` after `now`
+/// (the clock stepped back) is not recent: a stamp from the future would
+/// otherwise hold its check off until the clock caught up with it.
+pub(crate) fn is_recent(then: u128, now: u128, span: u128) -> bool {
+    now.checked_sub(then).is_some_and(|age| age < span)
+}
+
 /// Epoch seconds.
 pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
@@ -390,9 +400,15 @@ fn now_ms() -> u128 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Connect, Link, Reply, connect_now, late_window_file, stamp_name};
+    use super::{
+        Connect, Link, Reply, connect_now, is_recent, late_window_file, now_ms, now_secs,
+        stamp_name, write_private,
+    };
+    use crate::cache::InstantPromptCache;
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     /// The first file a shell writes creates the refresh-throttle directory
@@ -417,6 +433,90 @@ mod tests {
         };
         assert_eq!(mode(&dir), 0o700, "the directory");
         assert_eq!(mode(&late_window_file(&dir, 42)), 0o600, "the stamp");
+    }
+
+    #[test]
+    fn only_a_stamp_at_or_shortly_before_now_is_recent() {
+        for (then, now, span, recent) in [
+            (100, 100, 5, true),
+            (96, 100, 5, true),
+            (95, 100, 5, false),
+            (101, 100, 5, false),
+            (100, 100, 0, false),
+        ] {
+            assert_eq!(is_recent(then, now, span), recent, "{then} {now} {span}");
+        }
+    }
+
+    /// A link to a bound socket under `root`, and its listener.
+    fn listening_link(root: &Path) -> (Link, UnixListener) {
+        let socket = root.join("agent.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let link = Link {
+            enabled: true,
+            socket: Some(socket),
+            throttle_dir: Some(root.join("refresh-throttle")),
+            pid: 42,
+        };
+        (link, listener)
+    }
+
+    /// Refresh the `git` bucket of `root` after stamping it `stamped_ms`;
+    /// the milliseconds the stamp holds afterwards, and whether a request
+    /// reached the listener.
+    fn refresh_stamped(stamped_ms: u128) -> (u128, bool) {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (link, listener) = listening_link(root.path());
+        let bucket = format!("git.git..{}", InstantPromptCache::cache_key(root.path()));
+        let stamp = root
+            .path()
+            .join("refresh-throttle")
+            .join(stamp_name(42, &bucket));
+        write_private(&stamp, format!("{stamped_ms} {bucket}").as_bytes()).expect("stamp");
+
+        let request = serde_json::json!({"op": "git"});
+        assert!(
+            link.maybe_refresh(&request, ["git", "git", ""], root.path()),
+            "an agent listens"
+        );
+
+        let held = std::fs::read_to_string(&stamp).expect("read the stamp");
+        let ms = held.split_once(' ').expect("a stamp").0.parse();
+        (ms.expect("milliseconds"), listener.accept().is_ok())
+    }
+
+    /// A refresh stamp from the future (the clock stepped back) holds no
+    /// refresh off, and is replaced by the current time.
+    #[test]
+    fn a_refresh_stamp_from_the_future_does_not_hold_the_refresh_off() {
+        let hour_ahead = now_ms() + 3_600_000;
+        let (stamp, sent) = refresh_stamped(hour_ahead);
+        assert!(sent, "the refresh is sent");
+        assert!(stamp <= now_ms(), "the stamp holds the current time");
+
+        let now = now_ms();
+        assert_eq!(
+            refresh_stamped(now),
+            (now, false),
+            "a refresh just sent holds the next one off"
+        );
+    }
+
+    /// No late window is longer than `LATE_SECS`: one that ends later was
+    /// opened before the clock stepped back and is over.
+    #[test]
+    fn a_late_window_from_the_future_is_closed() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (link, _listener) = listening_link(root.path());
+        let socket = root.path().join("agent.sock");
+        let window = late_window_file(&root.path().join("refresh-throttle"), 42);
+        let now = now_secs();
+        for (until, active) in [(now + 3600, false), (now + 3, true), (now - 1, false)] {
+            let stamp = format!("{until} {}", socket.display());
+            write_private(&window, stamp.as_bytes()).expect("late window");
+            assert_eq!(link.late_active(), active, "until {until} at {now}");
+        }
     }
 
     /// Long buckets hash as the shell's FNV-1a loop does, so both render

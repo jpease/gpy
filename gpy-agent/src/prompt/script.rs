@@ -8,7 +8,7 @@
 //! also forwards unexported ones.
 
 use super::dialect::Dialect;
-use super::link::now_secs;
+use super::link::{is_recent, now_secs};
 use super::pill::{self, Caps, Place};
 use super::vars::ShellVars;
 use crate::plugin::{SegmentName, VariantColorKey, VariantColorPart, VariantName};
@@ -237,12 +237,10 @@ impl Scripts {
                 scan_words.extend(triggers.iter().map(|list| list.len().to_string()));
                 scan_words.extend(triggers.iter().flat_map(|list| list.iter().cloned()));
             }
-            let hit = segment.ttl_secs > 0
-                && state.cache.as_ref().is_some_and(|cached| {
-                    cached.key == key
-                        && cached.at <= now
-                        && now.saturating_sub(cached.at) < u64::from(segment.ttl_secs)
-                });
+            let hit = state.cache.as_ref().is_some_and(|cached| {
+                cached.key == key
+                    && is_recent(cached.at.into(), now.into(), segment.ttl_secs.into())
+            });
             planned.push(Planned {
                 token: segment.token.clone(),
                 key,

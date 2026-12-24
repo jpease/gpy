@@ -11,7 +11,7 @@
 //! shell's instance token tells its successor at the same PID apart, and
 //! every shell's first prompt sweeps them.
 
-use super::link::{Link, Reply, now_secs};
+use super::link::{Link, Reply, is_recent, now_secs};
 use crate::config::Config;
 use crate::env_config::{
     AGENT_SUPERVISOR_CHECK_INTERVAL_SECONDS, AGENT_SUPERVISOR_ENABLED,
@@ -392,7 +392,7 @@ fn supervise(link: &Link, config: &Config, state: &mut State) {
         .count_override()
         .unwrap_or(config.agent.supervisor.check_interval_seconds.get());
     let now = now_secs();
-    if now.saturating_sub(state.checked_at) < interval {
+    if !check_due(state.checked_at, now, interval) {
         return;
     }
     state.checked_at = now;
@@ -421,6 +421,11 @@ fn supervise(link: &Link, config: &Config, state: &mut State) {
     state.restarts = state.restarts.saturating_add(1);
     state.registered = false;
     start_agent();
+}
+
+/// Whether the supervisor's check, last run at `checked_at`, is due at `now`.
+fn check_due(checked_at: u64, now: u64, interval: u64) -> bool {
+    !is_recent(checked_at.into(), now.into(), interval.into())
 }
 
 /// Once per `gpy` version: when this shell's tree under the data root was
@@ -491,7 +496,7 @@ fn store(path: &Path, state: &State, stored: Option<&[u8]>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, State, store};
+    use super::{Session, State, check_due, store};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -597,6 +602,17 @@ mod tests {
 
         let (reopened, _) = Session::open_in(Some(root.path()), pid, "shell");
         assert!(reopened.state.registered, "the registration is kept");
+    }
+
+    /// A check time from the future (the clock stepped back) does not hold
+    /// the supervisor off; one from this second does, for the interval.
+    #[test]
+    fn a_check_time_from_the_future_leaves_the_check_due() {
+        assert!(check_due(1_000 + 3600, 1_000, 30));
+        assert!(!check_due(1_000, 1_000, 30));
+        assert!(!check_due(971, 1_000, 30));
+        assert!(check_due(970, 1_000, 30));
+        assert!(check_due(1_000, 1_000, 0), "an interval of 0 always checks");
     }
 
     /// A session file an older `gpy` wrote has no git root: the shell stays

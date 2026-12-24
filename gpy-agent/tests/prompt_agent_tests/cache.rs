@@ -9,7 +9,7 @@
 use crate::common::git::TestRepo;
 use crate::common::wait::wait_until;
 use crate::harness::{
-    Answer, BOUNDED, LANDING, ScriptedAgent, Shell, ack, backdate, field, write_entry,
+    Answer, BOUNDED, LANDING, ScriptedAgent, Shell, ack, backdate, field, postdate, write_entry,
 };
 use serial_test::serial;
 use std::path::{Path, PathBuf};
@@ -184,6 +184,54 @@ fn stale_git_with_a_live_agent_is_rewritten_by_the_refresh() {
         std::fs::read_to_string(&entry).is_ok_and(|text| !text.contains(STALE))
     });
     assert!(rewritten, "the agent did not rewrite {}", entry.display());
+}
+
+/// A `git_first_last.black` entry holding [`STALE`], stamped an hour ahead:
+/// what the clock stepping back leaves.
+fn future_entry(shell: &Shell, repo: &Path) -> PathBuf {
+    let entry = shell.cache_file(repo, "git_first_last", Some("black"));
+    write_entry(&entry, STALE);
+    postdate(&entry);
+    entry
+}
+
+/// An entry stamped in the future is stale, not brand new: with no agent
+/// the in-process oneshot draws the repository as it is now.
+#[test]
+#[serial]
+fn future_git_with_no_agent_draws_a_fresh_oneshot() {
+    let (shell, repo) = git_shell();
+    future_entry(&shell, repo.path());
+    let run = shell.prompt(repo.path(), &[STALE_TTL]);
+    assert!(
+        !run.stdout.contains(STALE),
+        "future entry served: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("main"),
+        "no oneshot git status: {}",
+        run.stdout
+    );
+}
+
+/// With an agent listening, an entry stamped in the future is drawn now and
+/// a refresh is requested, as for a stale one. A scripted agent: the real
+/// one also writes the entry when the shell registers, refresh or not.
+#[test]
+#[serial]
+fn future_git_with_an_agent_serves_the_entry_and_requests_a_refresh() {
+    let (shell, repo) = git_shell();
+    future_entry(&shell, repo.path());
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+    let run = shell.prompt(repo.path(), &[STALE_TTL]);
+    assert!(
+        run.stdout.contains(STALE),
+        "future entry not served: {}",
+        run.stdout
+    );
+    let refresh = agent.wait_for_op("git");
+    assert_eq!(refresh.len(), 1, "one refresh: {refresh:?}");
 }
 
 /// A project whose cache key is over 200 characters (stored under
