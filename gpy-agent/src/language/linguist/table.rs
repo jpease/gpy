@@ -416,7 +416,7 @@ pub(super) static GLOBS: [(Language, &[&str]); 6] = [
 ];
 
 /// Content regexes that narrow an ambiguous match, in source order.
-pub(super) static HEURISTICS: [(Language, &[&str]); 9] = [
+pub(super) static HEURISTICS: [(Language, &[&str]); 11] = [
     (
         C,
         &[
@@ -443,8 +443,16 @@ pub(super) static HEURISTICS: [(Language, &[&str]); 9] = [
             r"(?m)^\s*(Require\s+(Import|Export)\s|(Theorem|Lemma|Definition|Inductive|Fixpoint|Notation)\s|(Proof|Qed)\s*\.)",
         ],
     ),
+    (
+        FSHARP,
+        &[r"(?m)^\s*(#light|let|module|namespace|open|type)\b"],
+    ),
     (JINJA_LIKE, &[r"^\{%\sextends\s", r"\{%\s.+?\s%\}"]),
     (JSON_WITH_COMMENTS, &[r"(?m)^\s*/[/\*]"]),
+    (
+        OBJECTIVE_C,
+        &[r#"(?m)^\s*(@implementation\b|@end\s*$|@import\s+\w+(\.\w+)*;|#import\s+[<"].+\.h[>"])"#],
+    ),
     (
         TYPESCRIPT,
         &[

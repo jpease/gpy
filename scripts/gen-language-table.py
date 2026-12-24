@@ -34,9 +34,18 @@ GLOB_META = set("?[]{}!")
 
 # What gengo's data lacks, by language. Extensions: those `marker_extensions`
 # (language/metadata.rs) names, so both detection modes know the same files.
+# Heuristics: without one, the last language in file order wins a shared
+# extension (Forth has `.fs`, Wolfram has `.m`).
 SUPPLEMENT = {
     "C++": {"extensions": ["cc", "cxx"]},
+    "F#": {"heuristics": [r"(?m)^\s*(#light|let|module|namespace|open|type)\b"]},
     "JavaScript": {"extensions": ["cjs", "mjs"]},
+    "Objective-C": {
+        # Not `@interface` or `@class`: Doxygen comments in C headers use them.
+        "heuristics": [
+            r"""(?m)^\s*(@implementation\b|@end\s*$|@import\s+\w+(\.\w+)*;|#import\s+[<"].+\.h[>"])"""
+        ]
+    },
 }
 
 
@@ -64,10 +73,14 @@ def lookup(languages: dict, key: str, consts: dict) -> list[tuple[str, list[str]
 def supplement(languages: dict) -> None:
     """Merge SUPPLEMENT into `languages`; fail if the source data caught up."""
     for name, extra in SUPPLEMENT.items():
-        known = languages[name]["matchers"]["extensions"]
-        both = set(extra["extensions"]) & set(known)
+        attrs = languages[name]
+        extensions = extra.get("extensions", [])
+        both = set(extensions) & set(attrs["matchers"]["extensions"])
         assert not both, f"{name}: upstream now lists {sorted(both)}"
-        known.extend(extra["extensions"])
+        attrs["matchers"]["extensions"].extend(extensions)
+        if "heuristics" in extra:
+            assert not attrs.get("heuristics"), f"{name}: upstream now has heuristics"
+            attrs["heuristics"] = extra["heuristics"]
 
 
 def main() -> int:

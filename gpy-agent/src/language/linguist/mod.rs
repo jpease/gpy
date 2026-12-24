@@ -337,6 +337,23 @@ mod tests {
     }
 
     #[test]
+    fn content_tells_objective_c_and_fsharp_from_languages_sharing_their_extensions() {
+        for (file, contents, language) in [
+            ("x.m", "@implementation A\n", "Objective-C"),
+            ("x.m", "#import <Foundation/Foundation.h>\n", "Objective-C"),
+            ("x.m", "f[x_] := x^2\n", "Wolfram"),
+            ("x.fs", "module Program\nlet add x y = x + y\n", "F#"),
+            ("x.fs", ": square dup * ;\n", "Forth"),
+            ("x.h", "@interface A\n@end\n", "Objective-C"),
+            ("x.h", "/**\n @class Foo\n */\nint x;\n", "C"),
+        ] {
+            let candidates = Language::from_path(Path::new(file));
+            let picked = Language::pick(&candidates, contents.as_bytes()).map(Language::name);
+            assert_eq!(picked, Some(language), "{file}: {contents:?}");
+        }
+    }
+
+    #[test]
     fn heuristics_read_content_that_is_not_utf8() {
         let header = Language::from_path(Path::new("x.h"));
         let pick = |contents: &[u8]| Language::pick(&header, contents).map(Language::name);
