@@ -6,11 +6,11 @@
 #[cfg(unix)]
 use super::tests::tracked_clients;
 use super::tests::{RecordingTarget, no_fault, recording_watcher, test_registry, tracked_worktree};
-use super::{MultiRepoWatcher, WatchTarget};
+use super::{MultiRepoWatcher, WatchTarget, dir_identity};
 use crate::watcher::WatchRegistry;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -465,6 +465,82 @@ fn a_replaced_worktree_root_is_rearmed() {
     replace_dir(&root, point_at_store);
     watcher.attach_client(2, &root).expect("join");
     assert!(rearms_root(&take_arming_calls(&log)), "joining client");
+}
+
+/// A `stat` can hang on a dead mount. The check holds neither lock across the
+/// first one, so requests and attaches for other repositories go on, and
+/// never the map's lock.
+#[cfg(unix)]
+#[test]
+fn the_replacement_check_reads_the_disk_outside_the_locks() {
+    let (_temp, roots) = plain_repos(&["a"]);
+    let root = roots.first().expect("repo a").clone();
+    let (watcher, log) = fake_watcher(Duration::ZERO);
+    watcher.attach_client(1, &root).expect("attach");
+    take_arming_calls(&log);
+    let reads = AtomicUsize::new(0);
+    let map_was_locked = AtomicBool::new(false);
+    let first_reads_under_ops_lock = AtomicBool::new(false);
+    let identity = |path: &Path| {
+        if watcher.watched_repos.try_lock().is_err() {
+            map_was_locked.store(true, Ordering::SeqCst);
+        }
+        // One read each of the root and its git directory come first.
+        if reads.fetch_add(1, Ordering::SeqCst) < 2 && watcher.ops_lock.try_lock().is_err() {
+            first_reads_under_ops_lock.store(true, Ordering::SeqCst);
+        }
+        dir_identity(path)
+    };
+
+    watcher.rearm_replaced_with(identity);
+    let reads_when_unchanged = reads.swap(0, Ordering::SeqCst);
+    replace_dir(&root.join(".git"), |_| {});
+    watcher.rearm_replaced_with(identity);
+
+    assert_eq!(
+        reads_when_unchanged, 2,
+        "an unchanged repository is read once"
+    );
+    assert!(!map_was_locked.load(Ordering::SeqCst));
+    assert!(!first_reads_under_ops_lock.load(Ordering::SeqCst));
+    assert_eq!(
+        take_arming_calls(&log),
+        [
+            format!("unwatch {}", root.display()),
+            format!("watch {}", root.display())
+        ]
+    );
+}
+
+/// A client joining between the comparison and the re-arm has already
+/// repaired the watch; the check does not arm it a second time.
+#[cfg(unix)]
+#[test]
+fn a_repo_rearmed_while_the_check_waits_is_not_rearmed_again() {
+    let (_temp, roots) = plain_repos(&["a"]);
+    let root = roots.first().expect("repo a").clone();
+    let (watcher, log) = fake_watcher(Duration::ZERO);
+    watcher.attach_client(1, &root).expect("attach");
+    replace_dir(&root.join(".git"), |_| {});
+    take_arming_calls(&log);
+    let reads = AtomicUsize::new(0);
+
+    watcher.rearm_replaced_with(|path| {
+        let identity = dir_identity(path);
+        // After the first comparison's two reads, before `ops_lock`.
+        if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            watcher.attach_client(2, &root).expect("join");
+        }
+        identity
+    });
+
+    assert_eq!(
+        take_arming_calls(&log),
+        [
+            format!("unwatch {}", root.display()),
+            format!("watch {}", root.display())
+        ]
+    );
 }
 
 /// A deleted repository is left alone until something is there again, and one
