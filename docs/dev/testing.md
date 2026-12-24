@@ -84,12 +84,15 @@ another's verdict:
   `cargo deny`, a release build);
 - the Fish, Bash and Zsh integration suites on `ubuntu-latest` and
   `macos-latest`;
-- the absolute performance budgets (`scripts/bench.sh --ci`) and an advisory
-  base-vs-head canary;
+- the absolute performance budgets (`scripts/bench.sh --ci`);
 - a clean-container fresh install on `ubuntu:24.04`, with the upgrade,
   idempotency and repository-code scenarios in `tests/docker/scenarios/`;
 - the reasons-on-new-allows check (`scripts/check-new-allows.py`);
 - the Windows leg.
+
+Two further jobs are non-gating, and `gate-result` does not wait for them:
+coverage, and `perf-advisory` (the base-vs-head canary and the strict p99
+script-segment deadline test).
 
 The Rust and shell legs run through the reusable `gate-legs.yml`, so their
 checks are named `gate-legs / …`, and `cross-platform-test.yml` calls the same

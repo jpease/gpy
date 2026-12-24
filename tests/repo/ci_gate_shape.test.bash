@@ -6,7 +6,8 @@
 #   (a) it runs on pull_request, never pull_request_target, and uses no secrets
 #   (b) `gate-result` always runs and `needs` every gating job (every job
 #       except itself and the continue-on-error ones), so a red leg fails the
-#       one required check
+#       one required check; it `needs` no continue-on-error job, which it
+#       would only wait for
 #   (c) the shell job's shards (in gate-legs.yml, which pr-gate.yml calls as
 #       its `gate-legs` job) run every `quality-check.sh --shell-only` part
 #       exactly once, so sharding cannot drop a suite
@@ -57,9 +58,18 @@ else
 fi
 needs="$(yq '.jobs.gate-result.needs[]' "$PR_GATE")"
 gating=0
+advisory=0
 while IFS= read -r job; do
     [[ "$job" == gate-result ]] && continue
-    [[ "$(yq ".jobs.\"$job\".continue-on-error" "$PR_GATE")" == true ]] && continue
+    if [[ "$(yq ".jobs.\"$job\".continue-on-error" "$PR_GATE")" == true ]]; then
+        advisory=$((advisory + 1))
+        if grep -qxF -- "$job" <<<"$needs"; then
+            fail "gate-result needs the non-gating job $job, so the required check waits for it"
+        else
+            pass "gate-result does not wait for $job"
+        fi
+        continue
+    fi
     gating=$((gating + 1))
     if grep -qxF -- "$job" <<<"$needs"; then
         pass "gate-result needs $job"
@@ -68,6 +78,7 @@ while IFS= read -r job; do
     fi
 done < <(yq '.jobs | keys | .[]' "$PR_GATE")
 [[ "$gating" -gt 0 ]] || fail "found no gating jobs in $PR_GATE"
+[[ "$advisory" -gt 0 ]] || fail "found no non-gating jobs in $PR_GATE"
 if [[ "$(yq '.jobs."gate-legs".uses' "$PR_GATE")" == ./.github/workflows/gate-legs.yml ]]; then
     pass "pr-gate calls gate-legs.yml"
 else
