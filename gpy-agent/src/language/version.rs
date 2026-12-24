@@ -9,7 +9,10 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+pub(crate) use crate::language::probe_memo::FAILURE_TTL;
 
 /// Trait for detecting language versions
 pub trait VersionSource: Send + Sync {
@@ -44,6 +47,19 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
     detector: &P,
     pins: Option<&VersionPins>,
 ) -> Result<Option<String>> {
+    execute_version_command_until(detector, pins, None)
+}
+
+/// [`execute_version_command`] with every command it runs ended at
+/// `deadline`; none starts after it.
+///
+/// # Errors
+/// If the version command cannot be executed successfully, or in time.
+fn execute_version_command_until<P: VersionSource + ?Sized>(
+    detector: &P,
+    pins: Option<&VersionPins>,
+    deadline: Option<Instant>,
+) -> Result<Option<String>> {
     let cwd = pins.map(|project| project.cwd.as_path());
     let command_args = detector.version_command();
     let Some((program, args)) = command_args.split_first() else {
@@ -63,7 +79,7 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
     if let Some(project) = pins.filter(|project| project.anywhere)
         && !mise_known_negative(program, project)
     {
-        match execute_mise_version_command(program, args, &project.cwd) {
+        match execute_mise_version_command(program, args, &project.cwd, deadline) {
             Ok(Some(output)) if output.status.success() => {
                 return Ok(parse_version_output(detector, &output));
             }
@@ -75,6 +91,7 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
     let candidates = std::iter::once(*program).chain(detector.fallback_programs().iter().copied());
     let mut last_not_found = None;
     for candidate in candidates {
+        check_deadline(candidate, deadline)?;
         let child = match spawn_direct_version_command(candidate, args, cwd) {
             Ok(child) => child,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -88,7 +105,7 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
             }
         };
 
-        let output = wait_with_timeout(child, candidate, VERSION_COMMAND_TIMEOUT)?;
+        let output = wait_with_timeout(child, candidate, deadline)?;
         if !output.status.success() {
             return Ok(None);
         }
@@ -146,14 +163,19 @@ fn suppress_toolchain_auto_install(command: &mut Command) {
         .env("MISE_NOT_FOUND_AUTO_INSTALL", "0");
 }
 
-/// Version of a forwarded venv's Python binary when its `pyvenv.cfg` has none.
-pub(crate) fn detect_python_binary_version(python: &Path) -> Option<String> {
+/// Version of a forwarded venv's Python binary when its `pyvenv.cfg` has none,
+/// from a probe that ends at `deadline`.
+pub(crate) fn detect_python_binary_version(
+    python: &Path,
+    deadline: Option<Instant>,
+) -> Option<String> {
+    check_deadline("venv python", deadline).ok()?;
     let mut command = Command::new(python);
     command.arg("--version");
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::process::spawn_in_own_process_group(&mut command);
     let child = command.spawn().ok()?;
-    let output = wait_with_timeout(child, "venv python", VERSION_COMMAND_TIMEOUT).ok()?;
+    let output = wait_with_timeout(child, "venv python", deadline).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -164,12 +186,14 @@ pub(crate) fn detect_python_binary_version(python: &Path) -> Option<String> {
 /// `None` when mise is not installed.
 ///
 /// # Errors
-/// If mise is installed but the command cannot be spawned.
+/// If mise is installed but the command cannot be spawned, or `deadline` passed.
 fn execute_mise_version_command(
     program: &str,
     args: &[&str],
     path: &Path,
+    deadline: Option<Instant>,
 ) -> Result<Option<Output>> {
+    check_deadline("mise", deadline)?;
     let mut command = Command::new("mise");
     command.args(["exec", "--", program]);
     command.args(args);
@@ -184,19 +208,49 @@ fn execute_mise_version_command(
         Err(e) => return Err(Error::language(format!("Failed to execute mise: {e}"))),
     };
 
-    wait_with_timeout(child, "mise", VERSION_COMMAND_TIMEOUT).map(Some)
+    wait_with_timeout(child, "mise", deadline).map(Some)
 }
 
 /// Hard timeout for version subprocesses, so a hung shim (network mise, stale
 /// NFS) can't wedge a `spawn_blocking` worker.
 const VERSION_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Wait for a version command, labelling errors with `label`.
+/// What a probe that ran into a caller's deadline gets between `SIGTERM` and
+/// `SIGKILL`, and then to be collected. Short, as they come on top of the
+/// time the caller allowed; a version query has nothing to save.
+const DEADLINE_KILL_GRACE: Duration = Duration::from_millis(50);
+
+/// Refuse to start `label` once `deadline` has passed.
 ///
 /// # Errors
-/// If the child's I/O fails or the timeout expires.
-fn wait_with_timeout(child: Child, label: &str, timeout: Duration) -> Result<Output> {
-    crate::process::wait_with_timeout(child, timeout).map_err(|e| match e {
+/// If it has.
+fn check_deadline(label: &str, deadline: Option<Instant>) -> Result<()> {
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(Error::language(format!(
+            "no time left to run {label} for its version"
+        )));
+    }
+    Ok(())
+}
+
+/// Wait for a version command for [`VERSION_COMMAND_TIMEOUT`], or until an
+/// earlier `deadline`, labelling errors with `label`. The caller that sets a
+/// deadline is about to exit, so a child killed at it is also collected.
+///
+/// # Errors
+/// If the child's I/O fails or the time runs out.
+fn wait_with_timeout(child: Child, label: &str, deadline: Option<Instant>) -> Result<Output> {
+    let waited = match deadline {
+        None => crate::process::wait_with_timeout(child, VERSION_COMMAND_TIMEOUT),
+        Some(at) => crate::process::wait_with_timeout_and_reap(
+            child,
+            at.saturating_duration_since(Instant::now())
+                .min(VERSION_COMMAND_TIMEOUT),
+            DEADLINE_KILL_GRACE,
+            DEADLINE_KILL_GRACE,
+        ),
+    };
+    waited.map_err(|e| match e {
         crate::process::WaitError::Io(io_err) => {
             Error::language(format!("{label} I/O error: {io_err}"))
         }
@@ -376,8 +430,20 @@ fn parse_version_output<P: VersionSource + ?Sized>(
 pub enum ProbePolicy {
     /// Run the version command on a miss; it is bounded by its own timeout.
     Spawn,
+    /// [`Self::Spawn`], ended at this time if that comes first.
+    SpawnUntil(Instant),
     /// Answer from the caches only; a miss is [`ColdVersion`].
     CachedOnly,
+}
+
+impl ProbePolicy {
+    /// When a probe under this policy must have ended.
+    pub(crate) const fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::SpawnUntil(at) => Some(at),
+            Self::Spawn | Self::CachedOnly => None,
+        }
+    }
 }
 
 /// A version that is not cached, under a [`ProbePolicy`] that forbids probing.
@@ -404,7 +470,11 @@ pub fn lookup_version_at<P: VersionSource + ?Sized>(
     VERSION_MEMO.lookup_or_probe(
         &VersionKey::new(detector.language_name(), pins),
         policy,
-        || execute_version_command(detector, pins).ok().flatten(),
+        || {
+            execute_version_command_until(detector, pins, policy.deadline())
+                .ok()
+                .flatten()
+        },
     )
 }
 

@@ -14,6 +14,7 @@ use crate::language::version::{
 use crate::theme::ThemeConfig;
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Instant;
 
 /// Select which detected languages to display (pure, no I/O).
 ///
@@ -87,6 +88,8 @@ pub struct DisplayRequest<'a> {
     version_cwd: Option<&'a Path>,
     version_pins: Option<&'a VersionPins>,
     python_venv: Option<&'a PythonVenv>,
+    probe_deadline: Option<Instant>,
+    unprobed: &'a [String],
     sources: &'a [Box<dyn VersionSource + Sync + Send>],
 }
 
@@ -106,6 +109,8 @@ impl<'a> DisplayRequest<'a> {
             version_cwd: None,
             version_pins: None,
             python_venv: None,
+            probe_deadline: None,
+            unprobed: &[],
             sources: get_version_detectors(),
         }
     }
@@ -132,6 +137,22 @@ impl<'a> DisplayRequest<'a> {
     #[must_use]
     pub const fn with_venv(mut self, python_venv: Option<&'a PythonVenv>) -> Self {
         self.python_venv = python_venv;
+        self
+    }
+
+    /// End every probe at `deadline`, if that comes before its own timeout,
+    /// so none outlives a caller that exits then.
+    #[must_use]
+    pub const fn with_probe_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.probe_deadline = deadline;
+        self
+    }
+
+    /// Run no probe for the languages in `unprobed`: they show the version
+    /// their files or the cache name, or none.
+    #[must_use]
+    pub const fn with_unprobed(mut self, unprobed: &'a [String]) -> Self {
+        self.unprobed = unprobed;
         self
     }
 
@@ -251,7 +272,9 @@ fn versions_under(
     pins: Option<&VersionPins>,
 ) -> Result<Vec<Option<String>>, ColdVersion> {
     let policy = match versions {
-        Versions::Probe => ProbePolicy::Spawn,
+        Versions::Probe => request
+            .probe_deadline
+            .map_or(ProbePolicy::Spawn, ProbePolicy::SpawnUntil),
         Versions::Cached | Versions::Settled => ProbePolicy::CachedOnly,
     };
     let lookup = |detected_lang: &DetectedLanguage| {
@@ -266,7 +289,11 @@ fn versions_under(
             request.version_cwd,
             pins,
             request.python_venv,
-            policy,
+            if request.unprobed.contains(&detected_lang.name) {
+                ProbePolicy::CachedOnly
+            } else {
+                policy
+            },
         )
     };
 

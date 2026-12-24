@@ -201,6 +201,11 @@ impl Shell {
             .join(format!("{}.agent-late", self.pid))
     }
 
+    /// The session state `<runtime root>/refresh-throttle/<pid>.session`.
+    pub fn session_file(&self) -> PathBuf {
+        self.late_window().with_extension("session")
+    }
+
     fn runtime_root(&self) -> PathBuf {
         let _env = EnvGuard::set_one("XDG_RUNTIME_DIR", self.sandbox.env.xdg_runtime_dir());
         gpy_agent::paths::runtime_dir().expect("runtime dir")

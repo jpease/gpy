@@ -4,9 +4,14 @@
 //! and an agent that is merely late is never replaced by a scan.
 
 use crate::common::git::TestRepo;
-use crate::harness::{Answer, BOUNDED, ScriptedAgent, Shell, backdate, write_entry};
+use crate::common::wait::wait_until;
+use crate::harness::{Answer, BOUNDED, LANDING, ScriptedAgent, Shell, backdate, write_entry};
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
 use serial_test::serial;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const STALE: &str = "STALE-LANG-SENTINEL";
 
@@ -186,6 +191,99 @@ fn cold_language_with_a_late_agent_is_omitted_not_detected() {
     assert!(!run.stdout.contains("rust"), "scanned: {}", run.stdout);
     assert!(run.elapsed < BOUNDED, "the prompt took {:?}", run.elapsed);
     agent.wait_for_op("lang");
+}
+
+/// Long enough for a stub to start on a busy machine.
+const BUDGET: (&str, &str) = ("GPY_IPC_COLD_TIMEOUT_MS", "1000");
+
+/// Write an executable `name` running `body` in `<home>/stubs`; the `PATH`
+/// that finds it first.
+fn stub(shell: &Shell, name: &str, body: &str) -> String {
+    let dir = shell.root().join("stubs");
+    std::fs::create_dir_all(&dir).expect("mkdir stubs");
+    let tool = dir.join(name);
+    std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).expect("write stub");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    format!("{}:/usr/bin:/bin", dir.display())
+}
+
+/// The lines a stub wrote to `log`.
+fn lines(log: &Path) -> Vec<String> {
+    std::fs::read_to_string(log).map_or_else(
+        |_| Vec::new(),
+        |text| text.lines().map(str::to_owned).collect(),
+    )
+}
+
+/// A version tool that hangs is gone when the prompt is, with the processes
+/// it started, also when it ignores `SIGTERM`: nothing else would ever end
+/// it. A language whose tool answered keeps its pill.
+#[test]
+#[serial]
+fn a_hung_version_probe_does_not_outlive_the_prompt() {
+    for ignore_term in ["", "trap '' TERM; "] {
+        let shell = shell(r#""language""#, true);
+        let app = project(&shell, "app", &["package.json", "go.mod"]);
+        let pids = shell.root().join("pids");
+        stub(&shell, "go", "echo go version go1.99.0 test/arch");
+        let path = stub(
+            &shell,
+            "node",
+            &format!(
+                "{ignore_term}sleep 60 & echo $! >>'{log}'; echo $$ >>'{log}'; wait; sleep 60",
+                log = pids.display()
+            ),
+        );
+
+        let run = shell.prompt(&app, &[OFF, BUDGET, ("PATH", &path)]);
+
+        let started = lines(&pids);
+        assert_eq!(started.len(), 2, "the stub ran and forked: {started:?}");
+        let gone = wait_until(LANDING, Duration::from_millis(20), || {
+            started
+                .iter()
+                .all(|pid| kill(Pid::from_raw(pid.parse().expect("a PID")), None).is_err())
+        });
+        assert!(gone, "{ignore_term:?}: a probe is still running");
+        assert!(run.stdout.contains("1.99.0"), "no go: {}", run.stdout);
+        assert!(run.elapsed < BOUNDED, "the prompt took {:?}", run.elapsed);
+    }
+}
+
+/// A probe that overran is not started again by the shell's next prompts,
+/// until the record is a minute old or lies in the future.
+#[test]
+#[serial]
+fn a_probe_that_overran_is_left_out_of_the_next_prompts() {
+    let shell = shell(r#""language""#, true);
+    let app = project(&shell, "app", &["package.json"]);
+    let log = shell.root().join("probes");
+    let path = stub(
+        &shell,
+        "node",
+        &format!("echo run >>'{}'; exec sleep 60", log.display()),
+    );
+    let prompt = || {
+        shell.prompt(&app, &[OFF, BUDGET, ("PATH", &path)]);
+        lines(&log).len()
+    };
+    let shift_record = |seconds: i64| {
+        let file = shell.session_file();
+        let text = std::fs::read_to_string(&file).expect("read session");
+        let mut state: serde_json::Value = serde_json::from_str(&text).expect("session JSON");
+        let at = state
+            .pointer_mut("/slow_probes/0/at")
+            .expect("a recorded overrun");
+        *at = (at.as_i64().expect("a time") + seconds).into();
+        std::fs::write(&file, state.to_string()).expect("write session");
+    };
+
+    assert_eq!(prompt(), 1, "the first prompt probes");
+    assert_eq!(prompt(), 1, "the next one does not");
+    shift_record(-60);
+    assert_eq!(prompt(), 2, "a minute later it does again");
+    shift_record(3600);
+    assert_eq!(prompt(), 3, "a record from the future does not hold");
 }
 
 /// The fallback honours the virtualenv the shell has active, as the agent

@@ -12,6 +12,7 @@
 //! every shell's first prompt sweeps them.
 
 use super::link::{Link, Reply, is_recent, now_secs};
+use super::slow_probes::SlowProbes;
 use crate::config::Config;
 use crate::env_config::{
     AGENT_SUPERVISOR_CHECK_INTERVAL_SECONDS, AGENT_SUPERVISOR_ENABLED,
@@ -64,6 +65,9 @@ struct State {
     /// shell, while the warning log keeps recording it.
     #[serde(default)]
     warned: Vec<String>,
+    /// The version probes that overran an agentless prompt.
+    #[serde(default)]
+    slow_probes: SlowProbes,
 }
 
 /// Most warnings a shell remembers before it starts over.
@@ -173,6 +177,17 @@ impl Session {
             self.state.last_duration_ms = duration_ms;
         }
         self.state.last_duration_ms
+    }
+
+    /// The slow version probes, for the render to read and add to; it hands
+    /// them back to [`Self::keep_slow_probes`].
+    pub(super) fn take_slow_probes(&mut self) -> SlowProbes {
+        std::mem::take(&mut self.state.slow_probes)
+    }
+
+    /// Keep `probes` for this shell's next prompts.
+    pub(super) fn keep_slow_probes(&mut self, probes: SlowProbes) {
+        self.state.slow_probes = probes;
     }
 
     /// The first Bash 4 or later on `PATH`, else `/bin/bash`; resolved once

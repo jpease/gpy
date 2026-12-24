@@ -12,6 +12,7 @@ mod phases;
 mod pill;
 mod script;
 mod session;
+mod slow_probes;
 mod vars;
 mod visible;
 
@@ -39,7 +40,9 @@ use phases::Phases;
 use pill::Place;
 use script::{Inputs, ScriptArgs, Scripts};
 use serde_json::{Value, json};
+use slow_probes::SlowProbes;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use vars::ShellVars;
 
@@ -128,12 +131,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     // The session decides which warnings show; until it does, they are held.
     let _held = crate::debug::hold_stderr();
     let phases = Phases::begin(args.hook_start_us);
-    let config = phases.time("config_load", || {
-        load_config().unwrap_or_else(|e| {
-            crate::debug::warn_fallback("Config loading", "using defaults", &e);
-            Config::default()
-        })
-    });
+    let config = phases.time("config_load", config_or_default);
     // Plugin discovery reads every manifest: only when a segment needs it.
     let exports = phases.time("plugins", || {
         if config
@@ -209,12 +207,14 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         git_root,
         reader: language::Reader::from_env(),
         memo: visible::Memo::default(),
+        slow_probes: RefCell::new(session.take_slow_probes()),
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
         phases: &phases,
     };
     let rendered = phases.time("compose", || render.prompt().fit(ColorDepth::detect()));
+    session.keep_slow_probes(render.slow_probes.take());
     // After the render, so a cold start never delays this prompt.
     phases.time("session_finish", || {
         session.finish(
@@ -231,6 +231,14 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     });
     phases.finish(dialect.request_shell(), render.args.pid);
     Ok(rendered)
+}
+
+/// The user's config, else the defaults, with a warning.
+fn config_or_default() -> Config {
+    load_config().unwrap_or_else(|e| {
+        crate::debug::warn_fallback("Config loading", "using defaults", &e);
+        Config::default()
+    })
 }
 
 /// `$PWD` when it names the working directory, else the physical one; and
@@ -292,6 +300,8 @@ struct Render<'a> {
     reader: language::Reader,
     /// What this render worked out before placing its segments.
     memo: visible::Memo,
+    /// The version probes this shell leaves out for now.
+    slow_probes: RefCell<SlowProbes>,
     /// The script segments after this prompt's run.
     scripts: Option<Scripts>,
     /// One in-process oneshot per render (`__gpy_oneshot_claim`).

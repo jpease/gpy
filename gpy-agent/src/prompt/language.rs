@@ -11,9 +11,11 @@ use crate::agent::oneshot;
 use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::LangScope;
 use crate::formatter::language_resolver::drawn_languages;
-use crate::ipc::Response;
+use crate::ipc::{LanguageInfo, Response};
+use crate::language::display::{DisplayRequest, Versions, display_info};
+use crate::language::venv::resolve_python_venv;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whose language entries a shell reads: the virtualenv it has active
 /// decides the Python version drawn.
@@ -95,39 +97,71 @@ impl Render<'_> {
 
     /// The languages of this directory's project, detected and probed in
     /// this process within the budget a cold agent request gets
-    /// ([`link::cold_timeout_ms`]). A version probe that outlasts it leaves
-    /// the segment out of this prompt rather than holding the prompt for
-    /// the probe's own timeout. A detection that renders to no text
+    /// ([`link::cold_timeout_ms`]). A scan that outlasts it leaves the
+    /// segment out of this prompt; a version probe that does is killed, as
+    /// nothing could end it once this process is gone, and its language has
+    /// no version. A detection that renders to no text
     /// (nothing detected, or every language dropped for want of a version)
     /// is [`Plan::Nothing`]: the same rule as for the agent's entries.
     fn detect_language(&self) -> Plan {
         let Some(directory) = self.canonical.clone() else {
             return Plan::Nothing;
         };
-        let (config, theme) = (self.config.clone(), self.theme.clone());
-        let venv = self.reader.venv.clone();
-        let (answer, detected) = std::sync::mpsc::channel();
-        // Detached: a scoped thread would be joined, probe and all.
+        let budget = Duration::from_millis(link::cold_timeout_ms());
+        let deadline = Instant::now().checked_add(budget);
+        let mode = self.config.language.detection_mode;
+        let (answer, scanned) = std::sync::mpsc::channel();
+        // Detached: a scoped thread would be joined, however long it scans.
         std::thread::spawn(move || {
-            let languages = oneshot::detect_languages(
-                &directory,
-                &config,
-                &theme,
-                venv.as_deref().map(Path::new),
-            );
             // The prompt may have stopped waiting.
-            let _ = answer.send(languages);
+            let _ = answer.send(oneshot::scan_project(&directory, mode));
         });
-        let Ok(languages) = detected.recv_timeout(Duration::from_millis(link::cold_timeout_ms()))
-        else {
+        let Ok(project) = scanned.recv_timeout(budget) else {
             return Plan::Nothing;
         };
-        let response = Response::Language { languages };
+        let response = Response::Language {
+            languages: self.probe_versions(&project, deadline),
+        };
         if self.render_response(&response, MIDDLE, "").is_empty() {
             Plan::Nothing
         } else {
             Plan::Detected(response)
         }
+    }
+
+    /// `project`'s languages to display, their versions probed until
+    /// `deadline`. A probe that ran into it is left out of this shell's
+    /// prompts for a while (see [`super::slow_probes`]), or every one of them
+    /// would take the whole budget.
+    fn probe_versions(
+        &self,
+        project: &oneshot::ScannedProject,
+        deadline: Option<Instant>,
+    ) -> Vec<LanguageInfo> {
+        let key = InstantPromptCache::cache_key(&project.root);
+        let scope = self.reader.scope.label();
+        let unprobed = self
+            .slow_probes
+            .borrow()
+            .recent(&key, scope, link::now_secs());
+        let venv = resolve_python_venv(&project.root, self.reader.venv.as_deref().map(Path::new));
+        let request = DisplayRequest::new(&project.detected, self.theme, &self.config.language)
+            .with_cwd(Some(&project.root))
+            .with_venv(venv.as_ref())
+            .with_probe_deadline(deadline)
+            .with_unprobed(&unprobed);
+        let languages = display_info(&request, Versions::Probe).unwrap_or_default();
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            let overran = languages
+                .iter()
+                .filter(|language| language.version.is_none())
+                .map(|language| language.name.as_str())
+                .filter(|name| !unprobed.iter().any(|skipped| skipped == name));
+            self.slow_probes
+                .borrow_mut()
+                .note(&key, scope, overran, link::now_secs());
+        }
+        languages
     }
 
     /// `__gpy_segment_language`: the cached entry, with a background

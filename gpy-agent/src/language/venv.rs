@@ -140,7 +140,9 @@ fn memoized_binary_version(
     }) else {
         return Ok(None);
     };
-    VENV_BINARY_MEMO.lookup_or_probe(&key, policy, || detect_python_binary_version(python))
+    VENV_BINARY_MEMO.lookup_or_probe(&key, policy, || {
+        detect_python_binary_version(python, policy.deadline())
+    })
 }
 
 /// Most venv interpreters whose probed version is remembered.

@@ -1,17 +1,19 @@
 //! Oneshot request handling without the background agent (CLI non-daemon mode).
 
 use crate::Result;
+use crate::config::types::DetectionMode;
 use crate::config::{Config, loader::load_config};
 use crate::formatter::{
     DirectoryEnv, Format, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
 };
 use crate::ipc::{LanguageInfo, Response};
+use crate::language::DetectedLanguage;
 use crate::language::detector::Detector;
 use crate::language::display::background_display_info;
 use crate::template::{Color, Palette};
 use crate::theme::{ThemeConfig, load::load_theme};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The kind of oneshot request; serializes as `snake_case` (`"git_status"`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,32 +221,45 @@ fn language_response(
     config: &Config,
     theme: &ThemeConfig,
 ) -> Option<Response> {
-    let languages = detect_languages(Path::new(&request.path), config, theme, None);
+    let languages = detect_languages(Path::new(&request.path), config, theme);
     (!languages.is_empty()).then_some(Response::Language { languages })
 }
 
 /// The display entries of the project holding `path`, detected and probed in
 /// this process as the agent's language handler would for a shell
-/// forwarding `forwarded_venv`: a bounded detection, then one version probe
+/// forwarding no virtualenv: a bounded detection, then one version probe
 /// per language shown when `language.show_versions` is on, each bounded by
 /// its own timeout. Empty when the language segment is off or nothing is
 /// detected.
-pub(crate) fn detect_languages(
-    path: &Path,
-    config: &Config,
-    theme: &ThemeConfig,
-    forwarded_venv: Option<&Path>,
-) -> Vec<LanguageInfo> {
+fn detect_languages(path: &Path, config: &Config, theme: &ThemeConfig) -> Vec<LanguageInfo> {
     if !config.segment_enabled("language") {
         return Vec::new();
     }
-    // Resolve the project root like the agent's lang handler so answers match.
-    let root = crate::language::project_root(path).into_path();
-    let detected = Detector::detect_directory_bounded(&root, config.language.detection_mode);
-    if detected.is_empty() {
+    let project = scan_project(path, config.language.detection_mode);
+    if project.detected.is_empty() {
         return Vec::new();
     }
-    background_display_info(&detected, theme, &config.language, &root, forwarded_venv)
+    background_display_info(
+        &project.detected,
+        theme,
+        &config.language,
+        &project.root,
+        None,
+    )
+}
+
+/// A project and the languages detected in it, without versions.
+pub(crate) struct ScannedProject {
+    pub(crate) root: PathBuf,
+    pub(crate) detected: Vec<DetectedLanguage>,
+}
+
+/// Scan the project holding `path`, whose root is resolved like the agent's
+/// language handler does, so the answers match. Starts no process.
+pub(crate) fn scan_project(path: &Path, mode: DetectionMode) -> ScannedProject {
+    let root = crate::language::project_root(path).into_path();
+    let detected = Detector::detect_directory_bounded(&root, mode);
+    ScannedProject { root, detected }
 }
 
 /// The output for a language request with nothing to show.
