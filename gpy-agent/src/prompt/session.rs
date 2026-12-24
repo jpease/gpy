@@ -76,8 +76,8 @@ pub(super) struct Shell<'a> {
 pub(super) struct Session {
     path: Option<PathBuf>,
     state: State,
-    /// The bytes this shell's state file held when it was loaded; an
-    /// unchanged state is not written back.
+    /// The bytes this shell's state file holds; an unchanged state is not
+    /// written back.
     stored: Option<Vec<u8>>,
     /// The shell's first prompt, or the agent asked for a reload: script
     /// segments are due and their circuit breakers reset.
@@ -139,6 +139,15 @@ impl Session {
             if reregister {
                 session.state.registered = false;
                 session.state.workspace.clear();
+                // A prompt killed during the render never reaches `finish`,
+                // and the flag is gone: the file must say so now. Not on a
+                // first prompt, which a session file would make the second.
+                if !first
+                    && let Some(path) = &session.path
+                    && let Some(bytes) = store(path, &session.state, session.stored.as_deref())
+                {
+                    session.stored = Some(bytes);
+                }
             }
             let reload = take(&flags.with_extension("reload"));
             session.reload |= reload;
@@ -175,7 +184,7 @@ impl Session {
         refresh_trees(shell.name, &mut self.state);
         self.show_warnings();
         if let Some(path) = &self.path {
-            store(path, &self.state, self.stored.as_deref());
+            let _ = store(path, &self.state, self.stored.as_deref());
         }
     }
 
@@ -439,17 +448,16 @@ fn load(path: &Path) -> Option<(State, Vec<u8>)> {
 }
 
 /// Write `state` to `path`, unless it encodes to the `stored` bytes the file
-/// held when it was loaded: a prompt that changed nothing (most of them)
-/// would otherwise truncate and rewrite the file, the largest cost in the
-/// user-space time of `gpy prompt`.
-fn store(path: &Path, state: &State, stored: Option<&[u8]>) {
-    let Ok(bytes) = serde_json::to_vec(state) else {
-        return;
-    };
+/// holds: a prompt that changed nothing (most of them) would otherwise
+/// truncate and rewrite the file, the largest cost in the user-space time of
+/// `gpy prompt`. The bytes written, when the file now holds them.
+fn store(path: &Path, state: &State, stored: Option<&[u8]>) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(state).ok()?;
     if stored == Some(bytes.as_slice()) {
-        return;
+        return None;
     }
-    let _ = super::link::write_private(path, &bytes);
+    super::link::write_private(path, &bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -507,6 +515,59 @@ mod tests {
         session.state.checked_at += 1;
         store(&path, &session.state, session.stored.as_deref());
         assert!(path.exists(), "a changed state is written");
+    }
+
+    /// A registered shell in `/work` whose agent then asked it to register
+    /// again; the session the prompt that took the flag opened.
+    fn reregistering(root: &Path, pid: u32) -> Session {
+        assert!(prompt(root, pid, "shell"));
+        let (mut session, _) = Session::open_in(Some(root), pid, "shell");
+        session.state.registered = true;
+        "/work".clone_into(&mut session.state.workspace);
+        store(
+            session.path.as_deref().expect("a session path"),
+            &session.state,
+            session.stored.as_deref(),
+        );
+        let shells = root.join("shells");
+        std::fs::create_dir_all(&shells).expect("mkdir shells");
+        std::fs::write(shells.join(format!("{pid}.reregister")), "").expect("write the flag");
+        Session::open_in(Some(root), pid, "shell").0
+    }
+
+    /// A prompt killed after it took the `.reregister` flag (Ctrl-C during a
+    /// slow render) never reaches `finish`: the next prompt must still find
+    /// the shell unregistered.
+    #[test]
+    fn an_interrupted_prompt_keeps_the_reregistration_due() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let pid = std::process::id();
+        drop(reregistering(root.path(), pid));
+
+        let (session, first) = Session::open_in(Some(root.path()), pid, "shell");
+        assert!(!first);
+        assert!(!session.state.registered, "the registration is still due");
+        assert_eq!(session.state.workspace, "");
+    }
+
+    /// Registering again in the same directory gives the state the bytes it
+    /// had before the flag: it must reach the file all the same, or the
+    /// shell registers at every prompt.
+    #[test]
+    fn a_reregistration_in_the_same_directory_is_stored() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let pid = std::process::id();
+        let mut session = reregistering(root.path(), pid);
+        session.state.registered = true;
+        "/work".clone_into(&mut session.state.workspace);
+        store(
+            session.path.as_deref().expect("a session path"),
+            &session.state,
+            session.stored.as_deref(),
+        );
+
+        let (session, _) = Session::open_in(Some(root.path()), pid, "shell");
+        assert!(session.state.registered, "the registration is kept");
     }
 
     /// `exec` keeps the PID but loads the integration again, with a new

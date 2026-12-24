@@ -74,7 +74,7 @@ fn refused_workspace_keeps_the_registration() {
 
 /// The agent's `.reregister` flag (written before its SIGURG doorbell)
 /// makes the next prompt register again, even without a `cd`, and is
-/// consumed.
+/// consumed: the prompt after that one sends nothing.
 #[test]
 #[serial]
 fn reregister_flag_registers_again() {
@@ -89,8 +89,9 @@ fn reregister_flag_registers_again() {
     );
     std::fs::write(&flag, "").expect("write the reregister flag");
     shell.prompt(&a, &[]);
-    assert_eq!(agent.ops(), [op("register", &a), op("register", &a)]);
     assert!(!flag.exists(), "the flag is consumed");
+    shell.prompt(&a, &[]);
+    assert_eq!(agent.ops(), [op("register", &a), op("register", &a)]);
 }
 
 /// `GPY_AGENT_ENABLED` follows the one `GPY_*` flag rule, which ignores
