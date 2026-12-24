@@ -17,6 +17,7 @@ mod cache;
 mod depth;
 mod harness;
 mod injection;
+mod language;
 mod late;
 mod registration;
 mod scripts;

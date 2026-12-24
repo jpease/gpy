@@ -20,10 +20,30 @@ pub(super) fn variant_suffix(base: &str, place: Place) -> String {
     suffix
 }
 
-/// Whether the agent's language presence marker exists under `key`.
-pub(super) fn lang_marker_present(key: &Path, dialect: Dialect) -> bool {
-    InstantPromptCache::lang_marker_for_dir(key, dialect.prompt_dialect())
-        .is_ok_and(|path| path.is_file())
+/// What the instant cache says about a project's language segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Presence {
+    /// Never answered: the agent has no entry here yet.
+    Unknown,
+    /// Answered with nothing to draw; `stale` past the shell-side TTL.
+    Absent { stale: bool },
+    /// Entries to draw.
+    Present,
+}
+
+/// Whether the agent's language entries under `key` draw anything. The
+/// position-free entry stands for all of them: whether there is something to
+/// draw depends neither on the position nor on the previous background.
+pub(super) fn language_presence(key: &Path, dialect: Dialect) -> Presence {
+    let answered = InstantPromptCache::lang_marker_for_dir(key, dialect.prompt_dialect())
+        .is_ok_and(|path| path.is_file());
+    if !answered {
+        return Presence::Unknown;
+    }
+    match read_entry(key, "lang", "", "lang", dialect) {
+        Some(entry) if entry.text.is_empty() => Presence::Absent { stale: entry.stale },
+        _ => Presence::Present,
+    }
 }
 
 /// One instant-cache read (`__gpy_read_instant_cache`).

@@ -31,7 +31,7 @@ use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
 use crate::theme::ThemeConfig;
 use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
-use entry::{lang_marker_present, read_entry, variant_suffix};
+use entry::{Presence, language_presence, read_entry, variant_suffix};
 use link::{Link, Reply};
 use phases::Phases;
 use pill::Place;
@@ -425,14 +425,18 @@ impl Render<'_> {
             // Drawn from the cache, the agent or, when it is off, down or
             // refuses, the in-process oneshot.
             "git" => self.git_root.is_some(),
+            // The agent alone decides what has a language; its answer, "none"
+            // included, is cached, so a directory costs a request per TTL.
             "language" => {
-                if !self.phases.time("lang_detect", || lang_detect(&self.pwd)) {
-                    return false;
-                }
-                let present = self
-                    .lang_key()
-                    .is_some_and(|key| lang_marker_present(&key, self.dialect));
-                if !present {
+                let presence = self.phases.time("lang_presence", || {
+                    self.lang_key().map_or(Presence::Unknown, |key| {
+                        language_presence(&key, self.dialect)
+                    })
+                });
+                if matches!(
+                    presence,
+                    Presence::Unknown | Presence::Absent { stale: true }
+                ) {
                     self.refresh(
                         "lang",
                         "lang",
@@ -444,7 +448,7 @@ impl Render<'_> {
                         "",
                     );
                 }
-                present
+                matches!(presence, Presence::Present)
             }
             _ => self
                 .scripts
@@ -768,18 +772,6 @@ impl Render<'_> {
             .render(response, &ctx)
             .unwrap_or_default()
     }
-}
-
-/// `__gpy_segment_language_detect`: a `.git` or a language marker file in
-/// `$PWD` or an ancestor (the logical path, walked by string).
-fn lang_detect(pwd: &Path) -> bool {
-    let markers = crate::language::metadata::marker_file_names();
-    if markers.is_empty() {
-        return true;
-    }
-    pwd.ancestors().any(|dir| {
-        dir.join(".git").exists() || markers.iter().any(|marker| dir.join(marker).is_file())
-    })
 }
 
 /// `__gpy_forwarded_venv_into`: `$VIRTUAL_ENV`, else a non-base conda prefix.
