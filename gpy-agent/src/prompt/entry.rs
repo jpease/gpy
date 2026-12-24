@@ -4,7 +4,7 @@ use super::Dialect;
 use super::link;
 use super::pill::Place;
 use crate::cache::InstantPromptCache;
-use crate::cache::instant_prompt::LangScope;
+use crate::cache::instant_prompt::{LANG_MARKER_EMPTY, LangScope};
 use crate::env_config::{GIT_INSTANT_CACHE_TTL_SECONDS, LANGUAGE_CACHE_TTL_SECONDS};
 use std::path::Path;
 
@@ -43,20 +43,55 @@ impl Presence {
 }
 
 /// Whether the agent's language entries under `key` for the readers in
-/// `scope` draw anything. The position-free entry stands for all of them:
-/// whether there is something to draw depends neither on the position nor on
-/// the previous background.
+/// `scope` draw anything, from the presence marker the agent writes with
+/// them: one small read, whichever positions and `prev_bg` contexts exist.
+/// A marker saying [`LANG_MARKER_EMPTY`] is "nothing to draw"; any other,
+/// the empty file of an older agent included, is "present". Its mtime is
+/// the answer's age.
 pub(super) fn language_presence(key: &Path, scope: &LangScope, dialect: Dialect) -> Presence {
-    let answered = InstantPromptCache::lang_marker_for_dir(key, scope, dialect.prompt_dialect())
-        .is_ok_and(|path| path.is_file());
-    if !answered {
+    use std::io::Read as _;
+
+    let Some(marker) =
+        InstantPromptCache::lang_marker_for_dir(key, scope, dialect.prompt_dialect())
+            .ok()
+            .and_then(|path| std::fs::File::open(path).ok())
+    else {
         return Presence::Unknown;
+    };
+    let Some(modified) = marker
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| metadata.modified().ok())
+    else {
+        return Presence::Unknown;
+    };
+    let stale = modified.is_some_and(|at| is_stale(at, LANGUAGE_CACHE_TTL_SECONDS.count()));
+    // Capped: no body that means anything is longer.
+    let mut body = String::new();
+    let _ = marker.take(MARKER_READ_CAP).read_to_string(&mut body);
+    if body == LANG_MARKER_EMPTY {
+        Presence::Absent { stale }
+    } else {
+        Presence::Present { stale }
     }
-    match read_entry(key, "lang", "", "lang", scope, dialect) {
-        Some(entry) if entry.text.is_empty() => Presence::Absent { stale: entry.stale },
-        Some(entry) => Presence::Present { stale: entry.stale },
-        None => Presence::Present { stale: false },
-    }
+}
+
+/// Bytes read of a presence marker.
+const MARKER_READ_CAP: u64 = 16;
+
+/// Whether a file modified at `modified` is older than `ttl_seconds`, or
+/// stamped in the future.
+fn is_stale(modified: std::time::SystemTime, ttl_seconds: u64) -> bool {
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .is_ok_and(|at| {
+            !link::is_recent(
+                at.as_secs().into(),
+                link::now_secs().into(),
+                ttl_seconds.into(),
+            )
+        })
 }
 
 /// One instant-cache read (`__gpy_read_instant_cache`).
@@ -105,9 +140,7 @@ pub(super) fn read_entry(
     };
     let stale = metadata
         .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|m| !link::is_recent(m.as_secs().into(), link::now_secs().into(), ttl.into()));
+        .is_ok_and(|modified| is_stale(modified, ttl));
     let text = std::fs::read_to_string(&path).ok()?;
     Some(Entry {
         text: text.trim_end_matches('\n').to_owned(),

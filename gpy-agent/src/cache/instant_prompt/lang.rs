@@ -24,6 +24,12 @@ use std::path::{Path, PathBuf};
 /// shell-side TTL and asks again, which records it again.
 pub(super) const MAX_VENVS_PER_KEY: usize = 8;
 
+/// Body of a presence marker whose entries draw nothing: the prompt then
+/// leaves the segment out before it places the others, so their caps fit.
+/// Any other body, the empty one an older agent wrote included, means there
+/// is something to draw.
+pub const LANG_MARKER_EMPTY: &str = "empty";
+
 /// The readers a language write renders for.
 #[derive(Debug, Clone, Copy)]
 pub enum LanguageReaders<'a> {
@@ -85,18 +91,24 @@ impl InstantPromptCache {
     }
 
     /// Keep the language presence marker beside `key`'s entries for `scope`
-    /// in every dialect, through `gate` like the entries; the marker never
-    /// changes content, so it never rings a shell. A failed write is logged:
-    /// the prompt then omits the segment until the next write.
+    /// in every dialect, through `gate` like the entries: empty when
+    /// `drew_text` (some entry just rendered has text), else
+    /// [`LANG_MARKER_EMPTY`]. Its change never rings a shell by itself: it
+    /// changes only with the entries, whose change does. Written like any
+    /// entry, so an unchanged marker still gets a new mtime, which is what
+    /// the prompt reads the answer's age from. A failed write is logged: the
+    /// prompt then omits the segment until the next write.
     pub(super) fn write_lang_markers(
         &self,
         key: &str,
         scope: &LangScope,
+        drew_text: bool,
         gate: Option<&WriteGate<'_>>,
     ) {
         let token = scope.token(PRESENCE_TOKEN);
+        let body = if drew_text { "" } else { LANG_MARKER_EMPTY };
         for dialect in PromptDialect::ALL {
-            if let Err(e) = self.write_cache_file(&lang_marker(key, &token, dialect), "", gate) {
+            if let Err(e) = self.write_cache_file(&lang_marker(key, &token, dialect), body, gate) {
                 debug_log!(
                     "cache",
                     "Could not write instant cache presence marker: {e}"

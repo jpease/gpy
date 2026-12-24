@@ -35,7 +35,7 @@ pub use epoch::{CachedDetection, CachedStatus};
 use epoch::{GitRendering, RenderEpoch, WriteGate};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
-pub use lang::LanguageReaders;
+pub use lang::{LANG_MARKER_EMPTY, LanguageReaders};
 pub use name::LangScope;
 use name::{
     CacheFileName, CacheKind, NO_PREV_BG_TOKEN, SEGMENT_POSITIONS, parse_cache_file_name,
@@ -415,6 +415,9 @@ impl InstantPromptCache {
     ) -> Result<bool> {
         let mut wrote_any = false;
         let mut on_disk = false;
+        // By the prompts rendered, written or not: a selection that draws no
+        // pill (no language, or none with a version) renders to no text.
+        let mut drew_text = false;
         let mut first_err = None;
         for context in self.known_contexts(key, prev_bg) {
             let token = scope.token(&prev_bg_token(context.as_deref()));
@@ -437,6 +440,7 @@ impl InstantPromptCache {
                     }
                 };
                 for (dialect, prompt) in prompts {
+                    drew_text |= !prompt.is_empty();
                     let name = CacheFileName {
                         key,
                         kind,
@@ -457,7 +461,7 @@ impl InstantPromptCache {
             }
         }
         if on_disk && kind == CacheKind::Lang {
-            self.write_lang_markers(key, scope, gate);
+            self.write_lang_markers(key, scope, drew_text, gate);
         }
         match first_err {
             Some(e) if !wrote_any => Err(e),

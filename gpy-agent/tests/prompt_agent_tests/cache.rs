@@ -280,6 +280,114 @@ fn language_under_a_chunked_cache_key_is_drawn() {
     );
 }
 
+/// What the agent leaves for a project with no language to draw: empty
+/// entries, here the one a last segment reads, and a marker saying so.
+fn nothing_to_draw(shell: &Shell, project: &Path, variant: &str) -> PathBuf {
+    write_entry(&shell.cache_file(project, variant, None), "");
+    let marker = shell.lang_marker(project);
+    write_entry(&marker, "empty");
+    marker
+}
+
+/// A shell's config with `segments` and `extra` TOML after it.
+fn configure(shell: &Shell, segments: &str, extra: &str) {
+    shell
+        .sandbox
+        .env
+        .write_config(&format!(
+            "[agent]\nenabled = true\n\n[agent.supervisor]\nenabled = false\n\n\
+             [language]\nshow_versions = false\n\n\
+             [ui]\ntheme = \"default\"\nenabled_segments = [{segments}]\n{extra}"
+        ))
+        .expect("write config");
+}
+
+/// A language segment with nothing to draw takes no place: the directory
+/// before it closes as the last pill, and the one after it opens as the
+/// first, exactly as with `language` not listed (#273).
+#[test]
+#[serial]
+fn an_empty_language_segment_leaves_its_neighbours_their_caps() {
+    let shell = Shell::new(r#""directory""#);
+    let project = deep_project(&shell);
+    let alone = shell.prompt(&project, &[]).stdout;
+    // An agent has the refresh of a stale answer; none is expected here.
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+
+    configure(&shell, r#""directory", "language""#, "");
+    nothing_to_draw(&shell, &project, "lang_last");
+    assert_eq!(shell.prompt(&project, &[]).stdout, alone, "language last");
+
+    configure(&shell, r#""language", "directory""#, "");
+    nothing_to_draw(&shell, &project, "lang_first");
+    let first = shell.prompt(&project, &[]).stdout;
+    assert_eq!(first, alone, "language first");
+    assert!(!first.contains('\u{e0ba}'), "opening cap drawn: {first}");
+    assert!(
+        agent.with_op("lang").is_empty(),
+        "a fresh answer needs no request: {:?}",
+        agent.requests()
+    );
+}
+
+/// "Nothing to draw" is asked again once it is older than the TTL: a
+/// language added later would otherwise never be noticed, since nothing
+/// reads the entries of a segment that is left out.
+#[test]
+#[serial]
+fn a_stale_empty_language_answer_is_asked_again() {
+    let shell = Shell::new(r#""directory", "language""#);
+    let project = deep_project(&shell);
+    let marker = nothing_to_draw(&shell, &project, "lang_last");
+    backdate(&marker);
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+
+    shell.prompt(&project, &[("GPY_LANGUAGE_CACHE_TTL_SECONDS", "5")]);
+
+    agent.wait_for_op("lang");
+}
+
+/// A repository under `git.skip_paths` draws no git segment, so it takes no
+/// place either: the prompt is the one drawn with `git` not listed (#273).
+#[test]
+#[serial]
+fn a_skipped_repository_draws_as_if_git_were_not_listed() {
+    let shell = Shell::new(r#""directory""#);
+    let repo = TestRepo::new().with_initial_commit();
+    let root = std::fs::canonicalize(repo.path()).expect("canonical repository");
+    let off = [("GPY_AGENT_ENABLED", "0")];
+    let unlisted = shell.prompt(&root, &off).stdout;
+
+    configure(
+        &shell,
+        r#""directory", "git""#,
+        &format!("\n[git]\nskip_paths = [\"{}\"]\n", root.display()),
+    );
+    let skipped = shell.prompt(&root, &off).stdout;
+
+    assert_eq!(skipped, unlisted);
+    assert!(!skipped.contains("main"), "git drawn: {skipped}");
+}
+
+/// `directory` with no `format` draws nothing, so git after it is the first
+/// pill and has no opening cap (#273).
+#[test]
+#[serial]
+fn a_segment_without_a_format_takes_no_place() {
+    let theme = "extends = \"default\"\nunset = [\"segments.directory.format\"]\n";
+    let shell = Shell::with_theme(r#""directory", "git""#, "bare", Some(theme));
+    let repo = TestRepo::new().with_initial_commit();
+
+    let run = shell.prompt(repo.path(), &[("GPY_AGENT_ENABLED", "0")]);
+
+    assert!(run.stdout.contains("main"), "no git: {}", run.stdout);
+    assert!(
+        !run.stdout.contains('\u{e0ba}'),
+        "opening cap on the first pill: {}",
+        run.stdout
+    );
+}
+
 /// Language never waits: a `.none` fallback is drawn as is and a refresh
 /// for the real `prev_bg` goes out in the background (long bucket names
 /// hash their throttle stamp).

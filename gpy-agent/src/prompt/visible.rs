@@ -36,19 +36,31 @@ pub(super) struct Memo {
 impl Render<'_> {
     /// `__gpy_segment_would_render`: detect, then omit.
     pub(super) fn would_render(&self, segment: &str) -> bool {
+        let segments = &self.theme.segments;
         match segment {
-            "directory" => true,
+            // Without a `format` a templated segment draws nothing.
+            "directory" => segments.directory.format.is_some(),
             // A template that rendered to nothing hides the segment; a
             // missing or failed one leaves the local pill.
             "clock" => self.clock_template() != Some(""),
             "status" => self.status_template() != Some(""),
-            "duration" => self
-                .args
-                .duration_ms
-                .is_some_and(|ms| ms >= self.duration_threshold()),
+            "duration" => {
+                segments.duration.format.is_some()
+                    && self
+                        .args
+                        .duration_ms
+                        .is_some_and(|ms| ms >= self.duration_threshold())
+            }
             // Drawn from the cache, the agent or, when it is off, down or
-            // refuses, the in-process oneshot.
-            "git" => self.git_root.is_some(),
+            // refuses, the in-process oneshot; never for a repository
+            // `git.skip_paths` excludes, which all three leave empty.
+            "git" => {
+                segments.git.format.is_some()
+                    && self
+                        .git_root
+                        .as_deref()
+                        .is_some_and(|root| self.config.git_enabled_for(root))
+            }
             "language" => self.would_render_language(),
             _ => self
                 .scripts
