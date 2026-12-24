@@ -150,7 +150,6 @@ const VENV_MEMO_CAPACITY: usize = 256;
 mod tests {
 
     use super::*;
-    use std::time::SystemTime;
 
     /// Version under [`ProbePolicy::Spawn`], without the cold-version error.
     trait VersionExt {

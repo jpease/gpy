@@ -92,6 +92,7 @@ fn refreshes(log: &CallLog, root: &Path) -> usize {
 }
 
 /// The watch and unwatch calls made since the log was last cleared, clearing it.
+#[cfg(unix)]
 fn take_arming_calls(log: &CallLog) -> Vec<String> {
     let mut calls = std::mem::take(&mut *log.lock().expect("call log"));
     calls.retain(|call| !call.starts_with("refresh "));

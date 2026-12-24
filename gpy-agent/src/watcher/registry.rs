@@ -212,7 +212,7 @@ impl WatchRegistry {
     }
 
     /// How many config and reload spellings are registered.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn registered_reload_count(&self) -> usize {
         let config_paths = self.config_paths.read_or_recover().len();
         config_paths.saturating_add(self.reload_paths.read_or_recover().len())
