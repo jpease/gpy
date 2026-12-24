@@ -346,6 +346,7 @@ fn common_gitdir_significance_covers_shared_state_only() {
         "refs/stash",
         "packed-refs",
         "config",
+        "reftable/tables.list",
     ];
     for rel in shared {
         assert!(
@@ -365,6 +366,9 @@ fn common_gitdir_significance_covers_shared_state_only() {
         "worktrees/other/HEAD",
         "worktrees/other/index",
         "worktrees/other/refs/bisect/bad",
+        "worktrees/other/reftable/tables.list",
+        "reftable/0x1-0x2-ab.ref",
+        "reftable/tables.list.lock",
         "objects/ab/cdef",
         "logs/HEAD",
         "refs/tags/v1.0.0",

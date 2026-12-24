@@ -32,6 +32,73 @@ fn common_remote_ref_change_outside_worktree_refreshes_linked_worktree() {
     );
 }
 
+/// Reftable's atomically replaced manifest must reach a linked-only subscriber.
+#[test]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn common_reftable_ref_change_refreshes_linked_worktree() {
+    let temp = tempdir().expect("create temp dir");
+    let base = fs::canonicalize(temp.path()).unwrap();
+    let main = base.join("main");
+    fs::create_dir_all(&main).unwrap();
+    let initialized = git_helpers::git_output(
+        &main,
+        &["init", "-q", "-b", "main", "--ref-format=reftable"],
+    );
+    if !initialized.status.success() {
+        let stderr = String::from_utf8_lossy(&initialized.stderr);
+        assert!(
+            stderr.contains("unknown option") || stderr.contains("unknown ref storage format"),
+            "reftable init failed unexpectedly: {stderr}"
+        );
+        eprintln!("SKIP: installed Git does not support reftable: {stderr}");
+        return;
+    }
+    git(&main, &["config", "core.fsmonitor", "false"]);
+    git(&main, &["commit", "--allow-empty", "-qm", "seed"]);
+    let seed = rev_parse(&main, "HEAD");
+    git(&main, &["update-ref", "refs/remotes/origin/main", &seed]);
+    git(&main, &["commit", "--allow-empty", "-qm", "advance"]);
+    let advanced = rev_parse(&main, "HEAD");
+    let linked = base.join("linked");
+    git(
+        &main,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    );
+    git(&linked, &["config", "branch.linked.remote", "."]);
+    git(
+        &linked,
+        &["config", "branch.linked.merge", "refs/remotes/origin/main"],
+    );
+    assert!(main.join(".git/reftable/tables.list").is_file());
+
+    let (watcher, events) = recording_watcher();
+    let linked_pid = std::process::id();
+    watcher.attach_client(linked_pid, &linked).unwrap();
+    arm_watch(&events, &[&linked]);
+    git(
+        &main,
+        &["update-ref", "refs/remotes/origin/main", &advanced],
+    );
+    assert!(
+        wait_for_repo(&events, &linked, Duration::from_secs(20)),
+        "shared reftable transaction must refresh a linked-only subscriber"
+    );
+
+    watcher.attach_client(linked_pid + 1, &main).unwrap();
+    arm_watch(&events, &[&linked, &main]);
+    git(&main, &["update-ref", "refs/remotes/origin/main", &seed]);
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
+    assert!(wait_for_repo(&events, &main, Duration::from_secs(20)));
+    watcher.unregister_client(linked_pid + 1);
+    arm_watch(&events, &[&linked]);
+    git(
+        &main,
+        &["update-ref", "refs/remotes/origin/main", &advanced],
+    );
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
+    assert_eq!(wake_count(&events, &main), 0);
+}
+
 /// An upstream config change in the main checkout refreshes the linked worktree.
 #[test]
 #[serial_test::file_serial(watcher_fsevents_bootstrap)]

@@ -38,8 +38,10 @@ pub(super) fn acquire_common_dir_watches<T: WatchTarget>(
 
 /// Watch `<common>` shallow (`packed-refs`, `config`; a directory watch
 /// survives git's lock-then-rename) and `<common>/refs` recursive (covers a
-/// future `remotes/`). Never recursive over `<common>`: the poll backend
-/// would stat-walk `objects/**`. Already-covered paths are skipped.
+/// future `remotes/`), plus `reftable` shallowly for manifest replacement.
+/// Never recursive over `<common>`: the poll backend would stat-walk
+/// `objects/**`. Already-covered paths are skipped. Optional subdirectories
+/// absent at registration are picked up when the common watch is re-armed.
 fn arm_common_dir(w: &mut impl WatchTarget, common_dir: &Path) -> ArmedWatches {
     let mut armed = Vec::new();
 
@@ -60,17 +62,27 @@ fn arm_common_dir(w: &mut impl WatchTarget, common_dir: &Path) -> ArmedWatches {
         armed.push((common_dir.to_path_buf(), WatchMode::Shallow));
     }
 
-    let refs_dir = common_dir.join("refs");
-    if refs_dir.is_dir() && !w.covers(&refs_dir) {
-        if let Err(e) = w.watch(&refs_dir) {
+    for (name, mode) in [
+        ("refs", WatchMode::Recursive),
+        ("reftable", WatchMode::Shallow),
+    ] {
+        let directory = common_dir.join(name);
+        if !directory.is_dir() || w.covers(&directory) {
+            continue;
+        }
+        let result = match mode {
+            WatchMode::Recursive => w.watch(&directory),
+            WatchMode::Shallow => w.watch_shallow(&directory),
+        };
+        if let Err(e) = result {
             debug_log!(
                 "watcher",
-                "Watch of common refs {} failed ({}); shared ref changes may be missed",
-                refs_dir.display(),
+                "Watch of common metadata {} failed ({}); shared changes may be missed",
+                directory.display(),
                 e
             );
         } else {
-            armed.push((refs_dir, WatchMode::Recursive));
+            armed.push((directory, mode));
         }
     }
 
@@ -137,5 +149,38 @@ pub(super) fn release_common_dir_watches<T: WatchTarget>(
         if let Some(entry) = guard.get_mut(&common_dir) {
             entry.armed = armed;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watcher::multi_repo::tests::{no_fault, recording_watcher, test_registry};
+
+    #[test]
+    fn common_subdirectories_are_watched_without_walking_objects() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = std::fs::canonicalize(temp.path()).unwrap();
+        for name in ["refs", "reftable", "objects"] {
+            std::fs::create_dir_all(common.join(name)).unwrap();
+        }
+        let watcher = recording_watcher(test_registry(true), no_fault());
+        let mut guard = watcher.watcher.lock().unwrap();
+        let target = guard.as_mut().unwrap();
+        let armed = arm_common_dir(target, &common);
+        assert_eq!(
+            armed,
+            vec![
+                (common.clone(), WatchMode::Shallow),
+                (common.join("refs"), WatchMode::Recursive),
+                (common.join("reftable"), WatchMode::Shallow),
+            ]
+        );
+        for (path, mode) in armed {
+            unwatch_logged(target, &path, mode);
+        }
+        assert!(!target.covers(&common.join("refs")));
+        target.watch(&common).unwrap();
+        assert_eq!(arm_common_dir(target, &common), Vec::new());
     }
 }
