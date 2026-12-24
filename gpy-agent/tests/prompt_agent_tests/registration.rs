@@ -1,7 +1,10 @@
 //! Registration as `gpy prompt` keeps it: a `workspace` reply saying the
 //! agent no longer knows the shell, or the agent's `.reregister` flag,
-//! makes the prompt register again; a refused directory does not.
+//! makes the prompt register again; a refused directory does not. A
+//! repository that appears or goes around a shell that stays put is told to
+//! the agent as a `cd` is.
 
+use crate::common::git::git_init;
 use crate::harness::{Answer, ScriptedAgent, Shell, ack, field};
 use serial_test::serial;
 use std::path::PathBuf;
@@ -65,10 +68,70 @@ fn refused_workspace_keeps_the_registration() {
     shell.prompt(&a, &[]);
     shell.prompt(&b, &[]);
     shell.prompt(&b, &[]);
+    git_init(&b);
+    shell.prompt(&b, &[]);
     assert_eq!(
         agent.ops(),
         [op("register", &a), op("workspace", &b)],
-        "a refusal neither re-registers nor repeats"
+        "a refusal neither re-registers nor repeats, also once it holds a repository"
+    );
+}
+
+/// `git init` where the shell already is: the next prompt tells the agent
+/// the directory again, so it starts watching the repository; the one after
+/// sends nothing. The same when the repository goes away.
+#[test]
+#[serial]
+fn git_init_in_place_sends_the_workspace_again() {
+    let (shell, a, _) = shell_with_dirs();
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+    shell.prompt(&a, &[]);
+    git_init(&a);
+    shell.prompt(&a, &[]);
+    shell.prompt(&a, &[]);
+    assert_eq!(
+        agent.ops(),
+        [op("register", &a), op("workspace", &a)],
+        "a new repository is reported once"
+    );
+    std::fs::rename(a.join(".git"), a.join("dot-git")).expect("move .git away");
+    shell.prompt(&a, &[]);
+    shell.prompt(&a, &[]);
+    assert_eq!(
+        agent.ops(),
+        [op("register", &a), op("workspace", &a), op("workspace", &a)],
+        "a repository that went away is reported once"
+    );
+}
+
+/// `git init` in a subdirectory of a repository, or in a parent of a plain
+/// directory, changes the shell's git root as well.
+#[test]
+#[serial]
+fn nested_git_init_sends_the_workspace_once() {
+    let (shell, a, b) = shell_with_dirs();
+    let (inner, below) = (a.join("sub"), b.join("sub"));
+    std::fs::create_dir_all(&inner).expect("mkdir a/sub");
+    std::fs::create_dir_all(&below).expect("mkdir b/sub");
+    git_init(&a);
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+    shell.prompt(&inner, &[]);
+    git_init(&inner);
+    shell.prompt(&inner, &[]);
+    shell.prompt(&inner, &[]);
+    assert_eq!(
+        agent.ops(),
+        [op("register", &inner), op("workspace", &inner)],
+        "the inner repository is reported once"
+    );
+    shell.prompt(&below, &[]);
+    git_init(&b);
+    shell.prompt(&below, &[]);
+    shell.prompt(&below, &[]);
+    assert_eq!(
+        agent.ops().get(2..),
+        Some([op("workspace", &below), op("workspace", &below)].as_slice()),
+        "the `cd`, then the repository created above the shell"
     );
 }
 

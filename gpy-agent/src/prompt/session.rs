@@ -1,7 +1,8 @@
 //! A shell's lifecycle, kept by `gpy prompt` so the shell keeps none
 //! (#1247): the agent's `.reload` and `.reregister` flags, starting the agent
 //! with the shell's first prompt, registering, telling the agent the working
-//! directory after a `cd`, restarting an agent that died (the supervisor),
+//! directory after a `cd` and when the repository around it appears or
+//! goes, restarting an agent that died (the supervisor),
 //! the Bash that runs script segments, the warnings this shell has seen, and
 //! unregistering at exit. Its state lives in
 //! `<runtime root>/refresh-throttle/<pid>.session`; `gpy prompt <shell>
@@ -29,6 +30,12 @@ struct State {
     registered: bool,
     /// The directory the agent last accepted.
     workspace: String,
+    /// The git root `workspace` had when the agent accepted it, empty
+    /// outside a repository. The agent picks what to watch when it is told
+    /// the directory, so a root that changed under a shell that stayed put
+    /// (`git init`, a clone into `.`) is told again.
+    #[serde(default)]
+    git_root: String,
     /// A directory the agent refused; not sent again until `$PWD` changes.
     rejected: String,
     /// Epoch seconds of the last supervisor check.
@@ -139,6 +146,7 @@ impl Session {
             if reregister {
                 session.state.registered = false;
                 session.state.workspace.clear();
+                session.state.git_root.clear();
                 // A prompt killed during the render never reaches `finish`,
                 // and the flag is gone: the file must say so now. Not on a
                 // first prompt, which a session file would make the second.
@@ -175,10 +183,18 @@ impl Session {
     }
 
     /// Register, sync the workspace and supervise, show the warnings this
-    /// prompt raised, then store the state.
-    pub(super) fn finish(mut self, link: &Link, config: &Config, shell: &Shell<'_>, pwd: &str) {
+    /// prompt raised, then store the state. `git_root` is the repository
+    /// root the render found for `pwd`.
+    pub(super) fn finish(
+        mut self,
+        link: &Link,
+        config: &Config,
+        shell: &Shell<'_>,
+        pwd: &str,
+        git_root: Option<&Path>,
+    ) {
         if link.enabled() {
-            sync(link, shell, pwd, &mut self.state);
+            sync(link, shell, pwd, git_root, &mut self.state);
             supervise(link, config, &mut self.state);
         }
         refresh_trees(shell.name, &mut self.state);
@@ -291,13 +307,15 @@ fn resolve_bash() -> PathBuf {
     })
 }
 
-/// Register when not registered, else tell the agent about a new `$PWD`.
-fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, state: &mut State) {
+/// Register when not registered, else tell the agent about a new `$PWD`, or
+/// about the same one when its git root changed.
+fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, git_root: Option<&Path>, state: &mut State) {
     if !link.socket_present() {
         return;
     }
+    let root = git_root.map(Path::to_string_lossy).unwrap_or_default();
     if state.registered {
-        if state.rejected == pwd || state.workspace == pwd {
+        if state.rejected == pwd || (state.workspace == pwd && state.git_root == root) {
             return;
         }
         state.rejected.clear();
@@ -307,6 +325,7 @@ fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, state: &mut State) {
         ) {
             Reply::Text(_) => {
                 pwd.clone_into(&mut state.workspace);
+                (*root).clone_into(&mut state.git_root);
                 return;
             }
             // A refused path (e.g. /etc) keeps the registration and is not
@@ -330,6 +349,7 @@ fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, state: &mut State) {
     {
         state.registered = true;
         pwd.clone_into(&mut state.workspace);
+        (*root).clone_into(&mut state.git_root);
         state.rejected.clear();
         track_shell(shell.pid);
     }
@@ -462,7 +482,7 @@ fn store(path: &Path, state: &State, stored: Option<&[u8]>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, store};
+    use super::{Session, State, store};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -568,6 +588,20 @@ mod tests {
 
         let (session, _) = Session::open_in(Some(root.path()), pid, "shell");
         assert!(session.state.registered, "the registration is kept");
+    }
+
+    /// A session file an older `gpy` wrote has no git root: the shell stays
+    /// registered across the upgrade.
+    #[test]
+    fn a_state_without_a_git_root_keeps_its_registration() {
+        let legacy = r#"{"registered":true,"workspace":"/work","rejected":"",
+            "checked_at":7,"restarts":0,"last_duration_ms":null,"bash":null}"#;
+        let state: State = serde_json::from_str(legacy).expect("a legacy state loads");
+        assert!(state.registered);
+        assert_eq!(
+            (state.workspace.as_str(), state.git_root.as_str()),
+            ("/work", "")
+        );
     }
 
     /// `exec` keeps the PID but loads the integration again, with a new

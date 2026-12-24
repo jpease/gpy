@@ -223,6 +223,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
                 version: shell_version,
             },
             &render.pwd.to_string_lossy(),
+            render.git_root.as_deref(),
         );
     });
     phases.finish(dialect.request_shell(), render.args.pid);

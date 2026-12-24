@@ -42,7 +42,7 @@ GPY is a **two-process system** for fast, live-updating shell prompts across Fis
 - Draws every built-in segment, the prompt character and the transient line in the shell's dialect (`prompt/dialect.rs`, `prompt/pill.rs`)
 - Serves git and language segments from the instant prompt cache, asking the agent over its socket on a miss (`prompt/link.rs`), and does the `gpy-agent oneshot` work in process when the agent is disabled or unreachable
 - Runs script segments (`prompt/script.rs`) through the embedded runner `prompt/g_runner.bash`, in one Bash 4+ child per due prompt
-- Keeps the shell's lifecycle (`prompt/session.rs`): starts the agent on a shell's first prompt, registers the shell, tells the agent the working directory after a `cd`, restarts a dead agent (rate-limited and capped by `[agent.supervisor]`), consumes the agent's `.reload`/`.reregister` flags, and unregisters on `--exit`. Its state lives in `<runtime root>/refresh-throttle/<pid>.*`
+- Keeps the shell's lifecycle (`prompt/session.rs`): starts the agent on a shell's first prompt, registers the shell, tells the agent the working directory after a `cd` and when a repository appears or goes around a shell that stayed put (`git init`), restarts a dead agent (rate-limited and capped by `[agent.supervisor]`), consumes the agent's `.reload`/`.reregister` flags, and unregisters on `--exit`. Its state lives in `<runtime root>/refresh-throttle/<pid>.*`
 
 **Rust Agent** (`gpy-agent/src/`):
 - Runs as a background daemon (`gpy-agent start`)
