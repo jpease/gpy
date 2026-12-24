@@ -655,10 +655,7 @@ fn apply_rename_op(rng: &mut Rng, repo: &Path) -> (Vec<PathBuf>, String) {
             (vec![index], format!("git add {from}"))
         }
         7 => {
-            // Only a file `HEAD` lacks: one it has can then read `DD`.
-            if !git_in(repo, &["cat-file", "-e", &format!("HEAD:{from}")]) {
-                git_in(repo, &["add", "-N", "--", from]);
-            }
+            git_in(repo, &["add", "-N", "--", from]);
             (vec![index], format!("git add -N {from}"))
         }
         _ => {
@@ -702,6 +699,42 @@ fn incremental_refresh_matches_git_status_for_rename_edits() {
             assert_eq!(got, want, "seed {seed}: diverged from git after {log:#?}");
         }
     }
+}
+
+#[test]
+/// `git rm --cached f && git add -N f && rm f` reads `DD` in an ordinary
+/// record: a staged and an unstaged change, not a conflict.
+fn deleted_intent_to_add_of_a_tracked_file_is_not_a_conflict() {
+    let (_tmp, repo) = create_temp_repo();
+    let ctx = make_agent_context();
+    let config = Config::default();
+    let file = repo.join("f.txt");
+    fs::write(&file, "f\n").expect("write f.txt");
+    commit_all(&repo);
+    assert!(git_in(&repo, &["rm", "-q", "--cached", "f.txt"]));
+    assert!(git_in(&repo, &["add", "-N", "f.txt"]));
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+
+    fs::remove_file(&file).expect("remove f.txt");
+    let incremental = deliver_path(&ctx, &repo, &config, file.clone());
+    assert_eq!(
+        (
+            incremental.staged,
+            incremental.unstaged,
+            incremental.conflicts
+        ),
+        (1, 1, 0)
+    );
+    // Now from a cached `DD` entry, which the scan reports again.
+    assert_eq!(deliver_path(&ctx, &repo, &config, file), incremental);
+    assert_eq!(
+        ctx.cache.files_for_test(&repo).expect("files"),
+        oracle_files(&repo)
+    );
+
+    ctx.cache.invalidate(&repo);
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+    assert_eq!(incremental, ctx.cache.get(&repo).expect("full scan"));
 }
 
 #[test]

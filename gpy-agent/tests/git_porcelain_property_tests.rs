@@ -91,24 +91,19 @@ impl Entry {
                 untracked: true,
                 ..FileStatus::default()
             },
-            Self::Ordinary { xy, .. } | Self::Renamed { xy, .. } | Self::Unmerged { xy, .. } => {
+            Self::Unmerged { .. } => FileStatus {
+                conflicted: true,
+                ..FileStatus::default()
+            },
+            Self::Ordinary { xy, .. } | Self::Renamed { xy, .. } => {
                 let mut sides = xy.chars();
                 let x = sides.next().unwrap();
                 let y = sides.next().unwrap();
-                let conflicted =
-                    x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D');
-                if conflicted {
-                    FileStatus {
-                        conflicted: true,
-                        ..FileStatus::default()
-                    }
-                } else {
-                    FileStatus {
-                        staged: x != '.',
-                        unstaged: y != '.',
-                        intent_to_add: matches!(y, 'A' | 'R' | 'C'),
-                        ..FileStatus::default()
-                    }
+                FileStatus {
+                    staged: x != '.',
+                    unstaged: y != '.',
+                    intent_to_add: matches!(y, 'A' | 'R' | 'C'),
+                    ..FileStatus::default()
                 }
             }
         }
@@ -116,8 +111,13 @@ impl Entry {
 }
 
 fn xy_strategy() -> impl Strategy<Value = String> {
-    let side = prop::sample::select(vec!['.', 'M', 'T', 'A', 'D', 'R', 'C', 'U']);
+    let side = prop::sample::select(vec!['.', 'M', 'T', 'A', 'D', 'R', 'C']);
     (side.clone(), side).prop_map(|(x, y)| format!("{x}{y}"))
+}
+
+/// The pairs git-status(1) lists for unmerged paths.
+fn unmerged_xy_strategy() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["DD", "AU", "UD", "UA", "DU", "AA", "UU"]).prop_map(str::to_owned)
 }
 
 fn entry_strategy() -> impl Strategy<Value = Entry> {
@@ -125,7 +125,8 @@ fn entry_strategy() -> impl Strategy<Value = Entry> {
         (xy_strategy(), path_strategy()).prop_map(|(xy, path)| Entry::Ordinary { xy, path }),
         (xy_strategy(), path_strategy(), path_strategy())
             .prop_map(|(xy, path, orig)| Entry::Renamed { xy, path, orig }),
-        (xy_strategy(), path_strategy()).prop_map(|(xy, path)| Entry::Unmerged { xy, path }),
+        (unmerged_xy_strategy(), path_strategy())
+            .prop_map(|(xy, path)| Entry::Unmerged { xy, path }),
         path_strategy().prop_map(|path| Entry::Untracked { path }),
     ]
 }
