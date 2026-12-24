@@ -72,6 +72,23 @@ impl PollRebuilder {
         }
     }
 
+    /// Request a rebuild of every polled root that `event` reports dropped
+    /// events for, all of them if it names no path: an ignore-file edit or a
+    /// directory creation may be among the events lost.
+    pub(super) fn events_dropped(self: &Arc<Self>, event: &Event) {
+        let roots = self.backend.lock_or_recover().recursive_roots();
+        for root in roots {
+            let affected = event.paths.is_empty()
+                || event
+                    .paths
+                    .iter()
+                    .any(|path| path.starts_with(&root) || root.starts_with(path));
+            if affected {
+                self.request(&root);
+            }
+        }
+    }
+
     /// Rebuild the poll expansion of `root` on a background thread. A request
     /// made while one runs makes it run once more when it ends. Does nothing
     /// on the native backend.

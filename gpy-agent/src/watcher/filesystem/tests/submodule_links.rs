@@ -388,6 +388,59 @@ fn events_dropped_in_a_submodule_rescan_its_superproject_too() {
     assert_eq!(git_roots(&captured.lock().unwrap()), paths(&[OUTER, SUB]));
 }
 
+/// Send the watcher a notice of dropped events below `scope`, or anywhere.
+fn drop_events(registry: &Arc<WatchRegistry>, scope: Option<&str>) {
+    let mut event = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+    if let Some(path) = scope {
+        event = event.add_path(PathBuf::from(path));
+    }
+    let (callback, _captured) = recording_callback();
+    FileSystemWatcher::process_event(
+        &event,
+        &Arc::new(callback),
+        registry,
+        TEST_FOLLOWUP_DELAY,
+        &no_op_scheduler(),
+    );
+}
+
+/// The parent index write that makes the path a gitlink again may be among
+/// the dropped events, whichever of the two repositories they are named for.
+#[test]
+fn dropped_events_look_the_affected_relations_up_again() {
+    for scope in [None, Some(OUTER), Some("/gpy-links/outer/sub/src")] {
+        let git = FakeGit::answering(Some(false));
+        let registry = settled_pair(&git);
+        git.set(Some(true));
+
+        drop_events(&registry, scope);
+        assert!(
+            wait_until(Duration::from_secs(10), || git.calls() == 2),
+            "dropped events in {scope:?} must start a lookup"
+        );
+        settle(&registry);
+
+        assert_eq!(
+            roots_refreshed_by_edit(&registry, &format!("{SUB}/a.txt")),
+            paths(&[OUTER, SUB]),
+            "after dropped events in {scope:?}"
+        );
+    }
+}
+
+#[test]
+fn events_dropped_in_an_unrelated_repository_start_no_lookup() {
+    const OTHER: &str = "/gpy-links/other";
+    let git = FakeGit::answering(Some(true));
+    let registry = linked_registry(&[OUTER, SUB, OTHER], git.query());
+    settle(&registry);
+
+    drop_events(&registry, Some(OTHER));
+    settle(&registry);
+
+    assert_eq!(git.calls(), 1);
+}
+
 /// The query against a real index: only mode `160000` at exactly the path
 /// counts, the path is taken literally, and a failure is not an answer.
 #[test]

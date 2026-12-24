@@ -201,6 +201,56 @@ fn poll_backend_arms_a_directory_after_the_excludes_file_changes() {
     assert!(armed, "it must be armed once no excludes file names it");
 }
 
+/// The edit of an ignore file may be among dropped events. Here it is one no
+/// watch reports, so nothing else rebuilds the expansion.
+#[test]
+fn poll_backend_rebuilds_its_expansion_after_dropped_events() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let root = std::fs::canonicalize(dir.path())
+        .expect("canonicalize")
+        .join("repo");
+    let out = root.join("out");
+    std::fs::create_dir_all(root.join(".git")).expect("git dir");
+    std::fs::create_dir_all(&out).expect("create out");
+    let excludes = root.with_file_name("excludes");
+    std::fs::write(&excludes, "out/\n").expect("write excludes file");
+    let excludes_for_source = excludes.clone();
+    let ignore = IgnoreCaches::with_sources(
+        Arc::new(|_: &Path| Some(Vec::new())),
+        Arc::new(move |_: &Path| {
+            Some(RepoIgnoreSettings {
+                excludes_file: Some(excludes_for_source.clone()),
+                ignore_case: false,
+            })
+        }),
+    );
+    let registry = configure_registry(
+        WatchRegistry::with_ignore(ignore),
+        true,
+        HashSet::from([root.clone()]),
+    );
+    let (callback, _events) = recording_callback();
+    let watcher = FileSystemWatcher::with_fallback_policy(
+        callback,
+        Some(registry),
+        TEST_FOLLOWUP_DELAY,
+        no_op_scheduler(),
+        FallbackPolicy::ForcePoll {
+            poll_interval: POLL_INTERVAL,
+        },
+    )
+    .expect("create watcher");
+    watcher.watch(&root).expect("watch repo");
+    let pruned = !armed_dirs(&watcher).contains(&out);
+
+    std::fs::write(&excludes, "another-directory/\n").expect("rewrite excludes file");
+    watcher.report_dropped_events();
+    let armed = wait_until(REBUILD_BUDGET, || armed_dirs(&watcher).contains(&out));
+
+    assert!(pruned, "a globally ignored directory is not armed");
+    assert!(armed, "dropped events must rebuild the expansion");
+}
+
 /// What joins a submodule's expansion changed unseen for its superproject's
 /// gitlink too.
 #[test]

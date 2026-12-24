@@ -210,36 +210,36 @@ impl FileSystemWatcher {
     ) -> thread::JoinHandle<()> {
         let stop_flag_thread = Arc::clone(stop_flag);
         thread::spawn(move || {
-            while let Some(event) = events.recv() {
-                if stop_flag_thread.load(Ordering::Relaxed) {
-                    break;
-                }
+            let handle = |event: &Event| {
                 // Arm new directories before any refresh scans them; the
                 // native backend has no expansion, so skip its mutex there.
                 if state.poll_active.load(Ordering::Acquire) {
-                    track_poll_expansion(&event, &state.backend, &state.registry);
-                    state.poll_rebuilder.ignore_files_changed(&event);
+                    track_poll_expansion(event, &state.backend, &state.registry);
+                    state.poll_rebuilder.ignore_files_changed(event);
+                    if event.need_rescan() {
+                        state.poll_rebuilder.events_dropped(event);
+                    }
                 }
                 Self::process_event(
-                    &event,
+                    event,
                     &callback_arc,
                     &state.registry,
                     followup.delay,
                     &followup.schedule,
                 );
+            };
+            while let Some(event) = events.recv() {
+                if stop_flag_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                handle(&event);
                 if events.take_overflow() {
                     // Debug only: a sustained storm overflows again after every drain.
                     crate::debug_log!(
                         "watcher",
                         "file event queue overflowed; refreshing every watched repository"
                     );
-                    Self::process_event(
-                        &Event::new(EventKind::Other).set_flag(Flag::Rescan),
-                        &callback_arc,
-                        &state.registry,
-                        followup.delay,
-                        &followup.schedule,
-                    );
+                    handle(&Event::new(EventKind::Other).set_flag(Flag::Rescan));
                 }
             }
         })
@@ -580,11 +580,18 @@ impl FileSystemWatcher {
 
     /// Emit one whole-repo Git event per watched root affected by an overflow,
     /// and a config event if a config edit may be among the dropped events.
-    fn handle_rescan(event: &Event, callback_arc: &Arc<PendingCallback>, registry: &WatchRegistry) {
+    fn handle_rescan(
+        event: &Event,
+        callback_arc: &Arc<PendingCallback>,
+        registry: &Arc<WatchRegistry>,
+    ) {
         if let Some(path) = registry.config_path_in_scopes(&event.paths) {
             callback_arc(PendingEvent::config(path));
         }
         let mut roots = Self::affected_rescan_roots(event, registry);
+        // First, so a superproject whose answer was "no submodule" is
+        // refreshed below when the new lookup lands, not left out.
+        submodule_links::events_dropped(&roots, registry);
         // Edits dropped in a submodule were dropped for its superprojects too.
         for index in 0..roots.len() {
             let owners = roots.get(index).map_or_default(|root| {

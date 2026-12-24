@@ -8,10 +8,11 @@
 //!
 //! A link is looked up when either repository is armed and again when the
 //! parent's index changes, the only file that can turn a path into a gitlink or
-//! back. It is dropped when either repository stops being watched. A lookup
-//! that fails is not an answer: the link stays unknown until the next of those
-//! triggers, and meanwhile the parent is refreshed as it would be were the
-//! child not watched separately.
+//! back, or when events were dropped for either repository, since that change
+//! may be among them. It is dropped when either repository stops being
+//! watched. A lookup that fails is not an answer: the link stays unknown until
+//! the next of those triggers, and meanwhile the parent is refreshed as it
+//! would be were the child not watched separately.
 //!
 //! Only a gitlink at the child's own path counts. A submodule nested in a
 //! submodule reaches the outermost repository through the watched one between
@@ -248,6 +249,28 @@ pub(super) fn parent_index_changed(path: &Path, registry: &Arc<WatchRegistry>) {
         for (child, parents) in guard.iter_mut() {
             for link in parents.iter_mut() {
                 if link.parent_index == path && link.request_lookup() {
+                    due.push((link.parent.clone(), child.clone(), link.epoch));
+                }
+            }
+        }
+    }
+    start_lookups(due, registry);
+}
+
+/// Look every link with one of `roots` as its parent or child up again, in the
+/// background: events were dropped there, and the parent index write
+/// [`parent_index_changed`] acts on may be one of them.
+pub(super) fn events_dropped(roots: &[PathBuf], registry: &Arc<WatchRegistry>) {
+    let mut due = Vec::new();
+    {
+        let mut guard = registry.submodule_links().links.lock_or_recover();
+        if guard.is_empty() {
+            return;
+        }
+        for (child, parents) in guard.iter_mut() {
+            let child_affected = roots.contains(child);
+            for link in parents.iter_mut() {
+                if (child_affected || roots.contains(&link.parent)) && link.request_lookup() {
                     due.push((link.parent.clone(), child.clone(), link.epoch));
                 }
             }
