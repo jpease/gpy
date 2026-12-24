@@ -42,6 +42,8 @@ fn build_fixture() -> Fixture {
     let main = mk("main");
     let common = mk("main/.git");
     mk("main/.git/refs");
+    mk("main/.git/reftable");
+    mk("main/.git/info");
     mk("main/src");
     let libs = mk("main/libs");
     let sub_admin = mk("main/.git/modules/sub");
@@ -138,6 +140,8 @@ fn needed_watches(
         if repo.linked {
             optional.insert((fx.common.clone(), WatchMode::Shallow));
             optional.insert((fx.common.join("refs"), WatchMode::Recursive));
+            optional.insert((fx.common.join("reftable"), WatchMode::Shallow));
+            optional.insert((fx.common.join("info"), WatchMode::Shallow));
         }
     }
     (required, optional)

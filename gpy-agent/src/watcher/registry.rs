@@ -489,15 +489,16 @@ pub(super) fn is_git_significant_relative(relative: &Path) -> bool {
 type CommonGitDirs = std::collections::HashMap<PathBuf, std::collections::HashSet<PathBuf>>;
 
 /// Whether `relative` (inside a common git directory) names state shared by all
-/// worktrees: branch/remote refs, `refs/stash`, `packed-refs`, `config`, and the
-/// reftable manifest. That manifest also stores main-checkout refs, so its
-/// replacement conservatively refreshes siblings. Loose `HEAD` and `index`
-/// remain per-checkout and never fan out.
+/// worktrees: branch/remote refs, `refs/stash`, `packed-refs`, `config`,
+/// `info/exclude`, and the reftable manifest. That manifest also stores
+/// main-checkout refs, so replacement conservatively refreshes siblings.
+/// Loose `HEAD` and `index` remain per-checkout and never fan out.
 pub(super) fn is_common_gitdir_significant_relative(relative: &Path) -> bool {
     if relative.starts_with("refs/heads")
         || relative.starts_with("refs/remotes")
         || relative == Path::new("refs/stash")
         || relative == Path::new("reftable/tables.list")
+        || relative == Path::new("info/exclude")
     {
         return true;
     }

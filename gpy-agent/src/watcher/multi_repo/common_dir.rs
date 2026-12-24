@@ -38,7 +38,8 @@ pub(super) fn acquire_common_dir_watches<T: WatchTarget>(
 
 /// Watch `<common>` shallow (`packed-refs`, `config`; a directory watch
 /// survives git's lock-then-rename) and `<common>/refs` recursive (covers a
-/// future `remotes/`), plus `reftable` shallowly for manifest replacement.
+/// future `remotes/`), plus `reftable` and `info` shallowly for manifest and
+/// exclude-file replacement.
 /// Never recursive over `<common>`: the poll backend would stat-walk
 /// `objects/**`. Already-covered paths are skipped. Optional subdirectories
 /// absent at registration are picked up when the common watch is re-armed.
@@ -65,6 +66,7 @@ fn arm_common_dir(w: &mut impl WatchTarget, common_dir: &Path) -> ArmedWatches {
     for (name, mode) in [
         ("refs", WatchMode::Recursive),
         ("reftable", WatchMode::Shallow),
+        ("info", WatchMode::Shallow),
     ] {
         let directory = common_dir.join(name);
         if !directory.is_dir() || w.covers(&directory) {
@@ -161,7 +163,7 @@ mod tests {
     fn common_subdirectories_are_watched_without_walking_objects() {
         let temp = tempfile::tempdir().unwrap();
         let common = std::fs::canonicalize(temp.path()).unwrap();
-        for name in ["refs", "reftable", "objects"] {
+        for name in ["refs", "reftable", "info", "objects"] {
             std::fs::create_dir_all(common.join(name)).unwrap();
         }
         let watcher = recording_watcher(test_registry(true), no_fault());
@@ -174,6 +176,7 @@ mod tests {
                 (common.clone(), WatchMode::Shallow),
                 (common.join("refs"), WatchMode::Recursive),
                 (common.join("reftable"), WatchMode::Shallow),
+                (common.join("info"), WatchMode::Shallow),
             ]
         );
         for (path, mode) in armed {

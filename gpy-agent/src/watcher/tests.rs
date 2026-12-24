@@ -347,6 +347,7 @@ fn common_gitdir_significance_covers_shared_state_only() {
         "packed-refs",
         "config",
         "reftable/tables.list",
+        "info/exclude",
     ];
     for rel in shared {
         assert!(
@@ -361,7 +362,7 @@ fn common_gitdir_significance_covers_shared_state_only() {
         "ORIG_HEAD",
         "MERGE_HEAD",
         "FETCH_HEAD",
-        "info/exclude",
+        "info/sparse-checkout",
         // Another worktree's admin dir must never fan out to siblings.
         "worktrees/other/HEAD",
         "worktrees/other/index",
