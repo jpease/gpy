@@ -10,8 +10,7 @@ use crate::palette::PaletteCache;
 use crate::security::{GuardSettings, validate_pid_liveness};
 use crate::template::{Color, parse_color};
 use crate::theme::ThemeManager;
-use crate::warn_log;
-use crate::{Error, Result};
+use crate::{Error, Result, debug_log, warn_log};
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(unix)]
@@ -376,7 +375,8 @@ impl ConnectionHandler {
     /// Write a reply already rendered on the blocking pool.
     ///
     /// # Errors
-    /// Fails if rendering failed or writing fails.
+    /// Fails if rendering failed or writing fails, other than because the
+    /// client hung up.
     #[cfg(unix)]
     async fn serialize_and_send_response(
         &self,
@@ -398,11 +398,31 @@ impl ConnectionHandler {
 
         match write_result {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(Error::ipc(format!("Failed to write response: {e}"))),
+            Ok(Err(e)) => Self::reply_write_failure(&e),
             Err(_) => {
                 let timeout_ms = self.request_timeout().as_millis();
                 Err(Error::ipc(format!("Write timeout after {timeout_ms}ms")))
             }
+        }
+    }
+
+    /// Outcome of a failed reply write. A client that hung up is not a failure:
+    /// `gpy prompt` never reads the reply to a background refresh.
+    ///
+    /// # Errors
+    /// Fails for every other error kind.
+    #[cfg(unix)]
+    fn reply_write_failure(error: &std::io::Error) -> Result<()> {
+        use std::io::ErrorKind;
+
+        if matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+        ) {
+            debug_log!("connection", "Client hung up before the reply: {error}");
+            Ok(())
+        } else {
+            Err(Error::ipc(format!("Failed to write response: {error}")))
         }
     }
 
@@ -529,6 +549,40 @@ mod tests {
             Ok(()),
             "a disconnected client must not cancel an accepted shutdown"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_that_hung_up_is_not_a_send_failure() {
+        let (handler_registry, render, _language_cache) = test_handler_registry();
+        let (shutdown_tx, _shutdown_rx) = broadcast::channel(1);
+        let handler = connection_handler(&render, handler_registry, shutdown_tx);
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let (_reader, mut writer) = server.into_split();
+        drop(client);
+        let sent = handler
+            .serialize_and_send_response(Ok("reply".to_owned()), &mut writer)
+            .await;
+        assert!(sent.is_ok(), "{sent:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_hung_up_client_excuses_a_failed_reply_write() {
+        use std::io::{Error as IoError, ErrorKind};
+
+        for (kind, hung_up) in [
+            (ErrorKind::BrokenPipe, true),
+            (ErrorKind::ConnectionReset, true),
+            (ErrorKind::PermissionDenied, false),
+            (ErrorKind::WriteZero, false),
+            (ErrorKind::Other, false),
+        ] {
+            // The text says "Broken pipe" throughout: only the kind decides.
+            let outcome =
+                ConnectionHandler::reply_write_failure(&IoError::new(kind, "Broken pipe"));
+            assert_eq!(outcome.is_ok(), hung_up, "{kind:?}: {outcome:?}");
+        }
     }
 
     /// A reply rings no doorbell by itself; the only ring is the handler's
