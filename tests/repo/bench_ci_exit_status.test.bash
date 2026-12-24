@@ -6,7 +6,9 @@
 # it did print has every budgeted benchmark within budget, and still writes
 # its summary. It rebuilds the release agent first, lists the benchmark IDs
 # before measuring and fails when two bench targets register the same one,
-# runs cargo bench without `--workspace` (there is no workspace), converts the
+# runs cargo bench without `--workspace` (there is no workspace), filtered to
+# exactly the benchmarks it checks, fails when any of them has no result,
+# prints the time of each phase, converts the
 # Criterion median to nanoseconds exactly (1.49 ms is not checked as 1 ms), and
 # exits 2 before benchmarking when jq, the budget file or a budget key is
 # missing. A stub cargo stands in for the real one, so nothing is built.
@@ -29,8 +31,10 @@ touch "$TMP/tree/gpy-agent/target/release/gpy-agent"
 
 # Logs its arguments. `bench -- --list` prints only the IDs in STUB_BENCH_LIST
 # (default: the nine budgeted ones, each once) and exits 0. Any other `bench`
-# prints every budgeted benchmark at 1 ns (ipc_roundtrip: STUB_IPC_TIME) and
-# exits with the status the test asks for.
+# prints, at 1 ns (ipc_roundtrip: STUB_IPC_TIME), each benchmark matching the
+# filter it was given (none given: all), except STUB_MISSING, and exits with the
+# status the test asks for. It knows unbudgeted IDs that share a substring with
+# budgeted ones.
 cat >"$TMP/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_CARGO_LOG"
@@ -43,7 +47,10 @@ if [[ " $* " == *" --list "* ]]; then
     done
     exit 0
 fi
-for name in $budgeted; do
+filter="${*: -1}"
+[[ "$filter" != --quiet ]] || filter=""
+for name in $budgeted canary_git_status_cold cache_read_hit_fast_path lang_detect_5k_nometa; do
+    [[ "$name" =~ $filter && "$name" != "$STUB_MISSING" ]] || continue
     if [[ "$name" == ipc_roundtrip ]]; then
         printf '%s time:   [%s]\n' "$name" "${STUB_IPC_TIME:-1.0000 ns 1.0000 ns 1.0000 ns}"
     else
@@ -56,7 +63,7 @@ chmod +x "$TMP/bin/cargo"
 
 run_bench() {
     rm -f "$TMP/tree/bench-results.json" "$TMP/cargo.log"
-    STUB_BENCH_LIST="${STUB_BENCH_LIST:-}" STUB_IPC_TIME="${STUB_IPC_TIME:-}" STUB_CARGO_LOG="$TMP/cargo.log" STUB_CARGO_STATUS="$1" PATH="$TMP/bin:$PATH" \
+    STUB_BENCH_LIST="${STUB_BENCH_LIST:-}" STUB_IPC_TIME="${STUB_IPC_TIME:-}" STUB_MISSING="${STUB_MISSING:-}" STUB_CARGO_LOG="$TMP/cargo.log" STUB_CARGO_STATUS="$1" PATH="$TMP/bin:$PATH" \
         bash "$TMP/tree/scripts/bench.sh" --ci >"$TMP/out" 2>&1
 }
 
@@ -94,20 +101,43 @@ if [[ "$(grep -cx 'bench --quiet -- --list' "$TMP/cargo.log")" == 1 ]]; then
 else
     fail "cargo bench --list did not run exactly once: $(cat "$TMP/cargo.log")"
 fi
-if grep -qx 'bench --quiet' "$TMP/cargo.log"; then
-    pass "cargo bench runs without --workspace"
+filter="^(ipc_roundtrip|git_status_cold|cache_write_new_entry|cache_read_hit|config_load_from_file"
+filter+="|theme_manager_load|version_command_spawn|lang_detect_5k|lang_bounded_5k)\$"
+if grep -qxF "bench --quiet -- $filter" "$TMP/cargo.log"; then
+    pass "cargo bench is filtered to exactly the nine budgeted IDs, without --workspace"
 else
     fail "unexpected cargo bench arguments: $(cat "$TMP/cargo.log")"
 fi
 build_line="$(grep -nx 'build --release --quiet' "$TMP/cargo.log" | head -n 1 | cut -d: -f1)"
 list_line="$(grep -nx 'bench --quiet -- --list' "$TMP/cargo.log" | head -n 1 | cut -d: -f1)"
-bench_line="$(grep -nx 'bench --quiet' "$TMP/cargo.log" | head -n 1 | cut -d: -f1)"
+bench_line="$(grep -nxF "bench --quiet -- $filter" "$TMP/cargo.log" | head -n 1 | cut -d: -f1)"
 if [[ -n "$build_line" && -n "$list_line" && -n "$bench_line" ]] \
     && ((build_line < list_line && list_line < bench_line)); then
     pass "the IDs are listed after the build and before measuring"
 else
     fail "unexpected cargo order: $(cat "$TMP/cargo.log")"
 fi
+
+for phase in build list measure; do
+    if grep -qx "Time: $phase [0-9]*s" "$TMP/out"; then
+        pass "the $phase time is printed"
+    else
+        fail "no '$phase' time: $(cat "$TMP/out")"
+    fi
+done
+
+# Every ID in the filter is checked: one without a result fails the run.
+ids="${filter#'^('}"
+ids="${ids%')$'}"
+for missing in ${ids//|/ }; do
+    missing_status=0
+    STUB_MISSING="$missing" run_bench 0 || missing_status=$?
+    if [[ "$missing_status" -eq 1 ]] && grep -qF "Could not find result for benchmark '$missing'" "$TMP/out"; then
+        pass "a missing $missing result fails --ci"
+    else
+        fail "--ci exit status $missing_status without a $missing result: $(tail -n 20 "$TMP/out")"
+    fi
+done
 
 dup_status=0
 STUB_BENCH_LIST="git_status_cold ipc_roundtrip git_status_cold" run_bench 0 || dup_status=$?
