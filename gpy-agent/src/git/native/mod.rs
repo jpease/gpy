@@ -29,9 +29,11 @@ pub mod parser;
 
 use parser::{BranchHead, V2ParseState};
 
+mod environment;
 #[cfg(any(target_os = "macos", test))]
 mod locale;
 mod program;
+use environment::REPO_LOCAL_GIT_ENV;
 pub(crate) mod remotes;
 mod sequencer;
 use sequencer::{count_todo_steps, parse_msgnum, parse_sequencer_command};
@@ -626,6 +628,8 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     for var in REPO_LOCAL_GIT_ENV {
         command.env_remove(var);
     }
+    // GPY's pathspecs use :(...) magic, which this variable disables.
+    command.env_remove("GIT_LITERAL_PATHSPECS");
     #[cfg(target_os = "macos")]
     command.envs(locale::fallback(|name| std::env::var_os(name)));
     // A repository-local `core.fsmonitor` names a command that `status`,
@@ -662,29 +666,6 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     })?;
     git_stdout(output)
 }
-
-/// Repository-selection env vars never forwarded to git: they override `-C`.
-///
-/// Mirrors `git rev-parse --local-env-vars` plus `GIT_NAMESPACE`; removing
-/// `GIT_CONFIG_COUNT` disables its key/value pairs. User-level settings are kept.
-const REPO_LOCAL_GIT_ENV: &[&str] = &[
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_NAMESPACE",
-];
 
 /// The stdout of a git command that succeeded.
 ///

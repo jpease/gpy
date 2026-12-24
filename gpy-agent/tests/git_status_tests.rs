@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 
+#[path = "common/env_guard.rs"]
+mod env_guard;
 #[path = "common/git.rs"]
 mod git;
 
@@ -24,6 +26,9 @@ use std::os::unix::ffi::OsStrExt;
 fn load_status<P: AsRef<Path>>(path: P) -> gpy_agent::Result<Option<CompleteStatus>> {
     load_repository_state(path, 0, true, Duration::from_secs(GitTimeout::DEFAULT))
 }
+
+#[path = "git_status_tests/pathspec_env.rs"]
+mod pathspec_env;
 
 #[test]
 #[serial(git_status)]
