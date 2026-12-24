@@ -205,6 +205,23 @@ fn format_without_line_break_is_single_line() {
 }
 
 #[test]
+fn a_disabled_line_break_is_single_line_without_warning() {
+    for format in [
+        "",
+        "format = \"$all\"\n",
+        "format = \"$directory$line_break\"\n",
+    ] {
+        let source = format!("{format}[line_break]\ndisabled = true\n");
+        let artifacts = build(&parse(&source).unwrap(), "demo").unwrap();
+        assert!(!artifacts.theme.ui.two_line, "{source}");
+        assert!(
+            !artifacts.warnings.render().contains("line_break"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn escaped_line_break_does_not_set_two_line() {
     let model = parse("format = \"$directory\\\\$line_break$character\"\n").unwrap();
     let artifacts = build(&model, "demo").expect("build");

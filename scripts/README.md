@@ -37,7 +37,16 @@ It checks:
   the second without the `test-support` and `heap-profile` features),
   nextest, doc tests, `cargo audit`, `cargo deny`, `cargo machete` and a release
   build (always with `--rust-only`; with the full gate only under CI or
-  `GPY_GATE_RELEASE=1`).
+  `GPY_GATE_RELEASE=1`). The build covers `gpy` and `gpy-agent` with
+  `--locked`, in the Cargo profile `GPY_GATE_RELEASE_PROFILE` names (default
+  `release`; the CI macOS leg sets `release-dist` and checks that build's
+  `gpy` with `check-macos-dylibs.sh`).
+
+`--rust-only` runs no repository checks, so `just check-rust` alone does not
+check licenses, privacy patterns, links or file size; `just check` and
+`just check-fast` do. In CI the `checks` part (repository checks, Fish lint,
+`shellcheck`, `actionlint`) runs once per PR, on Linux; every other shell part,
+including `repo`, runs on Linux and macOS.
 
 Required: the pinned Rust toolchain with clippy and rustfmt, `cargo-nextest`,
 `fish`, `zsh` (for the `zsh` part), `cargo-audit`, `cargo-deny` and, for the
@@ -94,7 +103,7 @@ variant so its paired differences still isolate the fixture segments.
 | `generate-sbom.sh` | CycloneDX SBOM from `Cargo.lock` (needs `jq`). |
 | `package-release.sh` | Build the release archives and checksums; fails closed on any missing file. |
 | `release-notes.sh` | Release notes from the CHANGELOG section and the built assets. |
-| `release-gate-proven.sh --sha SHA --repo OWNER/REPO` | Decide whether the PR gate already passed on exactly the tree being released, so `release.yml` can skip its gate legs; the `perf` job runs regardless. |
+| `release-gate-proven.sh --sha SHA --repo OWNER/REPO` | Decide whether the PR gate already passed on exactly the tree of a commit on main. `release.yml` then skips its gate legs (the `perf` job runs regardless), and `cross-platform-test.yml` skips the macOS shell shards on a push. |
 | `smoke-release.sh` | Install and run the binaries a release is about to publish, in a sandboxed `HOME`. |
 | `test-fresh-install.sh` | Install into a stock `ubuntu:24.04` container and render a prompt per shell, then run each `tests/docker/scenarios/*.sh` in a fresh container (upgrades from the published v0.11.0 with Bash, Zsh and Fish sessions held open, v0.10.5 and v0.8.0, `gpy setup` idempotency, `core.fsmonitor` and toolchain-install suppression); PASS/FAIL per check, a failed download named apart from a failed assertion. |
 | `wsl-smoke.sh [--prompts \| --prompts-only]` | Inside WSL: font detection via `gpy setup`, `gpy-agent oneshot git` on Linux and Windows-drive repos, and optionally the golden prompts for Bash, Zsh and Fish. `GPY_AGENT_BIN` and `GPY_WSL_DRVFS_DIR` override paths. |

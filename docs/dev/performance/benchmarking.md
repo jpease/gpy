@@ -130,7 +130,7 @@ RUSTC_WRAPPER= just bench-rust
 
 Optional:
 - Real-world repository benchmarks: `just bench-repos` (see [`benchmarks/README.md`](../../../benchmarks/README.md) and [`benchmarks/real-repos/README.md`](../../../benchmarks/real-repos/README.md)).
-- Same-machine canary against the last pushed commit: `just perf-canary` (CI runs it against the PR base in the `Performance budgets` job of `pr-gate.yml`, where the canary step is advisory, together with the budgets in `benchmarks/perf-budgets.json`).
+- Same-machine canary against the last pushed commit: `just perf-canary` (CI runs it against the PR base in `pr-gate.yml`'s non-gating `perf-advisory` job; the budgets in `benchmarks/perf-budgets.json` gate in the `Performance budgets` job).
 
 ## Benchmark suites
 
@@ -327,10 +327,10 @@ has two modes, set by `GPY_STRICT_DEADLINE`:
   T + 500 ms. The hard checks hold in both modes: no prompt before T, the fast
   segment shown, both hung ones hidden, no script process left.
 
-The `Performance budgets` job in `.github/workflows/pr-gate.yml` runs the
+The `perf-advisory` job in `.github/workflows/pr-gate.yml` runs the
 test with `GPY_STRICT_DEADLINE=1` on ubuntu, writes the output to the step
-summary and uploads it as `deadline-strict.txt`; that step is advisory and
-cannot fail the gate. Locally, on a quiet machine,
+summary and uploads it as `deadline-strict.txt` in the `perf-advisory-results`
+artifact; the job is non-gating and cannot fail the gate. Locally, on a quiet machine,
 `bash tests/bash/script_segment_deadline.test.bash` runs strict.
 
 Numbers and their sources:
@@ -562,7 +562,9 @@ and is part of `gate-result`, so a Rust micro-benchmark over its budget blocks
 the merge; `bench.sh --ci` also fails when two bench targets register the same
 benchmark ID. The base-vs-head canary (`scripts/perf-canary.sh`, benchmarks
 `canary_ipc_roundtrip` and `canary_git_status_cold`) and the strict
-script-segment deadline run in the same job as advisory steps. `release.yml`'s
+script-segment deadline run in the separate `perf-advisory` job, which
+`gate-result` neither needs nor waits for; a failure turns that job red and
+shows in its step summary. `release.yml`'s
 `perf` job runs `just bench-ci` on every release, including when the PR gate
 is accepted as proof of the tree: it adds the end-to-end budgets
 (`ci-bench.sh`), which no PR job runs, so an exceeded budget blocks a release.

@@ -25,7 +25,8 @@ pub struct ImportArtifacts {
     /// The translated palette.
     pub palette: PaletteConfig,
     /// Recommended `enabled_segments` order; `None` without a top-level
-    /// `format`, empty when the format names no GPY segment.
+    /// `format` unless a module GPY draws by default is disabled, empty when
+    /// the format names no GPY segment.
     pub segments: Option<Vec<String>>,
     /// Non-fatal warnings collected during translation.
     pub warnings: Warnings,
@@ -100,15 +101,14 @@ pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
         segments.plugin.insert("username".to_owned(), theme);
     }
 
-    let ui = build_ui(enabled, &mut warnings);
+    let ui = build_ui(enabled, &disabled, &mut warnings);
     let theme = ThemeConfig { ui, segments };
 
     let mut palette = translate_palette(name, selected, &language.palette_colors, &mut warnings);
     add_preset_language_roles(&mut palette, &theme.segments.language, &preset.palette);
 
-    let segments_order = enabled
-        .format
-        .as_deref()
+    // From `model`: `enabled` no longer has the disabled tables.
+    let segments_order = layout::layout_format(model)
         .map(|format| layout::derive_segments(format, enabled, &disabled, &mut warnings));
     if enabled
         .modules
@@ -178,7 +178,8 @@ fn without_disabled(
     let mut kept = model.clone();
     for module in &disabled {
         kept.modules.remove(module);
-        if disabled_flag(module) == Some(true) {
+        // `line_break` is no segment: disabling it only sets `ui.two_line`.
+        if disabled_flag(module) == Some(true) && module != layout::LINE_BREAK {
             warnings.push(
                 WarningKind::UnrepresentableOption,
                 format!("module '{module}' is disabled (disabled = true); not imported and left out of the layout"),
@@ -318,11 +319,13 @@ fn add_preset_language_roles(
     }
 }
 
-/// Build the theme's `[ui]` block; two-line when `format` is absent or uses `$line_break`.
-fn build_ui(model: &StarshipConfig, warnings: &mut Warnings) -> UiTheme {
+/// Build the theme's `[ui]` block; two-line when `line_break` is not disabled and
+/// `format` is absent or uses it.
+fn build_ui(model: &StarshipConfig, disabled: &[String], warnings: &mut Warnings) -> UiTheme {
     let mut ui = UiTheme {
         add_newline: model.add_newline.unwrap_or(true),
-        two_line: model.format.as_deref().is_none_or(layout::has_line_break),
+        two_line: !disabled.iter().any(|name| name == layout::LINE_BREAK)
+            && model.format.as_deref().is_none_or(layout::has_line_break),
         ..UiTheme::default()
     };
     let Some(table) = model.module_table("directory") else {

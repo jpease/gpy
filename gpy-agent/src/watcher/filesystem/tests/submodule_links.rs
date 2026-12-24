@@ -3,20 +3,20 @@ use crate::git::native::NativeGitBackend;
 use crate::watcher::filesystem::submodule_links::{self, GitlinkQuery};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const OUTER: &str = "/gpy-links/outer";
-const SUB: &str = "/gpy-links/outer/sub";
+pub(super) const OUTER: &str = "/gpy-links/outer";
+pub(super) const SUB: &str = "/gpy-links/outer/sub";
 
 /// Stands in for git: answers every lookup with `answer`, counts the lookups,
 /// and blocks each one for as long as the test holds `gate`.
 #[derive(Clone)]
-struct FakeGit {
+pub(super) struct FakeGit {
     answer: Arc<Mutex<Option<bool>>>,
     calls: Arc<AtomicUsize>,
     gate: Arc<Mutex<()>>,
 }
 
 impl FakeGit {
-    fn answering(answer: Option<bool>) -> Self {
+    pub(super) fn answering(answer: Option<bool>) -> Self {
         Self {
             answer: Arc::new(Mutex::new(answer)),
             calls: Arc::new(AtomicUsize::new(0)),
@@ -24,15 +24,20 @@ impl FakeGit {
         }
     }
 
-    fn set(&self, answer: Option<bool>) {
+    pub(super) fn set(&self, answer: Option<bool>) {
         *self.answer.lock().unwrap() = answer;
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
 
-    fn query(&self) -> GitlinkQuery {
+    /// Block every lookup until the guard is dropped.
+    pub(super) fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap()
+    }
+
+    pub(super) fn query(&self) -> GitlinkQuery {
         let git = self.clone();
         Arc::new(move |_: &Path, _: &Path| {
             git.calls.fetch_add(1, Ordering::SeqCst);
@@ -44,7 +49,7 @@ impl FakeGit {
 
 /// A registry watching the working trees of `roots`, armed in order, whose
 /// submodule relations come from `query`.
-fn linked_registry(roots: &[&str], query: GitlinkQuery) -> Arc<WatchRegistry> {
+pub(super) fn linked_registry(roots: &[&str], query: GitlinkQuery) -> Arc<WatchRegistry> {
     let registry = Arc::new(WatchRegistry::with_sources(
         IgnoreCaches::new(Arc::new(|_: &Path| Some(Vec::new()))),
         SubmoduleLinks::new(query),
@@ -58,7 +63,7 @@ fn linked_registry(roots: &[&str], query: GitlinkQuery) -> Arc<WatchRegistry> {
     registry
 }
 
-fn settle(registry: &WatchRegistry) {
+pub(super) fn settle(registry: &WatchRegistry) {
     assert!(
         wait_until(Duration::from_secs(10), || registry
             .submodule_links()
@@ -68,18 +73,18 @@ fn settle(registry: &WatchRegistry) {
 }
 
 /// A registry over [`OUTER`] and [`SUB`] whose one lookup has landed.
-fn settled_pair(git: &FakeGit) -> Arc<WatchRegistry> {
+pub(super) fn settled_pair(git: &FakeGit) -> Arc<WatchRegistry> {
     let registry = linked_registry(&[OUTER, SUB], git.query());
     settle(&registry);
     registry
 }
 
-fn edit() -> EventKind {
+pub(super) fn edit() -> EventKind {
     EventKind::Modify(ModifyKind::Data(DataChange::Content))
 }
 
 /// The roots of the Git events in `events`, sorted.
-fn git_roots(events: &[PendingEvent]) -> Vec<PathBuf> {
+pub(super) fn git_roots(events: &[PendingEvent]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = events
         .iter()
         .filter(|pending| matches!(pending.event, FileEvent::Git { .. }))
@@ -100,7 +105,7 @@ fn paths(roots: &[&str]) -> Vec<PathBuf> {
 
 /// Tell the watcher the index of [`OUTER`] was rewritten and wait for the
 /// lookup that starts.
-fn rewrite_outer_index(registry: &Arc<WatchRegistry>, git: &FakeGit) {
+pub(super) fn rewrite_outer_index(registry: &Arc<WatchRegistry>, git: &FakeGit) {
     let before = git.calls();
     drop(events_for(
         registry,

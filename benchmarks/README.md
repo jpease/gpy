@@ -8,7 +8,7 @@ are in [`docs/dev/performance/benchmarking.md`](../docs/dev/performance/benchmar
 |------|---------------------|-----|-------|
 | `scripts/bench.sh --ci` | Do the Rust micro-benchmarks (IPC, git status, cache, config, theme, language detection) stay within their budgets? | `just bench-ci` | PR gate (`perf`) and release (`perf`) |
 | `scripts/ci-bench.sh` | Does a real fish, Bash or Zsh prompt render, and the live daemon's memory and idle CPU time, stay within the end-to-end budgets? | `just bench-ci` | Release (`perf`), on every release, proven tree or not |
-| `scripts/perf-canary.sh` | Did this change slow a canary benchmark against the base commit, on the same machine? | `just perf-canary` | PR gate (`perf`, advisory) |
+| `scripts/perf-canary.sh` | Did this change slow a canary benchmark against the base commit, on the same machine? | `just perf-canary` | PR gate (`perf-advisory`, non-gating) |
 | `benchmarks/real-repos/run.sh` | How long does `gpy-agent oneshot git` take on pinned real repositories, compared with a saved run? | `just bench-repos` | No |
 | `benchmarks/compare-starship/run.sh` | How does GPY's prompt latency compare with Starship's on the same repositories? | `just bench-compare` | No |
 | `cargo bench` | Where inside the agent did a regression land? | `just bench-rust` | Through `bench.sh` |

@@ -4,6 +4,7 @@
 use super::setup::{InstalledIntegration, SHELLS};
 use super::utils::find_in_path;
 use crate::commands::output;
+use crate::shell::Shell;
 use std::path::Path;
 use std::process::Command;
 
@@ -54,10 +55,7 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
                 entry.display()
             ));
             if integration.edited {
-                output::detail(format_args!(
-                    "Remediation: `gpy setup` leaves an edited block alone, so delete the lines from '# >>> gpy-init >>>' to '# <<< gpy-init <<<' in {}, then run `gpy setup --shell {shell}`.",
-                    integration.rc.display()
-                ));
+                advise_replacing_block(&integration.rc, shell);
             } else {
                 output::detail(format_args!(
                     "Remediation: run `gpy setup --shell {shell}` to install the scripts and update the block."
@@ -80,13 +78,28 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
                     crate::VERSION,
                     integration.dir.display()
                 ));
-                output::detail(format_args!(
-                    "Remediation: run `gpy setup --shell {shell}` to install the current scripts."
-                ));
+                // Setup reinstalls its own tree whatever the block says, but
+                // reaches no other tree through an edited block.
+                if integration.edited && !same_file(&integration.dir, &integration.setup_dir) {
+                    advise_replacing_block(&integration.rc, shell);
+                } else {
+                    output::detail(format_args!(
+                        "Remediation: run `gpy setup --shell {shell}` to install the current scripts."
+                    ));
+                }
             }
         }
     }
     healthy
+}
+
+/// The remediation when only a new block helps and setup will not write it over
+/// the user's edited one.
+fn advise_replacing_block(rc: &Path, shell: Shell) {
+    output::detail(format_args!(
+        "Remediation: `gpy setup` leaves an edited block alone, so delete the lines from '# >>> gpy-init >>>' to '# <<< gpy-init <<<' in {}, then run `gpy setup --shell {shell}`.",
+        rc.display()
+    ));
 }
 
 /// Report, under the open check, when the `gpy-agent` the shell scripts run

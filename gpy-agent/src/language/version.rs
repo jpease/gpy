@@ -4,10 +4,11 @@ use crate::cache::bounded::VERSION_CACHE_CAPACITY;
 use crate::cache::ttl_map::TtlMap;
 use crate::language::ancestors::{MAX_ANCESTOR_DEPTH, bounded_ancestors, home_dir};
 use crate::language::probe_memo::ProbeMemo;
+use crate::process::{BoundedChild, spawn_bounded};
 use crate::{Error, Result};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -127,7 +128,7 @@ fn spawn_direct_version_command(
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
-) -> std::io::Result<Child> {
+) -> std::io::Result<BoundedChild> {
     let mut command = Command::new(program);
     command.args(args);
     if let Some(path) = cwd {
@@ -135,8 +136,7 @@ fn spawn_direct_version_command(
     }
     suppress_toolchain_auto_install(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
-    command.spawn()
+    spawn_bounded(&mut command)
 }
 
 /// Stop a version probe from installing a toolchain the repo asks for.
@@ -173,8 +173,7 @@ pub(crate) fn detect_python_binary_version(
     let mut command = Command::new(python);
     command.arg("--version");
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
-    let child = command.spawn().ok()?;
+    let child = spawn_bounded(&mut command).ok()?;
     let output = wait_with_timeout(child, "venv python", deadline).ok()?;
     if !output.status.success() {
         return None;
@@ -200,9 +199,8 @@ fn execute_mise_version_command(
     command.current_dir(path);
     suppress_toolchain_auto_install(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
 
-    let child = match command.spawn() {
+    let child = match spawn_bounded(&mut command) {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::language(format!("Failed to execute mise: {e}"))),
@@ -239,7 +237,11 @@ fn check_deadline(label: &str, deadline: Option<Instant>) -> Result<()> {
 ///
 /// # Errors
 /// If the child's I/O fails or the time runs out.
-fn wait_with_timeout(child: Child, label: &str, deadline: Option<Instant>) -> Result<Output> {
+fn wait_with_timeout(
+    child: BoundedChild,
+    label: &str,
+    deadline: Option<Instant>,
+) -> Result<Output> {
     let waited = match deadline {
         None => crate::process::wait_with_timeout(child, VERSION_COMMAND_TIMEOUT),
         Some(at) => crate::process::wait_with_timeout_and_reap(

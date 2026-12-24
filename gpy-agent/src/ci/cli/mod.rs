@@ -19,7 +19,7 @@ use crate::config::GitSettings;
 use crate::config::ci_hosts::{CiHost, CiProvider, HostName, provider_of};
 use crate::debug_log;
 use crate::git::native::remotes;
-use crate::process::{WaitError, spawn_in_own_process_group, wait_with_timeout_and_grace};
+use crate::process::{WaitError, spawn_bounded, wait_with_timeout_and_grace};
 use crate::sync_ext::MutexExt;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -161,8 +161,7 @@ impl CliSource {
     /// # Errors
     /// Returns [`QueryError::Spawn`] or [`QueryError::TimedOut`].
     fn run(&self, mut command: Command, limit: Duration) -> Result<Output, QueryError> {
-        spawn_in_own_process_group(&mut command);
-        let child = command.spawn().map_err(|_error| QueryError::Spawn)?;
+        let child = spawn_bounded(&mut command).map_err(|_error| QueryError::Spawn)?;
         wait_with_timeout_and_grace(child, limit, self.limits.grace).map_err(|error| match error {
             WaitError::TimedOut(_) => QueryError::TimedOut,
             WaitError::Io(_) | WaitError::WorkerDisconnected => QueryError::Spawn,

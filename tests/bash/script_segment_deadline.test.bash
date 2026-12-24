@@ -26,9 +26,8 @@
 # Hang: every prompt within T + 500 ms, which only a missed
 # deadline breaks. GPY_STRICT_DEADLINE=1 enforces both; 0 enforces the hang
 # bound and only reports strict. The default is 1, or 0 under CI: shared
-# runners (macOS above all) are too noisy for strict. The advisory
-# strict step of the Performance budgets job in pr-gate.yml runs this test with
-# GPY_STRICT_DEADLINE=1.
+# runners (macOS above all) are too noisy for strict. The non-gating
+# perf-advisory job in pr-gate.yml runs this test with GPY_STRICT_DEADLINE=1.
 #
 # With strict off, a shell's latency block is retried (3 attempts, a NOTE for
 # each retry with the shell, attempt, shown pattern and load) when the only

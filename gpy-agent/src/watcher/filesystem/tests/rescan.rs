@@ -260,3 +260,69 @@ fn queue_overflow_triggers_whole_repo_rescan() {
         pending.event
     );
 }
+
+/// Which of `roots` a rescan naming `named` refreshes, sorted, one entry per refresh.
+fn roots_rescanned_below(roots: &[&str], named: &str) -> Vec<PathBuf> {
+    let watched: HashSet<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let registry = test_registry(true, watched.clone());
+    let (callback, events) = recording_callback();
+    FileSystemWatcher::process_event(
+        &Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(PathBuf::from(named)),
+        &Arc::new(callback),
+        &registry,
+        TEST_FOLLOWUP_DELAY,
+        &no_op_scheduler(),
+    );
+    let mut rescanned: Vec<PathBuf> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|pending| pending.repo.clone())
+        .filter(|repo| watched.contains(repo))
+        .collect();
+    rescanned.sort();
+    rescanned
+}
+
+/// The OS may name any directory above the changes it dropped, `/` included:
+/// every watched root below it is affected, as is the one it lies in.
+#[test]
+fn rescan_naming_a_directory_refreshes_every_watched_root_below_it() {
+    const ROOTS: &[&str] = &[
+        "/gpy-rescan/app",
+        "/gpy-rescan/app/vendor/lib",
+        "/gpy-rescan/app-two",
+        "/gpy-rescan/group/deep/tool",
+    ];
+    let cases: &[(&str, &[&str])] = &[
+        ("/", ROOTS),
+        ("/gpy-rescan", ROOTS),
+        ("/gpy-rescan/group", &["/gpy-rescan/group/deep/tool"]),
+        // Equal to a root, which holds another; a sibling shares its name's start.
+        (
+            "/gpy-rescan/app",
+            &["/gpy-rescan/app", "/gpy-rescan/app/vendor/lib"],
+        ),
+        // Inside one root and above the repository nested in it.
+        (
+            "/gpy-rescan/app/vendor",
+            &["/gpy-rescan/app", "/gpy-rescan/app/vendor/lib"],
+        ),
+        (
+            "/gpy-rescan/app/vendor/lib/src",
+            &["/gpy-rescan/app/vendor/lib"],
+        ),
+        ("/gpy-rescan/ap", &[]),
+    ];
+    for (named, expected) in cases {
+        let mut wanted: Vec<PathBuf> = expected.iter().map(PathBuf::from).collect();
+        wanted.sort();
+        assert_eq!(
+            roots_rescanned_below(ROOTS, named),
+            wanted,
+            "rescan of {named}"
+        );
+    }
+}

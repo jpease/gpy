@@ -320,6 +320,7 @@ fn a_result_landing_during_a_theme_rerender_is_not_put_back() {
             CachedStatus {
                 status: &status,
                 newest: &newest,
+                as_of: None,
             },
             &setup.config,
             &setup.ctx.theme_manager.get(),
@@ -381,6 +382,13 @@ fn only_a_repository_with_a_shell_is_asked_about() {
     setup.scanned(&commit('a'));
     setup.ctx.ci_poller().poll_due();
     let board = setup.ctx.instant_cache.ci();
+    assert_eq!(board.due(Instant::now()).len(), 1, "still due, not claimed");
+
+    // Nor is one whose only shell is in a repository nested in it.
+    let nested = setup.repo.join("nested");
+    fs::create_dir_all(nested.join(".git")).expect("nested repository");
+    setup.ctx.registry.register(u32::MAX, Some(nested));
+    setup.ctx.ci_poller().poll_due();
     assert_eq!(board.due(Instant::now()).len(), 1, "still due, not claimed");
 
     setup

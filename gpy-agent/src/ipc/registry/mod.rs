@@ -54,8 +54,6 @@ enum PidIdentity {
 /// [`ClientInfo`] fields needed after releasing the registry lock.
 struct ClientSnapshot {
     pid: u32,
-    #[cfg_attr(not(unix), allow(dead_code))]
-    cwd: Option<PathBuf>,
     started_at: Option<u64>,
     verified_at: Option<Instant>,
 }
@@ -91,9 +89,53 @@ impl Default for ClientDirectory {
     }
 }
 
+/// The directory a client is in and the repository it belongs to.
+#[derive(Clone, Debug)]
+struct Workspace {
+    /// Canonical, unless the directory was already gone.
+    cwd: PathBuf,
+    /// The nearest enclosing worktree root as last resolved, by the walk the
+    /// watcher and the shells' cache keys use; `None` outside a worktree,
+    /// bare repositories included. Resolved when the client registers or
+    /// reports its directory, which a shell's prompt does again once its
+    /// repository changed; never per event.
+    root: Option<PathBuf>,
+}
+
+impl Workspace {
+    fn resolve(cwd: PathBuf) -> Self {
+        let canonical = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let root = crate::git::find_worktree_root(&canonical);
+        Self {
+            cwd: canonical,
+            root,
+        }
+    }
+
+    /// Whether a change published for canonical `target` can alter the prompt
+    /// drawn here. `target` is a repository root or, outside a repository, the
+    /// directory its language entries are keyed by.
+    ///
+    /// Without a known root any `target` at or above the directory counts: a
+    /// project root, a bare repository, or a repository created since `root`
+    /// was resolved. With one, the client's own repository counts, and so
+    /// does a `target` between it and the directory: it can only be a
+    /// repository created since, and nearer than `root`. A repository above
+    /// or below the client's own never does.
+    fn sees(&self, target: &Path) -> bool {
+        self.root.as_deref() == Some(target)
+            || (self.cwd.starts_with(target)
+                && self
+                    .root
+                    .as_deref()
+                    .is_none_or(|root| target.starts_with(root)))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ClientInfo {
-    cwd: Option<PathBuf>,
+    /// `None` for a client registered without a directory.
+    workspace: Option<Workspace>,
     /// Start time at registration, re-checked before a signal so a recycled
     /// PID is never signaled. `None` means "nothing to compare", not a mismatch.
     started_at: Option<u64>,
@@ -103,6 +145,26 @@ struct ClientInfo {
     verified_at: Option<Instant>,
 }
 
+impl ClientInfo {
+    /// Whether a change of `target` concerns this client; `None` concerns
+    /// everyone, and a client without a directory hears of every change. The
+    /// one rule behind both delivery and [`ClientDirectory::has_subscriber`].
+    fn subscribes_to(&self, target: Option<&Path>) -> bool {
+        match (target, &self.workspace) {
+            (Some(changed), Some(workspace)) => workspace.sees(changed),
+            _ => true,
+        }
+    }
+
+    const fn snapshot(&self, pid: u32) -> ClientSnapshot {
+        ClientSnapshot {
+            pid,
+            started_at: self.started_at,
+            verified_at: self.verified_at,
+        }
+    }
+}
+
 impl ClientDirectory {
     /// Get all registered repositories and their associated client PIDs.
     #[must_use]
@@ -110,7 +172,10 @@ impl ClientDirectory {
         self.inner
             .lock_or_recover()
             .iter()
-            .filter_map(|(pid, info)| info.cwd.as_ref().map(|cwd| (*pid, cwd.clone())))
+            .filter_map(|(pid, info)| {
+                let workspace = info.workspace.as_ref()?;
+                Some((*pid, workspace.cwd.clone()))
+            })
             .collect()
     }
 
@@ -140,12 +205,11 @@ impl ClientDirectory {
     /// Register a client PID for future updates.
     pub fn register(&self, pid: u32, cwd: Option<PathBuf>) {
         let started_at = self.process_start_time(pid);
-        // Store canonical so `paths_related` doesn't rely on caller canonicalization.
-        let stored_cwd = cwd.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+        let workspace = cwd.map(Workspace::resolve);
         self.inner.lock_or_recover().insert(
             pid,
             ClientInfo {
-                cwd: stored_cwd,
+                workspace,
                 started_at,
                 verified_at: started_at.map(|_| Instant::now()),
             },
@@ -218,11 +282,10 @@ impl ClientDirectory {
     /// Update the tracked workspace; returns `false` if `pid` is not registered.
     #[must_use]
     pub fn update_workspace(&self, pid: u32, cwd: &Path) -> bool {
-        // Same canonical-cwd invariant as `register`.
-        let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let workspace = Workspace::resolve(cwd.to_path_buf());
         let mut updated = false;
         self.inner.lock_or_recover().entry(pid).and_modify(|info| {
-            info.cwd = Some(canonical_cwd);
+            info.workspace = Some(workspace);
             updated = true;
         });
         updated
@@ -256,7 +319,7 @@ impl ClientDirectory {
     pub fn prune_dead_clients(&self) -> Vec<u32> {
         let mut dead_pids = Vec::new();
 
-        for client in self.client_snapshots() {
+        for client in self.client_snapshots(None) {
             if !Self::is_client_alive(client.pid)
                 || self.pid_identity(&client) == PidIdentity::Recycled
             {
@@ -280,54 +343,44 @@ impl ClientDirectory {
         dead_pids
     }
 
-    /// Ring the repaint doorbell for all clients, or those whose cwd is related
-    /// to `target`, pruning dead PIDs. `target` and client paths must already
-    /// be canonical.
+    /// Ring the repaint doorbell for all clients, or those whose own repository
+    /// (outside one, directory) is `target`, pruning dead PIDs. `target` must
+    /// already be canonical.
     pub fn notify_repaint(&self, target: Option<&Path>) {
-        self.notify_with_signal(target, None);
+        self.ring_clients(self.client_snapshots(target), None);
     }
 
     /// Ask every client to reload: write `<pid>.reload`, then ring.
     pub fn notify_reload(&self) {
         debug_log!("agent", "Notifying clients to reload via SIGURG");
-        self.notify_with_signal(None, Some(ShellFlag::Reload));
+        self.ring_clients(self.client_snapshots(None), Some(ShellFlag::Reload));
     }
 
-    /// Copy clients out so the broadcast loop never holds the lock during syscalls.
-    fn client_snapshots(&self) -> Vec<ClientSnapshot> {
+    /// Copy the clients `target` concerns out (all for `None`), so the
+    /// broadcast loop never holds the lock during syscalls.
+    fn client_snapshots(&self, target: Option<&Path>) -> Vec<ClientSnapshot> {
         self.inner
             .lock_or_recover()
             .iter()
-            .map(|(pid, info)| ClientSnapshot {
-                pid: *pid,
-                cwd: info.cwd.clone(),
-                started_at: info.started_at,
-                verified_at: info.verified_at,
-            })
+            .filter(|(_, info)| info.subscribes_to(target))
+            .map(|(pid, info)| info.snapshot(*pid))
             .collect()
     }
 
-    fn notify_with_signal(&self, target: Option<&Path>, flag: Option<ShellFlag>) {
+    fn ring_clients(&self, clients: Vec<ClientSnapshot>, flag: Option<ShellFlag>) {
         #[cfg(not(unix))]
         {
-            let _ = (target, flag);
+            let _ = (clients, flag);
         }
         #[cfg(unix)]
         {
             let _ring = crate::profiling::Timer::new("doorbell_broadcast");
-            let clients = self.client_snapshots();
             let shell_dir = flag.and_then(|_| self.shell_dir.clone().or_else(default_shell_dir));
 
             let mut stale: Vec<u32> = Vec::new();
             let mut rung = 0_usize;
 
             for client in clients {
-                if let (Some(target_path), Some(client_path)) = (target, client.cwd.as_deref())
-                    && !Self::paths_related(client_path, target_path)
-                {
-                    continue;
-                }
-
                 match self.pid_identity(&client) {
                     PidIdentity::Matches => {}
                     PidIdentity::Recycled => {
@@ -381,25 +434,13 @@ impl ClientDirectory {
         Arc::new(self)
     }
 
-    // Not `#[cfg(unix)]`: `has_subscriber` needs it on every platform. Paths are canonical.
-    fn paths_related(client: &Path, target: &Path) -> bool {
-        if client == target {
-            return true;
-        }
-
-        client.starts_with(target) || target.starts_with(client)
-    }
-
-    /// Whether any client would be targeted by a signal for canonical `repo`;
-    /// shares [`Self::paths_related`] so it cannot drift from delivery.
+    /// Whether [`Self::notify_repaint`] for canonical `repo` would ring anyone.
     #[must_use]
     pub fn has_subscriber(&self, repo: &Path) -> bool {
-        let guard = self.inner.lock_or_recover();
-        guard.values().any(|info| {
-            info.cwd
-                .as_deref()
-                .is_none_or(|cwd| Self::paths_related(cwd, repo))
-        })
+        self.inner
+            .lock_or_recover()
+            .values()
+            .any(|info| info.subscribes_to(Some(repo)))
     }
 
     /// Number of registered clients.
@@ -420,3 +461,6 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod doorbell_tests;
+
+#[cfg(all(test, unix))]
+mod subscription_tests;

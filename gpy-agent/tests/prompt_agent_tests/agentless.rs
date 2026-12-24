@@ -17,11 +17,11 @@ const STALE: &str = "STALE-LANG-SENTINEL";
 
 /// A stale TTL: an entry a minute old is stale.
 const STALE_TTL: (&str, &str) = ("GPY_LANGUAGE_CACHE_TTL_SECONDS", "5");
-const OFF: (&str, &str) = ("GPY_AGENT_ENABLED", "0");
+pub const OFF: (&str, &str) = ("GPY_AGENT_ENABLED", "0");
 
 /// A shell drawing `segments` with languages as plain names, versions shown
 /// or not, the supervisor off and no agent running.
-fn shell(segments: &str, show_versions: bool) -> Shell {
+pub fn shell(segments: &str, show_versions: bool) -> Shell {
     let shell = Shell::new(segments);
     configure(&shell, segments, show_versions);
     shell
@@ -40,7 +40,7 @@ fn configure(shell: &Shell, segments: &str, show_versions: bool) {
 }
 
 /// `<home>/<name>`, holding an empty file per name in `files`.
-fn project(shell: &Shell, name: &str, files: &[&str]) -> PathBuf {
+pub fn project(shell: &Shell, name: &str, files: &[&str]) -> PathBuf {
     let dir = shell.root().join(name);
     std::fs::create_dir_all(&dir).expect("mkdir");
     for file in files {
@@ -198,7 +198,7 @@ const BUDGET: (&str, &str) = ("GPY_IPC_COLD_TIMEOUT_MS", "1000");
 
 /// Write an executable `name` running `body` in `<home>/stubs`; the `PATH`
 /// that finds it first.
-fn stub(shell: &Shell, name: &str, body: &str) -> String {
+pub fn stub(shell: &Shell, name: &str, body: &str) -> String {
     let dir = shell.root().join("stubs");
     std::fs::create_dir_all(&dir).expect("mkdir stubs");
     let tool = dir.join(name);
@@ -208,7 +208,7 @@ fn stub(shell: &Shell, name: &str, body: &str) -> String {
 }
 
 /// The lines a stub wrote to `log`.
-fn lines(log: &Path) -> Vec<String> {
+pub fn lines(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log).map_or_else(
         |_| Vec::new(),
         |text| text.lines().map(str::to_owned).collect(),

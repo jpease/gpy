@@ -40,7 +40,9 @@ ps0_path() {
 # output. <prelude> is child rc code run before gpy.bash is sourced; the rc
 # then sources gpy.bash from $GPY_TEST_ROOT at top level, like the installer's
 # rc block, and runs <trailer>. <input> is piped to the interactive child, one
-# prompt cycle per line.
+# prompt cycle per line. <input> must be ASCII: the child runs in the C locale,
+# where Bash 3.2's readline takes each byte of any other character as a Meta
+# key. Put such text in <prelude>, which is read from a file.
 run_child() {
     local rc="$SANDBOX/rc.bash"
     {
@@ -156,13 +158,14 @@ nounset_scenario() {
     git -C "$repo" init -q
     run_child "
 set -u
+__bare_prompt='❯ '
 PATH=\$GPY_TEST_BIN:\$PATH
 unset GPY_AGENT_SOCKET_PATH $unsets" 'cd "$HOME/nu-repo"
 true
 false
 cd /
 cd "$HOME/nu-repo"
-echo "bare=[$([[ $PS1 == "❯ " ]] && echo 1 || echo 0)]"
+echo "bare=[$([[ $PS1 == "$__bare_prompt" ]] && echo 1 || echo 0)]"
 exit'
     if [[ "$CHILD_OUT" == *"unbound variable"* ]]; then
         fail "$label: set -u produced unbound-variable errors:"

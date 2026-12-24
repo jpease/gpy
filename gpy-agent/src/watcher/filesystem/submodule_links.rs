@@ -1,4 +1,4 @@
-//! Which watched repositories hold another watched repository as a submodule.
+//! Which watched repositories hold another repository as a submodule.
 //!
 //! An edit in a watched submodule is attributed to the submodule alone, yet it
 //! also changes how its superproject reports the gitlink. The event thread
@@ -6,13 +6,22 @@
 //! each watched repository above it is looked up once on a background thread
 //! and cached here.
 //!
+//! A submodule that keeps its own `.git` directory moves its commit there, and
+//! nothing in the path of that change names the superproject, unlike one below
+//! the superproject's `.git/modules`
+//! ([`WatchRegistry::attribute_submodule_parents`]). The same relation answers
+//! for it, watched or not: a repository nobody watches is linked to the watched
+//! ones above it when its git directory first changes.
+//!
 //! A link is looked up when either repository is armed and again when the
 //! parent's index changes, the only file that can turn a path into a gitlink or
 //! back, or when events were dropped for either repository, since that change
 //! may be among them. It is dropped when either repository stops being
 //! watched. A lookup that fails is not an answer: the link stays unknown until
 //! the next of those triggers, and meanwhile the parent is refreshed as it
-//! would be were the child not watched separately.
+//! would be were the child not watched separately. The link of an unwatched
+//! child is dropped instead of looked up again, and made anew when the child
+//! changes next: a repository may hold any number of them.
 //!
 //! Only a gitlink at the child's own path counts. A submodule nested in a
 //! submodule reaches the outermost repository through the watched one between
@@ -33,6 +42,26 @@ use std::thread;
 /// (relative to it) as a submodule; `None` when git cannot say.
 pub(crate) type GitlinkQuery = Arc<dyn Fn(&Path, &Path) -> Option<bool> + Send + Sync>;
 
+/// What changed in a repository, which decides who else reports it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ChildChange {
+    /// Files in its working tree. A parent that reports no working-tree
+    /// changes of its own reports none of its submodules' either.
+    WorkingTree,
+    /// Its git directory, or something unknown that may include it.
+    GitDir,
+}
+
+impl ChildChange {
+    /// Whether `parent`, known to hold the repository, is to be refreshed.
+    fn shows_in(self, parent: &Path, registry: &WatchRegistry) -> bool {
+        match self {
+            Self::WorkingTree => registry.root_worktree_watched(parent),
+            Self::GitDir => registry.root_is_registered(parent),
+        }
+    }
+}
+
 /// What the last finished lookup said about one parent and child.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -44,7 +73,7 @@ enum Answer {
     NotGitlink,
 }
 
-/// What an eligible edit in the child means for the parent of one link.
+/// What an eligible change in the child means for the parent of one link.
 enum Verdict {
     /// Refresh the parent now.
     Refresh,
@@ -54,12 +83,15 @@ enum Verdict {
     Quiet,
 }
 
-/// One watched repository above a watched child.
+/// One watched repository above a child.
 struct Link {
     parent: PathBuf,
-    /// The parent's `<gitdir>/index`, as resolved when a repository of the
-    /// link was last armed; a change there starts a new lookup.
+    /// The parent's `<gitdir>/index`, as resolved by the last lookup; empty
+    /// before the first. A change there starts a new lookup.
     parent_index: PathBuf,
+    /// The child is not watched: the link was made for a change in its git
+    /// directory and lasts until something may have changed the answer.
+    on_demand: bool,
     answer: Answer,
     /// A lookup thread owns this link.
     running: bool,
@@ -69,12 +101,26 @@ struct Link {
     /// Tells this link from one created anew for the same pair while a lookup
     /// of the previous one ran.
     epoch: u64,
-    /// Watchers that saw an edit in the child while a lookup that may show a
-    /// gitlink ran. One entry per watcher however many edits it saw.
-    waiting: Vec<Arc<PendingCallback>>,
+    /// Watchers that saw a change in the child while a lookup that may show a
+    /// gitlink ran. One entry per watcher however many changes it saw, with
+    /// the one that reaches the most parents.
+    waiting: Vec<(Arc<PendingCallback>, ChildChange)>,
 }
 
 impl Link {
+    const fn new(parent: PathBuf, epoch: u64) -> Self {
+        Self {
+            parent,
+            parent_index: PathBuf::new(),
+            on_demand: false,
+            answer: Answer::Unknown,
+            running: false,
+            stale: false,
+            epoch,
+            waiting: Vec::new(),
+        }
+    }
+
     const fn verdict(&self) -> Verdict {
         match (self.answer, self.running) {
             // A running lookup refreshes this answer; until it lands the
@@ -96,22 +142,23 @@ impl Link {
         true
     }
 
-    fn wait(&mut self, callback: &Arc<PendingCallback>) {
-        if !self
+    fn wait(&mut self, callback: &Arc<PendingCallback>, change: ChildChange) {
+        let known = self
             .waiting
-            .iter()
-            .any(|known| Arc::ptr_eq(known, callback))
-        {
-            self.waiting.push(Arc::clone(callback));
+            .iter_mut()
+            .find(|(watcher, _)| Arc::ptr_eq(watcher, callback));
+        match known {
+            Some((_, widest)) => *widest = change.max(*widest),
+            None => self.waiting.push((Arc::clone(callback), change)),
         }
     }
 }
 
 /// A lookup to start: `(parent, child, epoch)`.
-type Lookup = (PathBuf, PathBuf, u64);
+pub(crate) type Lookup = (PathBuf, PathBuf, u64);
 
 /// The submodule relations among the roots of one [`WatchRegistry`], keyed by
-/// child root. Empty unless a watched repository lies inside another.
+/// child root. Empty unless a repository lies inside a watched one.
 pub(crate) struct SubmoduleLinks {
     links: Mutex<HashMap<PathBuf, Vec<Link>>>,
     next_epoch: AtomicU64,
@@ -126,6 +173,34 @@ impl SubmoduleLinks {
             next_epoch: AtomicU64::new(0),
             query,
         }
+    }
+
+    /// Link `child` to each of `parents` it is not linked to yet, and return
+    /// the lookups to start for the new links.
+    pub(crate) fn link_to<'parents>(
+        &self,
+        child: &Path,
+        parents: impl Iterator<Item = &'parents Path>,
+        child_watched: bool,
+    ) -> Vec<Lookup> {
+        let mut due = Vec::new();
+        let mut links = self.links.lock_or_recover();
+        for parent in parents {
+            let known = links.entry(child.to_path_buf()).or_default();
+            if known.iter().any(|link| link.parent == parent) {
+                continue;
+            }
+            let mut link = Link::new(parent.to_path_buf(), self.new_epoch());
+            link.on_demand = !child_watched;
+            link.request_lookup();
+            due.push((link.parent.clone(), child.to_path_buf(), link.epoch));
+            known.push(link);
+        }
+        due
+    }
+
+    fn new_epoch(&self) -> u64 {
+        self.next_epoch.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Drop every link `root` is the parent or the child of. A lookup still
@@ -178,10 +253,9 @@ fn index_path(root: &Path) -> PathBuf {
 }
 
 /// Look up, in the background, how the freshly armed `root` relates to every
-/// watched root above and below it. Runs off the event thread: it reads the
-/// parents' `.git` pointers.
+/// watched root above and below it.
 pub(super) fn repo_armed(root: &Path, registry: &Arc<WatchRegistry>) {
-    let pairs: Vec<(PathBuf, PathBuf, PathBuf)> = registry
+    let pairs: Vec<(PathBuf, PathBuf)> = registry
         .root_snapshot()
         .into_iter()
         .filter_map(|other| {
@@ -195,10 +269,6 @@ pub(super) fn repo_armed(root: &Path, registry: &Arc<WatchRegistry>) {
                 None
             }
         })
-        .map(|(parent, child)| {
-            let index = index_path(&parent);
-            (parent, child, index)
-        })
         .collect();
     if pairs.is_empty() {
         return;
@@ -208,25 +278,17 @@ pub(super) fn repo_armed(root: &Path, registry: &Arc<WatchRegistry>) {
     let mut due = Vec::new();
     {
         let mut guard = links.links.lock_or_recover();
-        for (parent, child, parent_index) in pairs {
+        for (parent, child) in pairs {
             let parents = guard.entry(child.clone()).or_default();
             let position = parents
                 .iter()
                 .position(|link| link.parent == parent)
                 .unwrap_or_else(|| {
-                    parents.push(Link {
-                        parent: parent.clone(),
-                        parent_index: PathBuf::new(),
-                        answer: Answer::Unknown,
-                        running: false,
-                        stale: false,
-                        epoch: links.next_epoch.fetch_add(1, Ordering::Relaxed),
-                        waiting: Vec::new(),
-                    });
+                    parents.push(Link::new(parent.clone(), links.new_epoch()));
                     parents.len().saturating_sub(1)
                 });
             if let Some(link) = parents.get_mut(position) {
-                link.parent_index = parent_index;
+                link.on_demand = false;
                 if link.request_lookup() {
                     due.push((parent, child, link.epoch));
                 }
@@ -243,47 +305,61 @@ pub(super) fn parent_index_changed(path: &Path, registry: &Arc<WatchRegistry>) {
     if path.file_name() != Some(OsStr::new("index")) {
         return;
     }
-    let mut due = Vec::new();
-    {
-        let mut guard = registry.submodule_links().links.lock_or_recover();
-        for (child, parents) in guard.iter_mut() {
-            for link in parents.iter_mut() {
-                if link.parent_index == path && link.request_lookup() {
-                    due.push((link.parent.clone(), child.clone(), link.epoch));
-                }
-            }
-        }
-    }
-    start_lookups(due, registry);
+    renew_links(registry, |_, link| link.parent_index == path);
 }
 
 /// Look every link with one of `roots` as its parent or child up again, in the
 /// background: events were dropped there, and the parent index write
 /// [`parent_index_changed`] acts on may be one of them.
 pub(super) fn events_dropped(roots: &[PathBuf], registry: &Arc<WatchRegistry>) {
+    renew_links(registry, |child, link| {
+        roots.contains(&link.parent) || roots.iter().any(|root| root == child)
+    });
+}
+
+/// Look every link whose answer may be `outdated` up again, in the background,
+/// or drop it if its child is not watched and no lookup is running for it.
+fn renew_links(registry: &Arc<WatchRegistry>, outdated: impl Fn(&Path, &Link) -> bool) {
     let mut due = Vec::new();
-    {
-        let mut guard = registry.submodule_links().links.lock_or_recover();
-        if guard.is_empty() {
-            return;
-        }
-        for (child, parents) in guard.iter_mut() {
-            let child_affected = roots.contains(child);
-            for link in parents.iter_mut() {
-                if (child_affected || roots.contains(&link.parent)) && link.request_lookup() {
+    registry
+        .submodule_links()
+        .links
+        .lock_or_recover()
+        .retain(|child, parents| {
+            parents.retain_mut(|link| {
+                if !outdated(child, link) {
+                    return true;
+                }
+                if link.on_demand && !link.running {
+                    return false;
+                }
+                if link.request_lookup() {
                     due.push((link.parent.clone(), child.clone(), link.epoch));
                 }
-            }
-        }
-    }
+                true
+            });
+            !parents.is_empty()
+        });
     start_lookups(due, registry);
 }
 
-/// The watched repositories to refresh now because an eligible working-tree
-/// edit landed in `child`: those holding it as a submodule, and in turn those
-/// holding them. A parent whose lookup is still running is refreshed through
-/// `callback` when it shows a gitlink. Parents that report no working-tree
-/// changes are left out.
+/// The watched repositories to refresh now because the git directory at the
+/// root of `child`, watched or not, changed: [`owners_to_refresh`], after
+/// linking `child` to the watched repositories above it. No git and no
+/// filesystem access; a new link is looked up in the background.
+pub(super) fn owners_of_moved_repo(
+    child: &Path,
+    registry: &Arc<WatchRegistry>,
+    callback: &Arc<PendingCallback>,
+) -> Vec<PathBuf> {
+    start_lookups(registry.link_to_roots_above(child), registry);
+    owners_to_refresh(child, registry, callback, ChildChange::GitDir)
+}
+
+/// The watched repositories to refresh now because of `change` in `child`:
+/// those holding it as a submodule, and in turn those holding them. A parent
+/// whose lookup is still running is refreshed through `callback` when it shows
+/// a gitlink. Parents the change does not show in are left out.
 ///
 /// One lock and one hash lookup for a repository nothing watched lies above;
 /// no git, no filesystem access and, there, no allocation.
@@ -291,6 +367,7 @@ pub(super) fn owners_to_refresh(
     child: &Path,
     registry: &WatchRegistry,
     callback: &Arc<PendingCallback>,
+    change: ChildChange,
 ) -> Vec<PathBuf> {
     let mut owners: Vec<PathBuf> = Vec::new();
     {
@@ -306,7 +383,7 @@ pub(super) fn owners_to_refresh(
                     Verdict::Refresh if !owners.contains(&link.parent) => {
                         owners.push(link.parent.clone());
                     }
-                    Verdict::Wait => link.wait(callback),
+                    Verdict::Wait => link.wait(callback, change),
                     Verdict::Refresh | Verdict::Quiet => {}
                 }
             }
@@ -317,20 +394,20 @@ pub(super) fn owners_to_refresh(
             visited = visited.saturating_add(1);
         }
     }
-    owners.retain(|owner| registry.root_worktree_watched(owner));
+    owners.retain(|owner| change.shows_in(owner, registry));
     owners
 }
 
 /// Deliver `event_for(root)` for `repo` and for every watched superproject
-/// [`owners_to_refresh`] names: a change in `repo` reported off the event
-/// thread changes each owner's gitlink as one reported at once does.
+/// [`owners_to_refresh`] names: a working-tree change in `repo` reported off
+/// the event thread changes each owner's gitlink as one reported at once does.
 pub(super) fn refresh_with_owners(
     repo: &Path,
     registry: &WatchRegistry,
     callback: &Arc<PendingCallback>,
     event_for: impl Fn(PathBuf) -> PendingEvent,
 ) {
-    for owner in owners_to_refresh(repo, registry, callback) {
+    for owner in owners_to_refresh(repo, registry, callback, ChildChange::WorkingTree) {
         callback(event_for(owner));
     }
     callback(event_for(repo.to_path_buf()));
@@ -345,7 +422,7 @@ fn start_lookups(due: Vec<Lookup>, registry: &Arc<WatchRegistry>) {
 }
 
 /// Ask git about one link with no lock held, store the answer, and settle the
-/// edits that waited on it: the parent is refreshed for a gitlink and for a
+/// changes that waited on it: the parent is refreshed for a gitlink and for a
 /// failed lookup, which proves nothing, and left alone otherwise.
 fn run_lookup(registry: &WatchRegistry, parent: &Path, child: &Path, epoch: u64) {
     let links = registry.submodule_links();
@@ -359,6 +436,15 @@ fn run_lookup(registry: &WatchRegistry, parent: &Path, child: &Path, epoch: u64)
                 return;
             };
             link.stale = false;
+        }
+        // Known before the query, so an index written after it is noticed.
+        let parent_index = index_path(parent);
+        {
+            let mut guard = links.links.lock_or_recover();
+            let Some(link) = find(&mut guard, parent, child, epoch) else {
+                return;
+            };
+            link.parent_index = parent_index;
         }
         let held = (links.query)(parent, relative);
         let mut guard = links.links.lock_or_recover();
@@ -390,10 +476,10 @@ fn run_lookup(registry: &WatchRegistry, parent: &Path, child: &Path, epoch: u64)
         break waiting;
     };
 
-    for callback in waiting {
-        // The edited paths were not kept; the child's root names its gitlink.
-        let mut owners = owners_to_refresh(parent, registry, &callback);
-        if registry.root_worktree_watched(parent) {
+    for (callback, change) in waiting {
+        // The changed paths were not kept; the child's root names its gitlink.
+        let mut owners = owners_to_refresh(parent, registry, &callback, change);
+        if change.shows_in(parent, registry) {
             owners.push(parent.to_path_buf());
         }
         for owner in owners {

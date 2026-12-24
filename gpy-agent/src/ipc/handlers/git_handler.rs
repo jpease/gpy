@@ -31,8 +31,9 @@ const FAILURE_TTL: Duration = Duration::from_secs(5);
 /// `agent.live_updates = false`, or no watcher) is trusted without a rescan,
 /// so prompts in quick succession share one scan. Only a status scanned
 /// while the repository was already unwatched qualifies, and a noted change
-/// ends it at once; see [`GitStatusCache::get_canonical_unwatched`]. Deliberately
-/// not configurable: it bounds how stale an unwatched prompt can be.
+/// ends it at once; see [`GitStatusCache::get_canonical_unwatched`]. Reusing
+/// it leaves the age of the instant entries alone, so it never adds to the
+/// time shells show one before they ask again. Deliberately not configurable.
 const UNWATCHED_TRUST_TTL: Duration = Duration::from_secs(2);
 
 /// Recent failures by canonical repository root.
@@ -150,7 +151,9 @@ struct GitStatusJob {
 /// request started under the config a reload has since replaced. A
 /// suppression left by an exclusion that has since lapsed is released when
 /// that config enables `git_root`; an exclusion a reload applied meanwhile
-/// keeps it.
+/// keeps it. A status scanned while nothing watched the repository is written
+/// as old as it is ([`CachedStatus::as_of`]), however late it is published
+/// again (for another `prev_bg`, or beside a CI result).
 pub(crate) fn publish_and_repaint(
     deps: &RenderDeps,
     git_cache: &GitStatusCache,
@@ -168,6 +171,7 @@ pub(crate) fn publish_and_repaint(
         CachedStatus {
             status,
             newest: &newest,
+            as_of: git_cache.unwatched_as_of(git_root),
         },
         &config,
         &deps.theme_manager,
@@ -362,8 +366,15 @@ impl GitHandler {
         let watch = self.watch_state(&git_root, &config);
         if let Some(cached_status) = self.trusted_cached(&git_root, watch) {
             // Whatever changed the cached status already published its files, so a hit
-            // only refreshes their mtime; a missing file takes the write path.
-            if !self.render.instant_cache.touch_git(&git_root, prev_bg) {
+            // only refreshes their mtime, which a watch vouches for and a reused
+            // unwatched status does not; a missing file takes the write path.
+            let instant_cache = &self.render.instant_cache;
+            let on_disk = if matches!(watch, Watch::Unwatched) {
+                instant_cache.holds_git(&git_root, prev_bg)
+            } else {
+                instant_cache.touch_git(&git_root, prev_bg)
+            };
+            if !on_disk {
                 publish_and_repaint(
                     &self.render,
                     &self.git_cache,
@@ -668,7 +679,7 @@ mod tests {
     use crate::ipc::ClientDirectory;
     use crate::ipc::fixtures::render_deps;
     use std::assert_matches;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
     /// Bound on each status load.
@@ -1287,6 +1298,117 @@ mod tests {
 
         cache.age_entry_for_test(&git_root, UNWATCHED_TRUST_TTL, UNWATCHED_TRUST_TTL);
         assert_eq!(served_state(&handler, &git_root), RepositoryState::Dirty);
+    }
+
+    /// Give every instant-cache file under `dir` an mtime of `when`.
+    fn stamp_files(dir: &Path, when: std::time::SystemTime) {
+        for (path, _content, _modified) in file_snapshot(dir) {
+            std::fs::set_times(&path, std::fs::FileTimes::new().set_modified(when))
+                .expect("stamp cache file");
+        }
+    }
+
+    /// #332: a request answered from a reused unwatched status looked at
+    /// nothing, so the entries it finds stale stay stale. Stamping them as
+    /// current hid a change made since the scan for another shell-side TTL.
+    /// The first request after the reuse scans, and its entries show the
+    /// change.
+    #[test]
+    fn reusing_an_unwatched_status_leaves_stale_entries_stale() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let git_root = init_dirty_repo(&temp_dir);
+        let cache_dir = temp_dir.path().join("instant");
+        let handler = handler_caching_in(&cache_dir, crate::config::Config::default())
+            .with_watcher(Arc::new(Mutex::new(None)));
+        // Clean, scanned unwatched; the untracked file came right after.
+        let scan_clean = || {
+            handler
+                .git_cache
+                .apply_unwatched_full_scan(&git_root, Instant::now(), status(0), HashMap::new())
+                .expect("the scan is cached")
+        };
+        let clean = scan_clean();
+        publish_and_repaint(&handler.render, &handler.git_cache, &git_root, &clean, None);
+        let hour_ago = std::time::SystemTime::now()
+            .checked_sub(Duration::from_hours(1))
+            .expect("an hour ago is representable");
+        stamp_files(&cache_dir, hour_ago);
+        let stale = file_snapshot(&cache_dir);
+        assert!(!stale.is_empty(), "control: the entries exist");
+
+        scan_clean();
+        assert_eq!(
+            served_state(&handler, &git_root),
+            RepositoryState::Clean,
+            "control: the young status is reused"
+        );
+        assert_eq!(
+            file_snapshot(&cache_dir),
+            stale,
+            "a reused status must not make its entries look current"
+        );
+
+        // The documented refresh time: the reuse is over by the time a shell
+        // finds the entries of the scan stale, so the refresh it sends scans.
+        let shell_ttl =
+            Duration::from_secs(crate::env_config::GIT_INSTANT_CACHE_TTL_SECONDS.count());
+        assert!(UNWATCHED_TRUST_TTL < shell_ttl);
+        handler
+            .git_cache
+            .age_entry_for_test(&git_root, UNWATCHED_TRUST_TTL, UNWATCHED_TRUST_TTL);
+        assert_eq!(served_state(&handler, &git_root), RepositoryState::Dirty);
+        for ((path, shown, modified), (_, before, _)) in
+            file_snapshot(&cache_dir).into_iter().zip(stale)
+        {
+            assert!(modified > hour_ago, "{} is current", path.display());
+            assert_ne!(shown, before, "{} shows the change", path.display());
+        }
+    }
+
+    /// Publishing a status again without a scan (a `prev_bg` not rendered
+    /// yet, a CI result) keeps the age of the scan when nothing watched the
+    /// repository since, so no entry outlives the shell-side TTL counted from
+    /// that scan. A watched status is current, and a failed scan holds the
+    /// shells off for a TTL: both are stamped with the present.
+    #[test]
+    fn a_republished_unwatched_status_keeps_the_age_of_its_scan() {
+        const AGE: Duration = Duration::from_mins(10);
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let git_root = temp_dir.path().join("repo");
+        std::fs::create_dir_all(git_root.join(".git")).expect("git dir");
+        let cache_dir = temp_dir.path().join("instant");
+        let handler = handler_caching_in(&cache_dir, crate::config::Config::default());
+        let cache = &handler.git_cache;
+        // Whether every entry is about as old as the scan, or about now.
+        let republished_ages = |prev_bg: &str| {
+            cache.age_entry_for_test(&git_root, AGE, AGE);
+            let held = cache.get_any_canonical(&git_root).expect("a status");
+            publish_and_repaint(&handler.render, cache, &git_root, &held, Some(prev_bg));
+            let half_age_ago = std::time::SystemTime::now()
+                .checked_sub(AGE / 2)
+                .expect("minutes ago are representable");
+            let files = file_snapshot(&cache_dir);
+            assert!(!files.is_empty(), "control: {prev_bg} was published");
+            files
+                .into_iter()
+                .map(|(_, _, modified)| modified < half_age_ago)
+                .collect::<HashSet<_>>()
+        };
+        let (old, current) = (HashSet::from([true]), HashSet::from([false]));
+
+        cache
+            .apply_unwatched_full_scan(&git_root, Instant::now(), status(0), HashMap::new())
+            .expect("the scan is cached");
+        assert_eq!(republished_ages("red"), old, "new entries");
+        assert_eq!(republished_ages("red"), old, "entries already there");
+
+        cache
+            .mark_stale_error(&git_root, None)
+            .expect("a last good status");
+        assert_eq!(republished_ages("red"), current, "after a failed scan");
+
+        cache.set_canonical(&git_root, status(0), HashMap::new());
+        assert_eq!(republished_ages("red"), current, "a watched status");
     }
 
     /// A noted change ends the unwatched trust at once, whatever the age.

@@ -26,6 +26,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// The render inputs of the instant entries since the latest reload
 /// re-rendered them.
@@ -116,6 +117,12 @@ pub struct CachedStatus<'a> {
     /// The status the status cache holds for the repository now; called once
     /// per file written.
     pub newest: &'a dyn Fn() -> Option<RepositoryStatus>,
+    /// When the status was last known to be current, `None` for now. The
+    /// files get it as their mtime, from which shells tell their age: a
+    /// status nothing has confirmed since its scan
+    /// ([`GitStatusCache::unwatched_as_of`](crate::git::cache::GitStatusCache::unwatched_as_of))
+    /// must not hold off the refresh that would replace it.
+    pub as_of: Option<SystemTime>,
 }
 
 /// A detection read from the detection cache, with the cache and the
@@ -207,6 +214,8 @@ impl WriteGate<'_> {
 pub(super) struct GitRendering<'a> {
     pub(super) generation: Option<u64>,
     pub(super) newest: Option<&'a dyn Fn() -> Option<RepositoryStatus>>,
+    /// See [`CachedStatus::as_of`]; applies only beside `newest`.
+    pub(super) as_of: Option<SystemTime>,
     /// What the CI board shows for the repository.
     pub(super) ci: Option<CiState>,
     pub(super) config: &'a Config,
@@ -336,6 +345,7 @@ impl InstantPromptCache {
             let rendering = GitRendering {
                 generation: Some(epoch.generation),
                 newest: Some(cached.newest),
+                as_of: cached.as_of,
                 ci,
                 config: render_config,
                 theme: &theme,
@@ -382,6 +392,7 @@ impl InstantPromptCache {
             let rendering = GitRendering {
                 generation: None,
                 newest: Some(cached.newest),
+                as_of: cached.as_of,
                 ci,
                 config,
                 theme,
@@ -409,6 +420,7 @@ impl InstantPromptCache {
         let &GitRendering {
             generation,
             newest,
+            as_of,
             ci,
             config,
             theme,
@@ -419,6 +431,7 @@ impl InstantPromptCache {
             status: newest.map(|current| CachedStatus {
                 status,
                 newest: current,
+                as_of,
             }),
             detection: None,
             ci: Some(RenderedCi {

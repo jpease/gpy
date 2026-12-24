@@ -167,28 +167,33 @@ impl SourceWatches {
 
     /// Release every source watch not in `wanted`.
     fn release_except(&mut self, coordinator: &mut WatchCoordinator, wanted: &[SourceWatch]) {
-        for stale in self
+        let released: Vec<ArmedSource> = self
             .sources
             .extract_if(.., |source| !wanted.contains(&source.watch))
-        {
+            .collect();
+        for stale in &released {
             unwatch(coordinator, &stale.watch.path, stale.watch.target_dir);
-            unregister(coordinator.registry(), &stale);
+            self.unregister_unused(coordinator.registry(), &stale.spellings);
         }
     }
 
-    /// Watch and register whatever of `wanted` is not armed yet.
+    /// Register and watch whatever of `wanted` is not armed yet. Registered
+    /// first: the polling backend decides while arming which directories below
+    /// a source to leave out as ignored.
     fn acquire(&mut self, coordinator: &mut WatchCoordinator, wanted: Vec<SourceWatch>) {
         for source in wanted {
-            if self.sources.iter().any(|armed| armed.watch == source)
-                || !watch(coordinator, &source.path, source.target_dir)
-            {
+            if self.sources.iter().any(|armed| armed.watch == source) {
                 continue;
             }
-            let spellings = source.register.as_ref().map_or_else(Vec::new, |path| {
+            let spellings = source.register.as_ref().map_or_default(|path| {
                 coordinator
                     .registry()
                     .register_reload_path(path, ReloadKind::Theme)
             });
+            if !watch(coordinator, &source.path, source.target_dir) {
+                self.unregister_unused(coordinator.registry(), &spellings);
+                continue;
+            }
             self.sources.push(ArmedSource {
                 watch: source,
                 spellings,
@@ -196,17 +201,25 @@ impl SourceWatches {
         }
     }
 
-    /// Drop every registration; the watches go with their coordinator.
-    pub(super) fn unregister(self, registry: &WatchRegistry) {
-        for source in &self.sources {
-            unregister(registry, source);
+    /// Drop the reload spellings among `stale` that no source holds now; two
+    /// sources may lead to one directory.
+    fn unregister_unused(&self, registry: &WatchRegistry, stale: &[PathBuf]) {
+        for spelling in stale {
+            if !self
+                .sources
+                .iter()
+                .any(|source| source.spellings.contains(spelling))
+            {
+                registry.unregister_reload_path(spelling);
+            }
         }
     }
-}
 
-fn unregister(registry: &WatchRegistry, source: &ArmedSource) {
-    for spelling in &source.spellings {
-        registry.unregister_reload_path(spelling);
+    /// Drop every registration; the watches go with their coordinator.
+    pub(super) fn unregister(self, registry: &WatchRegistry) {
+        for spelling in self.sources.iter().flat_map(|source| &source.spellings) {
+            registry.unregister_reload_path(spelling);
+        }
     }
 }
 
@@ -231,5 +244,111 @@ fn unwatch(coordinator: &mut WatchCoordinator, path: &Path, shallow: bool) {
     };
     if let Err(e) = released {
         debug_log!("theme", "Failed to unwatch {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::{SourceWatch, SourceWatches, wanted_watches};
+    use crate::theme::overlay::load_path;
+    use crate::theme::user_copy::builtin_content;
+    use crate::watcher::{ReloadKind, WatchCoordinator};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    fn polling_coordinator() -> WatchCoordinator {
+        WatchCoordinator::new_polling(
+            Duration::from_millis(50),
+            Box::new(|_event| {}),
+            Duration::from_secs(60),
+        )
+        .expect("coordinator")
+    }
+
+    /// The source a plugin's `themes` directory at `path`, reached as `named`, is.
+    fn themes_dir(path: &Path, named: &Path) -> SourceWatch {
+        SourceWatch {
+            path: path.to_path_buf(),
+            target_dir: false,
+            register: Some(named.to_path_buf()),
+        }
+    }
+
+    /// The polling backend arms each directory on its own and leaves out the
+    /// ignored ones, but none below a theme source.
+    #[test]
+    fn polled_theme_source_keeps_its_ignored_subdirectories() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let base = std::fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+        let themes = base.join("plugin/themes");
+        let ignored = themes.join("drafts");
+        std::fs::create_dir_all(&ignored).expect("themes dir");
+        std::fs::write(themes.join(".gitignore"), "drafts/\n").expect("write .gitignore");
+        let theme = themes.join("mine.toml");
+        std::fs::write(&theme, builtin_content("default").expect("builtin")).expect("write theme");
+        let chain = load_path(&theme).expect("load theme").chain;
+        let mut coordinator = polling_coordinator();
+
+        SourceWatches::default().acquire(
+            &mut coordinator,
+            wanted_watches(&chain, Some(&base.join("config/gpy"))),
+        );
+
+        let polled = coordinator.held_watches().1;
+        assert!(polled.contains_key(&themes), "polled: {polled:?}");
+        assert!(polled.contains_key(&ignored), "polled: {polled:?}");
+    }
+
+    /// A source that cannot be watched is not left registered, and does not
+    /// take a registration another source holds with it.
+    #[test]
+    fn failed_watch_undoes_its_own_registration_only() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let base = std::fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+        let themes = base.join("themes");
+        std::fs::create_dir_all(&themes).expect("themes dir");
+        let missing = base.join("missing");
+        let mut coordinator = polling_coordinator();
+        let mut watches = SourceWatches::default();
+
+        watches.acquire(
+            &mut coordinator,
+            vec![
+                themes_dir(&themes, &themes),
+                themes_dir(&missing, &missing),
+                themes_dir(&missing, &themes),
+            ],
+        );
+
+        let armed: Vec<&PathBuf> = watches.sources.iter().map(|s| &s.watch.path).collect();
+        assert_eq!(armed, [&themes], "only the directory there is watched");
+        let registry = coordinator.registry();
+        assert_eq!(registry.reload_kind(&missing), None);
+        assert_eq!(registry.reload_kind(&themes), Some(ReloadKind::Theme));
+    }
+
+    /// Two sources reached by different names share the canonical spelling;
+    /// releasing one keeps it for the other.
+    #[test]
+    fn releasing_a_source_keeps_a_spelling_another_one_holds() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let base = std::fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+        let themes = base.join("themes");
+        let link = base.join("link");
+        std::fs::create_dir_all(&themes).expect("themes dir");
+        std::os::unix::fs::symlink(&themes, &link).expect("link themes");
+        let mut coordinator = polling_coordinator();
+        let mut watches = SourceWatches::default();
+        watches.acquire(
+            &mut coordinator,
+            vec![themes_dir(&themes, &themes), themes_dir(&themes, &link)],
+        );
+
+        watches.release_except(&mut coordinator, &[themes_dir(&themes, &themes)]);
+
+        let registry = coordinator.registry();
+        assert_eq!(registry.reload_kind(&link), None);
+        assert_eq!(registry.reload_kind(&themes), Some(ReloadKind::Theme));
     }
 }

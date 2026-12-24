@@ -4,6 +4,8 @@ name: Cross-Platform Test
 # gate-legs.yml) on Linux and macOS, plus the Windows leg. The weekly run
 # builds without the cache and catches runner-image and toolchain drift that no
 # PR exercised; a push to main also seeds the build cache the PR gate restores.
+# A push to main skips the macOS shell shards when the PR gate already passed
+# on exactly its tree; macOS runners are scarce. Every other run has all legs.
 on:
   push:
     branches: [main]
@@ -24,14 +26,54 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  proof:
+    name: Check whether the PR gate proved this tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Job-level reads for the proof lookup (scripts/release-gate-proven.sh).
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      proven: ${{ steps.proven.outputs.proven }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only a push has a merged PR to prove it; elsewhere the output stays
+      # empty. Any doubt, including a failing script, runs every leg.
+      - name: Check whether the PR gate already proved this tree
+        id: proven
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! ./scripts/release-gate-proven.sh --sha "$GITHUB_SHA" --repo "$REPO" >proof.out; then
+            printf 'proven=false\nreason=proof script failed; running the full gate\n' >proof.out
+          fi
+          cat proof.out >>"$GITHUB_OUTPUT"
+          if grep -qx 'proven=true' proof.out; then
+            echo "::notice title=macOS shell shards::SKIPPED, $(sed -n 's/^reason=//p' proof.out)"
+          else
+            echo "::notice title=macOS shell shards::RUN, $(sed -n 's/^reason=//p' proof.out)"
+          fi
+
   gate-legs:
     # A push to main saves the cache every PR gate restores (a PR's own cache
     # would be visible to that PR alone). The weekly run skips the cache, so
     # it still builds cold.
+    needs: [proof]
+    # A failed proof job must not skip the legs.
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/gate-legs.yml
     with:
       cache: ${{ github.event_name != 'schedule' }}
       save-cache: ${{ github.ref == 'refs/heads/main' }}
+      skip-macos-shell: ${{ needs.proof.result == 'success' && needs.proof.outputs.proven == 'true' }}
 
   windows-gate:
     uses: ./.github/workflows/windows-gate.yml

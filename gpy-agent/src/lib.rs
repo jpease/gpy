@@ -45,6 +45,9 @@ pub mod git;
 mod heap_profile;
 /// Importers for third-party prompt configurations (Starship).
 pub mod import;
+/// Ends the children of `gpy prompt` when a signal ends it.
+#[cfg(unix)]
+pub mod interrupt;
 /// Inter-process communication (IPC) server and protocol.
 pub mod ipc;
 /// Programming language detection and version parsing.

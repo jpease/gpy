@@ -133,6 +133,8 @@ pub struct InstalledIntegration {
     /// Where its scripts are installed: the tree the rc block sources, or the
     /// current data root's when the block names none.
     pub dir: PathBuf,
+    /// The data root's tree for this shell, the one `gpy setup` installs into.
+    pub setup_dir: PathBuf,
     /// The `gpy` version that installed them; `None` for a tree written
     /// before setup stamped versions.
     pub version: Option<String>,
@@ -174,14 +176,15 @@ pub(super) fn installed_integrations_in(env: &Environment) -> Vec<InstalledInteg
                     false,
                 ),
             };
-            let dir = entry.as_deref().map_or_else(
-                || shell_dir_for(&root, shell),
-                |sourced| tree_dir_of(shell, sourced),
-            );
+            let setup_dir = shell_dir_for(&root, shell);
+            let dir = entry
+                .as_deref()
+                .map_or_else(|| setup_dir.clone(), |sourced| tree_dir_of(shell, sourced));
             let version = stamped_version(&dir);
             Some(InstalledIntegration {
                 shell,
                 dir,
+                setup_dir,
                 version,
                 rc,
                 entry,

@@ -9,6 +9,7 @@ mod probe;
 mod queue;
 mod submodule_links;
 
+use super::registry::own_git_dir_root;
 use super::watch_set::WatchMode;
 use super::{
     DelayedEventScheduler, PendingCallback, PendingEvent, WatchRegistry,
@@ -31,7 +32,8 @@ use notify::event::{EventKind, Flag};
 use poll_rebuild::PollRebuilder;
 use probe::{FallbackPolicy, FilesystemProbes, ProbeContext, ProbeTiming, spawn_health_probe};
 use queue::{EVENT_QUEUE_CAPACITY, EventReceiver, EventSender, event_queue};
-pub(crate) use submodule_links::SubmoduleLinks;
+use submodule_links::ChildChange;
+pub(crate) use submodule_links::{Lookup, SubmoduleLinks};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -471,7 +473,12 @@ impl FileSystemWatcher {
         let is_new_directory = is_directory_create(event.kind, path);
         // The repository and every watched superproject holding it as a
         // submodule: the edit changes how each reports its gitlink.
-        let owners = submodule_links::owners_to_refresh(&repo, registry, callback_arc);
+        let owners = submodule_links::owners_to_refresh(
+            &repo,
+            registry,
+            callback_arc,
+            ChildChange::WorkingTree,
+        );
         for root in owners.into_iter().chain(std::iter::once(repo)) {
             if is_new_directory {
                 Self::schedule_directory_followup(
@@ -508,20 +515,26 @@ impl FileSystemWatcher {
     }
 
     /// Emit one Git event per registered superproject whose gitlink may change via
-    /// submodule metadata at `path`; no other arm reaches these.
+    /// submodule metadata at `path`; no other arm reaches these. The path names
+    /// the superproject of a git directory under `.git/modules`; for a repository
+    /// with its own `.git`, the relation of the two roots does.
     fn emit_submodule_parent_fanout(
         path: &Path,
-        registry: &WatchRegistry,
+        registry: &Arc<WatchRegistry>,
         callback_arc: &Arc<PendingCallback>,
     ) {
-        let parents = registry.attribute_submodule_parents(path);
-        if parents.is_empty() {
-            return;
-        }
-        // Callbacks must not run under the registry lock.
-        let registered = registry.filter_registered_roots(parents);
+        let owners = if let Some(root) = own_git_dir_root(path) {
+            submodule_links::owners_of_moved_repo(root, registry, callback_arc)
+        } else {
+            let parents = registry.attribute_submodule_parents(path);
+            if parents.is_empty() {
+                return;
+            }
+            // Callbacks must not run under the registry lock.
+            registry.filter_registered_roots(parents)
+        };
 
-        for repo in registered {
+        for repo in owners {
             callback_arc(PendingEvent::git(repo, path.to_path_buf()));
         }
     }
@@ -592,10 +605,15 @@ impl FileSystemWatcher {
         // First, so a superproject whose answer was "no submodule" is
         // refreshed below when the new lookup lands, not left out.
         submodule_links::events_dropped(&roots, registry);
-        // Edits dropped in a submodule were dropped for its superprojects too.
+        // Changes dropped in a submodule were dropped for its superprojects too.
         for index in 0..roots.len() {
             let owners = roots.get(index).map_or_default(|root| {
-                submodule_links::owners_to_refresh(root, registry, callback_arc)
+                submodule_links::owners_to_refresh(
+                    root,
+                    registry,
+                    callback_arc,
+                    ChildChange::GitDir,
+                )
             });
             for owner in owners {
                 if !roots.contains(&owner) {
@@ -608,8 +626,10 @@ impl FileSystemWatcher {
         }
     }
 
-    /// Watched roots a rescan event affects; a pathless event (inotify
-    /// `IN_Q_OVERFLOW`) affects all of them.
+    /// Watched roots a rescan event affects: the one holding each directory it
+    /// names and every one below it, since the OS may name a directory above
+    /// all of them, up to `/`. A pathless event (inotify `IN_Q_OVERFLOW`)
+    /// affects all roots.
     fn affected_rescan_roots(event: &Event, registry: &WatchRegistry) -> Vec<PathBuf> {
         if event.paths.is_empty() {
             return registry.root_snapshot();
@@ -620,6 +640,7 @@ impl FileSystemWatcher {
             .iter()
             .filter_map(|path| attribute_repo(path, registry))
             .collect();
+        roots.extend(registry.roots_below(&event.paths));
         roots.sort();
         roots.dedup();
         roots

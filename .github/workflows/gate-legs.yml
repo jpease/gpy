@@ -1,8 +1,10 @@
 name: Gate legs
 
-# The Rust and shell gate legs on Linux and macOS, shared by the PR gate and
-# the post-merge/weekly run (cross-platform-test.yml). Callers choose the cache
-# policy; the legs and shards are the same everywhere.
+# The Rust and shell gate legs on Linux and macOS, shared by the PR gate, the
+# release and the post-merge/weekly run (cross-platform-test.yml). Callers
+# choose the cache policy; the legs and shards are the same everywhere, except
+# that a push to main whose tree the PR gate already proved skips the macOS
+# shell shards (skip-macos-shell; tests/repo/ci_gate_shape).
 on:
   workflow_call:
     inputs:
@@ -12,6 +14,10 @@ on:
         default: true
       save-cache:
         description: Save the cargo build cache from the Rust leg.
+        type: boolean
+        default: false
+      skip-macos-shell:
+        description: Skip the macOS shell shards, for a tree the PR gate already passed on.
         type: boolean
         default: false
 
@@ -49,7 +55,7 @@ jobs:
 
       # quality-check.sh fails under CI when any of these is missing.
       - name: Install Rust tooling (nextest, audit, deny, machete)
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest,cargo-audit,cargo-deny,cargo-machete,just
 
@@ -57,7 +63,12 @@ jobs:
       - name: Install shells and shell-suite prerequisites
         uses: ./.github/actions/install-shells
 
+      # The gate's one release build. macOS builds release-dist for the check
+      # below; Linux stays on release, whose dependencies pr-gate.yml's perf
+      # job restores from the cache main saves.
       - name: Rust toolchain gate
+        env:
+          GPY_GATE_RELEASE_PROFILE: ${{ runner.os == 'macOS' && 'release-dist' || 'release' }}
         run: just check-rust
 
       # dyld loads every linked framework at exec, so one a dependency pulls
@@ -65,9 +76,7 @@ jobs:
       # Only a fat-LTO build drops dead references, hence release-dist.
       - name: Check gpy links only libSystem (macOS)
         if: runner.os == 'macOS'
-        run: |
-          cargo build --locked --profile release-dist --bin gpy --manifest-path gpy-agent/Cargo.toml
-          ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
+        run: ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
 
   shell:
     name: Shell gate (${{ matrix.os }}, ${{ matrix.parts }})
@@ -76,12 +85,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         # Three shards of `quality-check.sh --shell-only` per OS, balanced on
         # measured wall time: the Bash suite in two halves (bash1, bash2),
-        # and everything else. Together they must cover every part
+        # and everything else. `checks` gives the same result on every
+        # platform, so only Linux runs it; every other part runs on both. The
+        # first list is for skip-macos-shell, the second is every shard
         # (tests/repo/ci_gate_shape).
-        parts: [bash1, bash2, "checks,repo,fish,zsh"]
+        include: >-
+          ${{ fromJSON(inputs.skip-macos-shell && '[
+          {"os": "ubuntu-latest", "parts": "bash1"},
+          {"os": "ubuntu-latest", "parts": "bash2"},
+          {"os": "ubuntu-latest", "parts": "checks,repo,fish,zsh"}
+          ]' || '[
+          {"os": "ubuntu-latest", "parts": "bash1"},
+          {"os": "ubuntu-latest", "parts": "bash2"},
+          {"os": "ubuntu-latest", "parts": "checks,repo,fish,zsh"},
+          {"os": "macos-latest", "parts": "bash1"},
+          {"os": "macos-latest", "parts": "bash2"},
+          {"os": "macos-latest", "parts": "repo,fish,zsh"}
+          ]') }}
 
     steps:
       - name: Checkout
@@ -99,7 +121,7 @@ jobs:
       # One shellcheck version on every runner; cargo-audit backs the
       # dependency-advisory claims test.
       - name: Install just, shellcheck and cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: just,shellcheck,cargo-audit
 

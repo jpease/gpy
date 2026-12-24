@@ -2,7 +2,7 @@ name: PR Quality Gate
 
 # Rust and shell gates on Linux and macOS (reusable gate-legs.yml), the
 # CLI-only Windows leg, a clean-container install and the absolute performance
-# budgets, plus a non-gating coverage job.
+# budgets, plus non-gating coverage and advisory-benchmark jobs.
 #
 # Require only `gate-result` in the branch ruleset; it fails unless every
 # gating leg succeeded.
@@ -27,8 +27,9 @@ concurrency:
 
 jobs:
   gate-legs:
-    # The Rust and shell legs; cross-platform-test.yml runs the same legs
-    # after merge. This PR run restores the cache that run saves on main.
+    # The Rust and shell legs; cross-platform-test.yml runs them again after
+    # merge (without the macOS shell shards when this run proved the tree).
+    # This PR run restores the cache that run saves on main.
     uses: ./.github/workflows/gate-legs.yml
     with:
       cache: true
@@ -56,7 +57,7 @@ jobs:
           save-if: "false"
 
       - name: Install Rust tooling (nextest, llvm-cov)
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest,cargo-llvm-cov,just
 
@@ -75,9 +76,8 @@ jobs:
           if-no-files-found: warn
 
   perf:
-    # The absolute micro-benchmark budgets (benchmarks/perf-budgets.json)
-    # gate. The base-vs-head canary on the same runner and the strict
-    # script-segment deadline are advisory: reported in the step summary only.
+    # The absolute micro-benchmark budgets (benchmarks/perf-budgets.json) and
+    # the benchmark integrity run gate; advisory timing is in perf-advisory.
     name: Performance budgets
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -86,8 +86,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The canary builds the PR's base commit in a worktree.
-          fetch-depth: 0
           persist-credentials: false
 
       # Restores the cache cross-platform-test.yml saves on main (release
@@ -118,39 +116,70 @@ jobs:
       - name: Benchmark integrity (ci-bench.sh --integrity)
         run: ./scripts/ci-bench.sh --integrity
 
-      # Advisory: the canary does not measure its own noise floor.
+      - name: Upload performance results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-results
+          path: |
+            bench-results.json
+            bench-results/
+          if-no-files-found: warn
+
+  perf-advisory:
+    # Non-gating: not a `needs` of gate-result, which would wait for it.
+    # Shared-runner timing is too noisy to gate on: the canary does not measure
+    # its own noise floor, and the strict deadline is a p99 bound. The job
+    # turns red and the step summary shows why; the run stays green.
+    name: Advisory benchmarks (non-gating)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The canary builds the PR's base commit in a worktree.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          shared-key: rust
+          save-if: "false"
+
       - name: Base-vs-head canary
-        continue-on-error: true
-        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           GPY_PERF_CANARY_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
-          ./scripts/perf-canary.sh --mode warn 2>&1 | tee perf-canary.txt
+          status=0
+          ./scripts/perf-canary.sh --mode warn >perf-canary.txt 2>&1 || status=$?
+          cat perf-canary.txt
           {
             echo '### perf-canary (base vs head, same runner)'
             echo '```'
             cat perf-canary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # The quiet-host acceptance of the script-segment deadline (p99 within T + 80 ms).
       # The shell gate runs the same test with only the hang bound enforced.
-      # Advisory, like the two steps below it.
+      # `!cancelled()` here and below: a failed canary must not skip it.
       - name: Install shells for the strict deadline test
-        continue-on-error: true
         if: ${{ !cancelled() }}
         uses: ./.github/actions/install-shells
 
       # The test skips, and a skip fails under CI, unless the binaries exist.
       - name: Build gpy for the strict deadline test
-        continue-on-error: true
         if: ${{ !cancelled() }}
         run: cargo build --locked --bins
         working-directory: gpy-agent
 
-      # Advisory: shared-runner timing is too noisy to gate on p99.
       - name: Script segment deadline, strict p99
-        continue-on-error: true
         if: ${{ !cancelled() }}
         env:
           GPY_STRICT_DEADLINE: "1"
@@ -166,16 +195,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      - name: Upload performance results
+      - name: Upload advisory results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: perf-results
+          name: perf-advisory-results
           path: |
-            bench-results.json
             perf-canary.txt
             deadline-strict.txt
-            bench-results/
           if-no-files-found: warn
 
   fresh-install:

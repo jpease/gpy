@@ -81,19 +81,30 @@ times. The PR gate runs, each as its own job so one failure never hides
 another's verdict:
 
 - the Rust gate (format, strict clippy, nextest, doc tests, `cargo audit`,
-  `cargo deny`, a release build);
-- the Fish, Bash and Zsh integration suites on `ubuntu-latest` and
-  `macos-latest`;
-- the absolute performance budgets (`scripts/bench.sh --ci`) and an advisory
-  base-vs-head canary;
+  `cargo deny`, a release build; on macOS that build is `release-dist`, and
+  its `gpy` must link only libSystem);
+- the Fish, Bash and Zsh integration suites and the repository invariant
+  tests on `ubuntu-latest` and `macos-latest`;
+- the repository checks (licenses, privacy patterns, links, file size), Fish
+  lint, `shellcheck` and `actionlint`, on `ubuntu-latest` only, since their
+  result does not depend on the platform;
+- the absolute performance budgets (`scripts/bench.sh --ci`);
 - a clean-container fresh install on `ubuntu:24.04`, with the upgrade,
   idempotency and repository-code scenarios in `tests/docker/scenarios/`;
 - the reasons-on-new-allows check (`scripts/check-new-allows.py`);
 - the Windows leg.
 
+Two further jobs are non-gating, and `gate-result` does not wait for them:
+coverage, and `perf-advisory` (the base-vs-head canary and the strict p99
+script-segment deadline test).
+
 The Rust and shell legs run through the reusable `gate-legs.yml`, so their
 checks are named `gate-legs / …`, and `cross-platform-test.yml` calls the same
-workflow after a merge. The one check to require in the branch ruleset is
+workflow after a merge. There, a push to `main` skips the three macOS shell
+shards when `scripts/release-gate-proven.sh` proves that the PR gate passed on
+the same tree; if it cannot, they run. The macOS Rust leg, the Linux legs and
+the Windows leg always run, and so does every leg of the weekly and manual
+runs. The one check to require in the branch ruleset is
 `gate-result`, which fails unless every one of those jobs succeeded. The PR
 gate runs on pull requests from forks with a read-only token and no secrets.
 

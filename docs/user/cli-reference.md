@@ -440,7 +440,8 @@ The migration guide is in [Migrating from Starship](migrating-from-starship.md).
 - `--stdout` - Print both artifacts instead of writing files; cannot be combined
   with `--apply-layout`
 - `--apply-layout` - Also write the derived `enabled_segments` into the
-  active config
+  active config. A source without a `format` derives an order only when it
+  disables a module GPY draws by default
 
 **Example:**
 ```bash

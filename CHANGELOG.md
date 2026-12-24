@@ -95,6 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A plugin that GPY ignores no longer takes another plugin down with it (#320): only a plugin that loads claims its segment names, so a bundled `hostname` stays when a broken user plugin also lists it. A user plugin now also wins a shell-variable-token clash with a bundled one, whatever their ids.
 - `gpy palette import` now says to pass `--name` when a scheme name has no ASCII letters or digits, and the docs describe the file names it derives. (#321)
 - Contributors: the Starship comparison reports name the git the sandbox runs, and no longer leave the CPU blank on arm64 Linux (#325)
+- With `agent.live_updates = false`, or in a repository the agent cannot watch, a new or changed file no longer stays out of the prompt for up to 2 seconds longer than the documented refresh time (#332).
+- A tracked file removed from the index, re-added with `git add -N` and then deleted no longer shows as a merge conflict; it counts as one staged and one unstaged change (#333).
+- Starship import: `[line_break] disabled = true` now gives a one-line prompt (#334).
+- Starship import: a source without a `format` that disables a module GPY draws by default now gets a suggested segment order, which `--apply-layout` writes (#335). Before, the disabled segment stayed in the prompt.
+- `gpy doctor` gives advice that works for an edited startup block that loads an old copy of the scripts: delete the block, then run `gpy setup` (#336).
+- Pressing Ctrl-C while a prompt without an agent is being drawn no longer leaves a slow version tool or git command running (#337).
+- A change to only the refs or index of a submodule that keeps its own `.git` directory, such as `git reset --soft`, now refreshes the superproject's prompt, also when no shell is open in the submodule (#338).
+- When the operating system drops file events and names a directory above your repositories, every watched repository below it now refreshes at once instead of at the next periodic reconcile (#339).
+- A git change repaints only the shells whose own repository changed: a shell in an outer repository no longer repaints for one nested in it, nor the other way round, and CI is asked only about repositories a shell is in (#341).
 
 ## [0.16.1] - 2026-12-22
 

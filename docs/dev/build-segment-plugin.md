@@ -65,7 +65,6 @@ command = "bin/acme-status.sh"
 inputs = ["is_ssh"]
 ttl_secs = 5
 timeout_ms = 300
-require_command = "bin/acme-status.sh"
 
 [settings.style]
 type = "string"

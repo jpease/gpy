@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// Cached status plus file-level details for incremental updates.
 #[derive(Clone, Debug)]
@@ -213,6 +213,23 @@ impl GitStatusCache {
             key.display()
         );
         Some(aggregates)
+    }
+
+    /// When the status of a repository nothing watches was stored. Nothing
+    /// has confirmed it since, so publishing it again must not make it look
+    /// newer. `None` for a missing entry, for one whose full scan did not run
+    /// unwatched (see [`Self::apply_unwatched_full_scan`]), and after a failed
+    /// query ([`Self::mark_stale_error`]): the marked status is that query's
+    /// answer, which holds shells off for their TTL like any other.
+    #[must_use]
+    pub(crate) fn unwatched_as_of(&self, key: &Path) -> Option<SystemTime> {
+        let stored = self
+            .entries
+            .lock_or_recover()
+            .get(key)
+            .filter(|entry| entry.scanned_unwatched && !entry.data.aggregates.stale_error)
+            .map(|entry| entry.updated_at)?;
+        SystemTime::now().checked_sub(stored.elapsed())
     }
 
     /// Get cached status regardless of TTL.

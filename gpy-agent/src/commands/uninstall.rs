@@ -401,9 +401,7 @@ fn ps_view(pid: i32) -> PsView {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
-    let Ok(output) = command
-        .spawn()
+    let Ok(output) = crate::process::spawn_bounded(&mut command)
         .map_err(crate::process::WaitError::Io)
         .and_then(|child| crate::process::wait_with_timeout(child, PS_TIMEOUT))
     else {

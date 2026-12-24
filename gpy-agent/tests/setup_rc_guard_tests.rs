@@ -638,3 +638,54 @@ fn doctor_tells_how_to_fix_a_block_whose_file_is_missing() {
         );
     }
 }
+
+/// Setup updates only the data root's tree, so an edited block sourcing another
+/// old tree has to be deleted before setup can help.
+#[test]
+fn doctor_tells_how_to_fix_a_block_sourcing_an_old_tree() {
+    for (relative, comment, delete) in [
+        ("old/zsh", "", false),
+        ("old/zsh", " # mine", true),
+        (".local/share/gpy/zsh", " # mine", false),
+    ] {
+        let home = TempDir::new().unwrap();
+        let tree = home.path().join(relative);
+        fs::create_dir_all(&tree).unwrap();
+        let entry = tree.join("gpy.zsh");
+        fs::write(&entry, "").unwrap();
+        fs::write(tree.join(".gpy-version"), "0.0.1\n").unwrap();
+        let body = format!("source \"{}\"{comment}", entry.display());
+        fs::write(
+            home.path().join(".zshrc"),
+            block("GPY shell integration", &body),
+        )
+        .unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_gpy"))
+            .arg("doctor")
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output()
+            .expect("failed to spawn gpy doctor");
+
+        let report = String::from_utf8_lossy(&output.stdout);
+        let advice = report
+            .lines()
+            .skip_while(|line| !line.contains("installed by gpy 0.0.1"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{body}: no advice: {report}"));
+        assert!(advice.contains("gpy setup --shell zsh"), "{body}: {advice}");
+        assert_eq!(
+            advice.contains("delete the lines"),
+            delete,
+            "{body}: {advice}"
+        );
+        assert_eq!(
+            advice.contains("install the current scripts"),
+            !delete,
+            "{body}: {advice}"
+        );
+    }
+}

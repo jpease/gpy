@@ -187,33 +187,18 @@ pub fn parse_v2_ahead_behind(ab_str: &str, max_ahead_behind: usize) -> (u32, u32
     }
 }
 
-/// Parses an XY status code into `(is_conflict, is_staged, is_unstaged)`.
-/// X is the index side, Y the worktree; `U`, `AA`, and `DD` are conflicts.
+/// Parses the XY status code of an ordinary or rename record (type `1` or `2`)
+/// into `(is_staged, is_unstaged)`. X is the index side, Y the worktree. The
+/// letters never mean a conflict here, not even `DD`: only the type `u` does.
 #[must_use]
-pub fn parse_v2_file_status(xy: &str) -> (bool, bool, bool) {
+pub fn parse_v2_file_status(xy: &str) -> (bool, bool) {
     const UNMODIFIED: char = '.';
-    const UNTRACKED: char = '?';
-    const UNMERGED: char = 'U';
-    const ADDED: char = 'A';
-    const DELETED: char = 'D';
 
-    if xy.len() < 2 {
-        return (false, false, false);
-    }
-
-    let x = xy.chars().next().unwrap_or(UNMODIFIED);
-    let y = xy.chars().nth(1).unwrap_or(UNMODIFIED);
-
-    let is_conflict = x == UNMERGED
-        || y == UNMERGED
-        || (x == ADDED && y == ADDED)
-        || (x == DELETED && y == DELETED);
-
-    let is_staged = x != UNMODIFIED && x != UNTRACKED;
-
-    let is_unstaged = y != UNMODIFIED && y != UNTRACKED;
-
-    (is_conflict, is_staged, is_unstaged)
+    let mut sides = xy.chars();
+    let (Some(x), Some(y)) = (sides.next(), sides.next()) else {
+        return (false, false);
+    };
+    (x != UNMODIFIED, y != UNMODIFIED)
 }
 
 /// Parses an untracked record (`? <path>`); `-z` paths are taken verbatim.
@@ -232,7 +217,8 @@ pub fn parse_v2_untracked_line(line: impl AsRef<[u8]>) -> Option<PathBuf> {
 #[must_use]
 pub fn parse_v2_changed_line(record: impl AsRef<[u8]>) -> Option<ParsedChangedFile> {
     let line = record.as_ref();
-    let metadata_fields: usize = match line.first()? {
+    let record_type = line.first()?;
+    let metadata_fields: usize = match record_type {
         b'1' => 8,
         b'2' => 9,
         b'u' => 10,
@@ -253,15 +239,15 @@ pub fn parse_v2_changed_line(record: impl AsRef<[u8]>) -> Option<ParsedChangedFi
     }
     let path = path_from_bytes(path_field);
 
-    let (is_conflict, is_staged, is_unstaged) = parse_v2_file_status(xy);
-
-    // Conflicted X/Y letters describe merge sides, not index/worktree changes.
-    let status = if is_conflict {
+    // The X/Y letters of an unmerged record describe merge sides, not
+    // index/worktree changes.
+    let status = if *record_type == b'u' {
         FileStatus {
             conflicted: true,
             ..FileStatus::default()
         }
     } else {
+        let (is_staged, is_unstaged) = parse_v2_file_status(xy);
         FileStatus {
             staged: is_staged,
             unstaged: is_unstaged,
@@ -363,6 +349,32 @@ mod tests {
         assert!(
             !parsed.status.staged && !parsed.status.unstaged,
             "a conflicted entry must not also count as staged or unstaged"
+        );
+    }
+
+    /// What git prints after `git rm --cached f && git add -N f && rm f`: only
+    /// `u` records are unmerged, whatever the two letters are.
+    #[test]
+    fn ordinary_dd_record_is_one_staged_and_one_unstaged_change() {
+        let record = "1 DD N... 100644 100644 000000 7898 e69d f";
+        let parsed = parse_v2_changed_line(record).expect("type 1 record parses");
+        assert_eq!(
+            parsed.status,
+            FileStatus {
+                staged: true,
+                unstaged: true,
+                ..FileStatus::default()
+            }
+        );
+
+        let unmerged = "u DD N... 100644 000000 000000 000000 aaaa 0000 0000 f";
+        let conflict = parse_v2_changed_line(unmerged).expect("unmerged record parses");
+        assert_eq!(
+            conflict.status,
+            FileStatus {
+                conflicted: true,
+                ..FileStatus::default()
+            }
         );
     }
 

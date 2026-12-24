@@ -662,11 +662,9 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
 
     let _subprocess = crate::profiling::GitSubprocess::begin(&mut command);
-    let child = command
-        .spawn()
+    let child = crate::process::spawn_bounded(&mut command)
         .map_err(|e| Error::git(format!("Failed to execute git: {e}")))?;
 
     let output = crate::process::wait_with_timeout(child, remaining).map_err(|e| match e {

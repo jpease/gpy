@@ -329,4 +329,5 @@ mod poll_backend;
 mod poll_rebuild;
 mod probe_policy;
 mod rescan;
+mod submodule_git_dir;
 mod submodule_links;

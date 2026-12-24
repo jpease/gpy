@@ -31,6 +31,7 @@ fn a_write_rendered_before_a_reload_does_not_replace_its_rerender() {
         .write_git(&repo, &status, &config, &new_theme, None, &palette)
         .expect("re-render");
     let stale = GitRendering {
+        as_of: None,
         ci: None,
         generation: Some(read_before.generation),
         newest: None,
@@ -94,6 +95,7 @@ fn a_refresh_overtaken_by_a_reload_publishes_its_status_with_the_reload_config()
     let refresh = CachedStatus {
         status: &refreshed,
         newest: &newest,
+        as_of: None,
     };
     cache
         .publish_git_reading(&repo, refresh, &before, None, read_inputs)
@@ -523,6 +525,7 @@ fn the_reload_cleanup_keeps_what_a_refresh_published_in_its_epoch() {
         let cached = CachedStatus {
             status,
             newest: &newest,
+            as_of: None,
         };
         cache
             .publish_git_reading(repo, cached, &config, None, || {
