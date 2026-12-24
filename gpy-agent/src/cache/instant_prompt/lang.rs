@@ -103,8 +103,8 @@ impl InstantPromptCache {
     /// `drew_text` (some entry just rendered has text), else
     /// [`LANG_MARKER_EMPTY`]. Its change never rings a shell by itself: it
     /// changes only with the entries, whose change does. Written like any
-    /// entry, so an unchanged marker still gets a new mtime, which is what
-    /// the prompt reads the answer's age from. A failed write is logged: the
+    /// entry, so an unchanged marker still gets the entries' mtime, which is
+    /// what the prompt reads the answer's age from. A failed write is logged: the
     /// prompt then omits the segment until the next write.
     pub(super) fn write_lang_markers(
         &self,

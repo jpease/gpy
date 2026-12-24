@@ -161,6 +161,13 @@ pub struct CachedDetection<'a> {
     pub cache: &'a DetectionCache,
     /// The directory `cache` holds it under.
     pub root: &'a Path,
+    /// Whether change events keep it current. If not, the files get the time
+    /// it was stored as their mtime, from which shells tell their age:
+    /// nothing has confirmed it since, so publishing it again must not hold
+    /// off the refresh that would replace it. It must be `false` only where a
+    /// request re-detects an entry past `LANGUAGE_REFRESH_INTERVAL`, or every
+    /// prompt would find the files stale and nothing would renew them.
+    pub watched: bool,
 }
 
 /// What each file write of one render is checked against, under the
@@ -194,6 +201,17 @@ pub(super) struct RenderedCi<'a> {
 }
 
 impl WriteGate<'_> {
+    /// When what is rendered was last known to be current, `None` for now:
+    /// the mtime of the files; see [`CachedStatus::as_of`] and
+    /// [`CachedDetection::watched`].
+    pub(super) fn as_of(&self) -> Option<SystemTime> {
+        self.status.and_then(|cached| cached.as_of).or_else(|| {
+            self.detection
+                .filter(|cached| !cached.watched)
+                .and_then(|cached| cached.detection.as_of())
+        })
+    }
+
     /// Whether a file of this render may be written while `current` is the
     /// render epoch.
     pub(super) fn admits(&self, current: u64) -> bool {

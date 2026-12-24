@@ -596,8 +596,8 @@ impl InstantPromptCache {
     /// written. A write `gate` refuses is skipped: one rendered in another
     /// render epoch than the current one, or from a git status the status
     /// cache no longer holds ([`WriteGate`]). The record notes the epoch the
-    /// content was written or confirmed in. The file's mtime is when its git
-    /// status was last known to be current ([`CachedStatus::as_of`]), else now.
+    /// content was written or confirmed in. The file's mtime is when what it
+    /// shows was last known to be current ([`WriteGate::as_of`]), else now.
     /// # Errors
     /// Returns an error if the cache file cannot be written.
     fn write_cache_file(
@@ -624,9 +624,7 @@ impl InstantPromptCache {
         if gate.is_some_and(|checks| !checks.admits(generation)) {
             return Ok(false);
         }
-        let as_of = gate
-            .and_then(|checks| checks.status)
-            .and_then(|cached| cached.as_of);
+        let as_of = gate.and_then(WriteGate::as_of);
         if cache
             .entries
             .get(&map_key)

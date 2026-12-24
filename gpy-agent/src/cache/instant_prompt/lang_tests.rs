@@ -53,6 +53,7 @@ fn publish(
     let cached = CachedDetection {
         detection: &detection,
         cache: &detections,
+        watched: true,
         root: repo,
     };
     cache
