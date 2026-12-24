@@ -94,6 +94,12 @@ another's verdict:
 - the reasons-on-new-allows check (`scripts/check-new-allows.py`);
 - the Windows leg.
 
+A pull request that changes only documentation runs less: the Linux Rust gate, since
+some of its tests compare the reference pages with the code, the `checks` and `repo`
+shell parts on Linux, and the new-allows check. `scripts/ci-docs-only.sh` decides, and
+counts as documentation only Markdown in the root, `docs/` and `assets/`, and images in
+the last two. `gate-result` accepts a skipped job only in such a run.
+
 Two further jobs are non-gating, and `gate-result` does not wait for them:
 coverage, and `perf-advisory` (the base-vs-head canary and the strict p99
 script-segment deadline test).
@@ -105,7 +111,7 @@ shards when `scripts/release-gate-proven.sh` proves that the PR gate passed on
 the same tree; if it cannot, they run. The macOS Rust leg, the Linux legs and
 the Windows leg always run, and so does every leg of the weekly and manual
 runs. The one check to require in the branch ruleset is
-`gate-result`, which fails unless every one of those jobs succeeded. The PR
+`gate-result`, which fails unless every one of those jobs succeeded, apart from the documentation-only case above. The PR
 gate runs on pull requests from forks with a read-only token and no secrets.
 
 `release.yml` reuses the same legs (`gate-legs.yml`, `windows-gate.yml`, and

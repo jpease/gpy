@@ -105,7 +105,8 @@ Everything below runs on `main`, with a clean tree.
    as the tagged commit, `gate-legs`, `windows-gate` and `fresh-install` are
    skipped as already proven. The log says which path ran (`Release gate:
    SKIPPED` or `FULL GATE`) and why. Any doubt (no merged PR, a different
-   tree, a missing or failed `gate-result`, an API error) runs those three
+   tree, a missing or failed `gate-result`, a documentation-only run that
+   skipped jobs, an API error) runs those three
    jobs, the same reusable workflows the PR gate calls (Rust and shell legs on
    Linux and macOS, the Windows leg) plus the clean-container fresh install.
    Only `new-allows` is not repeated: it diffs a PR against its base, and a
@@ -177,7 +178,7 @@ Everything below runs on `main`, with a clean tree.
 | Archives contain the files the installers reach for | `scripts/package-release.sh` |
 | Build matrix agrees with both installers' asset names | `tests/repo/release_asset_contract.test.bash` |
 | Packaging and note generation still work | `tests/repo/release_packaging.test.bash` |
-| The gate-skip proof fails closed (different tree, no PR, missing or failed `gate-result`, API error) and gates exactly the `gate-legs`, `windows-gate` and `fresh-install` jobs | `tests/repo/release_gate_proven.test.bash` |
+| The gate-skip proof fails closed (different tree, no PR, missing or failed `gate-result`, a run that skipped jobs, API error) and gates exactly the `gate-legs`, `windows-gate` and `fresh-install` jobs | `tests/repo/release_gate_proven.test.bash` |
 | The Linux legs stay pinned to the glibc floor, the gate checks it, and `docs/INSTALL.md` states the same floor | `tests/repo/release_glibc_floor.test.bash` |
 | Cargo.toml and the newest CHANGELOG heading declare the same version | `tests/repo/release_version_consistency.test.bash` |
 | The smoke run passes on the real debug binaries and fails on an agent that answers `--version` but nothing else | `tests/repo/release_smoke.test.bash` |

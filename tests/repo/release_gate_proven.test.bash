@@ -7,7 +7,7 @@
 #       gate-result is proven
 #   (b) every doubt is NOT proven (fails closed): different tree, no merged PR,
 #       two merged PRs, PR merged elsewhere, gate-result failed or missing,
-#       no pr-gate run, API error
+#       a docs-only run that skipped jobs, no pr-gate run, API error
 #   (c) release.yml consults the script and gates every expensive step on it
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -124,6 +124,11 @@ expect "gate-result failed" "$d" false
 d="$(scenario skipped)"
 jq -n '{jobs: [{name: "gate-legs / rust", conclusion: "success"}]}' >"$d/$(fx_name "repos/$REPO/actions/runs/42/jobs?per_page=100")"
 expect "no gate-result job" "$d" false
+
+d="$(scenario docsonly)"
+jq -n '{jobs: [{name: "Performance budgets", conclusion: "skipped"}, {name: "gate-result", conclusion: "success"}]}' \
+    >"$d/$(fx_name "repos/$REPO/actions/runs/42/jobs?per_page=100")"
+expect "a docs-only run that skipped jobs" "$d" false
 
 d="$(scenario wrongworkflow)"
 jq -n '{workflow_runs: [{id: 42, path: ".github/workflows/other.yml"}]}' \

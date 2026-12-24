@@ -4,7 +4,8 @@ name: Gate legs
 # release and the post-merge/weekly run (cross-platform-test.yml). Callers
 # choose the cache policy; the legs and shards are the same everywhere, except
 # that a push to main whose tree the PR gate already proved skips the macOS
-# shell shards (skip-macos-shell; tests/repo/ci_gate_shape).
+# shell shards (skip-macos-shell), and a documentation-only pull request runs
+# only what reads the documentation (docs-only; tests/repo/ci_gate_shape).
 on:
   workflow_call:
     inputs:
@@ -18,6 +19,10 @@ on:
         default: false
       skip-macos-shell:
         description: Skip the macOS shell shards, for a tree the PR gate already passed on.
+        type: boolean
+        default: false
+      docs-only:
+        description: Run only the Linux Rust leg and the checks and repo shell parts, for a pull request that changes only documentation.
         type: boolean
         default: false
 
@@ -36,7 +41,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Some Rust tests compare the reference pages with the code, so a
+        # docs-only run keeps one leg.
+        os: ${{ fromJSON(inputs.docs-only && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
 
     steps:
       - name: Checkout
@@ -89,10 +96,12 @@ jobs:
         # measured wall time: the Bash suite in two halves (bash1, bash2),
         # and everything else. `checks` gives the same result on every
         # platform, so only Linux runs it; every other part runs on both. The
-        # first list is for skip-macos-shell, the second is every shard
+        # lists are for docs-only, for skip-macos-shell, and every shard
         # (tests/repo/ci_gate_shape).
         include: >-
-          ${{ fromJSON(inputs.skip-macos-shell && '[
+          ${{ fromJSON(inputs.docs-only && '[
+          {"os": "ubuntu-latest", "parts": "checks,repo"}
+          ]' || inputs.skip-macos-shell && '[
           {"os": "ubuntu-latest", "parts": "bash1"},
           {"os": "ubuntu-latest", "parts": "bash2"},
           {"os": "ubuntu-latest", "parts": "checks,repo,fish,zsh"}
