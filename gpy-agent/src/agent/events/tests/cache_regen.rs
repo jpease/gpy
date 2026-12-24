@@ -150,6 +150,103 @@ fn theme_change_deletes_git_caches_of_a_repo_no_shell_is_in() {
     );
 }
 
+/// Regenerate for the default config and wait for the language jobs, which
+/// run on this runtime's blocking pool: dropping the runtime waits for them.
+fn regenerate_and_settle(ctx: &AgentContext, config: &Config) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let entered = runtime.enter();
+    regenerate_instant_caches_for_theme_change(ctx, config, LanguageRefreshMode::CachedOnly);
+    drop(entered);
+    drop(runtime);
+}
+
+/// Write language entries, empty so that nothing probes a version, and the
+/// presence markers for the project at `repo`. Whether any file changed.
+fn write_language_entries(ctx: &AgentContext, repo: &Path) -> bool {
+    ctx.instant_cache
+        .write_language_variants(
+            repo,
+            &[],
+            &Config::default(),
+            &ctx.theme_manager.get(),
+            None,
+            &ctx.palette_cache.get(),
+        )
+        .expect("write language cache")
+}
+
+/// The language files of the project at `repo`, its markers included.
+fn language_files_of(cache_dir: &Path, repo: &Path) -> Vec<String> {
+    let prefix = format!("{}.lang", InstantPromptCache::cache_key(repo));
+    let mut files = cache_file_names(cache_dir);
+    files.retain(|name| name.starts_with(&prefix));
+    files
+}
+
+/// As for git: the first prompt after `cd` into a project no shell is in
+/// would draw its language entries from before the change. A project a shell
+/// is in keeps its own until the job that renders them again has run.
+#[test]
+fn theme_change_deletes_language_caches_of_a_project_no_shell_is_in() {
+    let (_tmp_here, here) = create_temp_repo();
+    let (_tmp_away, away) = create_temp_repo();
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    ctx.registry.register(4321, Some(here.clone()));
+    ctx.language_cache.set(&here, Vec::new());
+    assert!(write_language_entries(&ctx, &here) && write_language_entries(&ctx, &away));
+
+    regenerate_and_settle(&ctx, &Config::default());
+
+    assert_eq!(
+        language_files_of(cache_tmp.path(), &away),
+        Vec::<String>::new(),
+        "entries and markers of a project no shell is in must go"
+    );
+    let kept = language_files_of(cache_tmp.path(), &here);
+    for tail in [".lang.none.ansi", ".lang.any-entry.ansi"] {
+        assert!(
+            kept.iter().any(|name| name.ends_with(tail)),
+            "the project a shell is in keeps {tail}: {kept:?}"
+        );
+    }
+    assert!(
+        write_language_entries(&ctx, &away),
+        "the next request must publish the deleted entries again"
+    );
+}
+
+/// Nothing re-renders a project without a cached detection, nor any project
+/// once the segment is off, so a shell being there keeps no old entry.
+#[test]
+fn theme_change_deletes_language_caches_nothing_renders_again() {
+    let mut unlisted = Config::default();
+    unlisted
+        .ui
+        .enabled_segments
+        .retain(|name| name != "language");
+    for (config, detected) in [(Config::default(), false), (unlisted, true)] {
+        let (_tmp, repo) = create_temp_repo();
+        let cache_tmp = tempdir().expect("cache dir");
+        let ctx = make_hermetic_ctx(cache_tmp.path());
+        ctx.registry.register(4321, Some(repo.clone()));
+        if detected {
+            ctx.language_cache.set(&repo, Vec::new());
+        }
+        assert!(write_language_entries(&ctx, &repo));
+
+        regenerate_and_settle(&ctx, &config);
+
+        assert_eq!(
+            language_files_of(cache_tmp.path(), &repo),
+            Vec::<String>::new(),
+            "detected={detected}"
+        );
+    }
+}
+
 /// A status past its TTL is re-rendered too: the shell shows that status
 /// already, so skipping it would leave the old theme up after the reload.
 #[test]

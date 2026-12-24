@@ -1154,7 +1154,7 @@ mod tests {
         let instant_cache = &handler.render.instant_cache;
         instant_cache.adopt_render_config(&excluding);
         instant_cache.begin_render_epoch();
-        instant_cache.remove_git_rendered_before_epoch();
+        instant_cache.remove_rendered_before_epoch(&std::collections::HashSet::new());
         assert!(
             handler
                 .render

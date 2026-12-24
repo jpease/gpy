@@ -5,6 +5,7 @@ use super::{
     git_event_lacks_subscriber, git_segment_bg, handle_file_event, note_reported_change,
     note_worktree_change, refresh, refresh_and_notify_coalesced, refresh_language_for,
 };
+use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::CachedStatus;
 use crate::config::Config;
 use crate::config::validation::ValidationError;
@@ -521,12 +522,13 @@ fn restart_language_detection(ctx: &AgentContext, config: &Config) {
 /// A status past its TTL is rendered too: the shell shows that status already,
 /// in the old theme. A repo that an unlisted `git` or `git.skip_paths` excludes
 /// has its git caches deleted instead, so shells stop showing a segment
-/// nothing refreshes. So is every other git entry not written in this pass's
-/// epoch (no shell is in its repo, or the repo has no cached status): it
-/// carries the old rendering, and `gpy prompt` would draw it without asking
-/// for as long as it is fresh. An entry a refresh published in this epoch,
-/// after the loop below, stays
-/// ([`InstantPromptCache::remove_git_rendered_before_epoch`](crate::cache::InstantPromptCache::remove_git_rendered_before_epoch)).
+/// nothing refreshes. So is every other git or language entry not written in
+/// this pass's epoch (no shell is in its project, or the project has no
+/// cached status or detection): it carries the old rendering, and
+/// `gpy prompt` would draw it without asking for as long as it is fresh. An
+/// entry a refresh published in this epoch, after the loop below, stays, and
+/// so do the language entries a scheduled job is about to render again
+/// ([`InstantPromptCache::remove_rendered_before_epoch`](crate::cache::InstantPromptCache::remove_rendered_before_epoch)).
 ///
 /// Begins a render epoch first
 /// ([`InstantPromptCache::begin_render_epoch`](crate::cache::InstantPromptCache::begin_render_epoch)),
@@ -552,6 +554,7 @@ pub(super) fn regenerate_instant_caches_for_theme_change(
     ctx.instant_cache
         .release_git_suppression(|root| config.git_enabled_for(root));
 
+    let mut rerendering_languages = std::collections::HashSet::new();
     for project in shell_projects(ctx) {
         if project.in_git {
             let root = &project.lang_root;
@@ -568,9 +571,12 @@ pub(super) fn regenerate_instant_caches_for_theme_change(
             }
         }
 
-        schedule_language_cache_regen(ctx, &project, config, languages);
+        if schedule_language_cache_regen(ctx, &project, config, languages) {
+            rerendering_languages.insert(InstantPromptCache::cache_key(&project.cache_path));
+        }
     }
-    ctx.instant_cache.remove_git_rendered_before_epoch();
+    ctx.instant_cache
+        .remove_rendered_before_epoch(&rerendering_languages);
 }
 
 /// Re-render the git entries of the repository at `root` from `status`, the
@@ -615,15 +621,16 @@ pub(super) fn rerender_git(
 /// Refresh the language caches of a project a shell is in per `mode` off the
 /// event loop and repaint on change, when the language segment is on and the
 /// project has a cached detection: a cold one is detected by its next
-/// request, and re-detection walks the tree and may probe versions.
+/// request, and re-detection walks the tree and may probe versions. Returns
+/// whether a job was scheduled.
 fn schedule_language_cache_regen(
     ctx: &AgentContext,
     project: &ShellProject,
     config: &Config,
     mode: LanguageRefreshMode,
-) {
+) -> bool {
     if !config.segment_enabled("language") || ctx.language_cache.get(&project.lang_root).is_none() {
-        return;
+        return false;
     }
     let regen_ctx = ctx.clone();
     let root = project.lang_root.clone();
@@ -635,6 +642,7 @@ fn schedule_language_cache_regen(
     };
 
     crate::ipc::handlers::spawn_detached(job);
+    true
 }
 
 /// Synchronous body of [`schedule_language_cache_regen`]: render the languages

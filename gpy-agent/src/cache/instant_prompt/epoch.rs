@@ -7,7 +7,7 @@
 
 use super::key::{cache_file_parts, find_project_root, path_to_cache_key};
 use super::name::{CacheKind, parse_cache_file_name};
-use super::sweep::remove_git_files_except;
+use super::sweep::remove_entries_except;
 use super::{InstantPromptCache, render_all_dialects, render_context};
 use crate::Result;
 use crate::ci::CiState;
@@ -51,9 +51,9 @@ use std::sync::Arc;
 ///
 /// Each write record holds the epoch its file was last written or confirmed
 /// unchanged in, so the reload's cleanup
-/// ([`InstantPromptCache::remove_git_rendered_before_epoch`]) deletes the git
-/// files rendered before the epoch began and keeps any a refresh published
-/// in it.
+/// ([`InstantPromptCache::remove_rendered_before_epoch`]) deletes the files
+/// rendered before the epoch began and keeps any a refresh published in it,
+/// and the language files its own jobs are about to render again.
 ///
 /// The epoch holds the config because a config reload re-renders before the
 /// [`ConfigManager`](crate::config::manager::ConfigManager) stores the new
@@ -547,34 +547,37 @@ impl InstantPromptCache {
         }
     }
 
-    /// Delete every git cache file not written or confirmed unchanged in the
+    /// Delete every cache file not written or confirmed unchanged in the
     /// current render epoch, for a reload after its re-render: an entry it
-    /// did not re-render (no shell is in the repository, or it has no cached
-    /// status) carries the old rendering, and `gpy prompt` would draw it
+    /// did not re-render (no shell is in the project, or nothing about it is
+    /// cached) carries the old rendering, and `gpy prompt` would draw it
     /// without asking for as long as it is fresh. An entry a refresh
     /// published in this epoch, after the re-render, is current and stays;
-    /// see [`RenderEpoch`]. Files no record names (left by an earlier agent,
-    /// or whose record was evicted) go too: the next request or refresh
-    /// renders them again. Best-effort.
-    pub fn remove_git_rendered_before_epoch(&self) {
+    /// see [`RenderEpoch`]. So do the language files, presence marker
+    /// included, of the cache keys in `rerendering_languages`: a job of the
+    /// reload's is about to render them again, and the segment would vanish
+    /// until it had. Files no record names (left by an earlier agent, or
+    /// whose record was evicted) go too: the next request or refresh renders
+    /// them again. Best-effort.
+    pub fn remove_rendered_before_epoch(&self, rerendering_languages: &HashSet<String>) {
         // Held across the deletion so the record keeps matching the disk, and
         // no write lands between choosing the files and deleting them.
         let mut last_written = self.last_written.lock_or_recover();
         let current = last_written.epoch.generation;
         let mut kept = HashSet::new();
         last_written.entries.retain(|name, written| {
-            let Some(parsed) = parse_cache_file_name(name).filter(|parsed| parsed.kind.is_git())
-            else {
-                return true;
+            let Some(parsed) = parse_cache_file_name(name) else {
+                return false;
             };
-            if written.generation != current {
+            let rerendering = !parsed.kind.is_git() && rerendering_languages.contains(parsed.key);
+            if written.generation != current && !rerendering {
                 return false;
             }
             let (dir, file_name) = cache_file_parts(&self.cache_dir, parsed.key, &parsed.tail());
             kept.insert(dir.join(file_name));
             true
         });
-        remove_git_files_except(&self.cache_dir, &kept);
+        remove_entries_except(&self.cache_dir, &kept);
         drop(last_written);
     }
 }

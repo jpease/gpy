@@ -501,7 +501,7 @@ fn the_reload_cleanup_keeps_what_a_refresh_published_in_its_epoch() {
         !publish(&confirmed, &clean),
         "control: the refresh confirms"
     );
-    cache.remove_git_rendered_before_epoch();
+    cache.remove_rendered_before_epoch(&HashSet::new());
 
     assert!(
         !write(&written, &dirty),
@@ -519,4 +519,47 @@ fn the_reload_cleanup_keeps_what_a_refresh_published_in_its_epoch() {
         write(&untouched, &clean),
         "a repository nothing wrote in the epoch must lose its entries"
     );
+}
+
+/// The cleanup keeps a language entry a refresh published in the epoch, and
+/// an older one only for a key the reload is rendering again.
+#[test]
+fn language_entries_survive_the_cleanup_when_current_or_rerendering() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let cache = InstantPromptCache::new_in_dir(dir.path().join("cache")).expect("cache");
+    let [published, rerendering, old] = ["published", "rerendering", "old"].map(|name| {
+        let project = dir.path().join(name);
+        std::fs::create_dir_all(project.join(".git")).expect("git dir");
+        project
+    });
+    let theme = ThemeManager::builtin("default")
+        .expect("builtin theme")
+        .get();
+    let write = |project: &Path| {
+        cache
+            .write_language_variants(
+                project,
+                &rust_entry(),
+                &Config::default(),
+                &theme,
+                None,
+                &Palette::default(),
+            )
+            .expect("write language")
+    };
+    write(&rerendering);
+    write(&old);
+    cache.begin_render_epoch();
+    write(&published);
+
+    let key = path_to_cache_key(&find_project_root(&rerendering));
+    cache.remove_rendered_before_epoch(&HashSet::from([key]));
+
+    let dialects = PromptDialect::ALL.len();
+    assert_eq!(marked_dialects(&cache, &published), dialects);
+    assert_eq!(marked_dialects(&cache, &rerendering), dialects);
+    assert_eq!(marked_dialects(&cache, &old), 0);
+    assert!(!write(&published), "its entries must stay too");
+    assert!(!write(&rerendering), "its entries must stay too");
+    assert!(write(&old), "control: its entries were deleted");
 }
