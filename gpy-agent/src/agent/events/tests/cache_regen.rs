@@ -581,6 +581,71 @@ fn instant_cache_recovery_write_triggers_repaint_on_unchanged_status() {
     );
 }
 
+/// A language-marker event renders the entries of every shell that asked
+/// about the project with that shell's virtualenv: two activated ones and a
+/// shell with none, which falls back to the project's `.venv`.
+#[test]
+fn language_event_renders_each_readers_virtualenv() {
+    use crate::cache::instant_prompt::LangScope;
+
+    let (_tmp, repo) = create_temp_repo();
+    fs::write(repo.join("main.py"), "print('hi')\n").expect("main.py");
+    let venv_tmp = tempdir().expect("venv dir");
+    let venv = |dir: PathBuf, version: &str| {
+        fs::create_dir_all(&dir).expect("venv dir");
+        fs::write(
+            dir.join("pyvenv.cfg"),
+            format!("home = /x\nversion = {version}\n"),
+        )
+        .expect("pyvenv.cfg");
+        dir
+    };
+    let first = venv(venv_tmp.path().join("first"), "3.9.9");
+    let second = venv(venv_tmp.path().join("second"), "3.10.10");
+    venv(repo.join(".venv"), "3.8.8");
+
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    for reader in [first.to_str(), second.to_str(), None] {
+        ctx.instant_cache.note_language_reader(&repo, reader);
+    }
+    let event = DebouncedEvent {
+        event: FileEvent::Language {
+            path: repo.join("main.py"),
+        },
+        repo: repo.clone(),
+    };
+    handle_file_event(&ctx, &event, &Config::default());
+
+    let entry_holds = |reader: Option<&str>, version: &str| {
+        let scope = LangScope::of(reader);
+        let name = if scope.label().is_empty() {
+            ".lang.none.ansi".to_owned()
+        } else {
+            format!(".lang.none-{}.ansi", scope.label())
+        };
+        cache_file_names(cache_tmp.path()).iter().any(|file| {
+            file.ends_with(&name)
+                && fs::read_to_string(cache_tmp.path().join(file))
+                    .is_ok_and(|content| content.contains(version))
+        })
+    };
+    let published = || {
+        entry_holds(first.to_str(), "3.9.9")
+            && entry_holds(second.to_str(), "3.10.10")
+            && entry_holds(None, "3.8.8")
+    };
+    let started = std::time::Instant::now();
+    while !published() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        published(),
+        "each reader's entry must hold its own version: {:?}",
+        cache_file_names(cache_tmp.path())
+    );
+}
+
 /// A language-marker event hands re-detection and its version probes to a
 /// background job: the event thread returns while a 2 s probe runs, and the
 /// probed version is published and rung when it lands.
@@ -600,10 +665,10 @@ fn language_event_does_not_wait_on_a_version_probe() {
     fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
     fs::write(&python, "#!/bin/sh\nsleep 2\necho 'Python 3.7.4'\n").expect("python");
     fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod python");
-    crate::language::venv::stash_project_venv(&repo, &venv);
 
     let cache_tmp = tempdir().expect("cache dir");
     let mut ctx = make_hermetic_ctx(cache_tmp.path());
+    ctx.instant_cache.note_language_reader(&repo, venv.to_str());
     let rings = count_rings(&mut ctx);
     let notified_before = rung(&rings);
     let event = DebouncedEvent {

@@ -6,6 +6,7 @@
 
 mod dialect;
 mod entry;
+mod language;
 mod link;
 mod phases;
 mod pill;
@@ -21,6 +22,7 @@ pub use dialect::Dialect;
 use crate::Result;
 use crate::agent::oneshot::{self, OneshotKind, OneshotRequest};
 use crate::cache::InstantPromptCache;
+use crate::cache::instant_prompt::LangScope;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
@@ -31,7 +33,7 @@ use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
 use crate::theme::ThemeConfig;
 use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
-use entry::{Presence, language_presence, read_entry, variant_suffix};
+use entry::{read_entry, variant_suffix};
 use link::{Link, Reply};
 use phases::Phases;
 use pill::Place;
@@ -205,14 +207,13 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         pwd,
         canonical,
         git_root,
+        reader: language::Reader::from_env(),
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
         phases: &phases,
     };
-    let compose = phases.start();
-    let rendered = render.prompt().fit(ColorDepth::detect());
-    phases.stop("compose", compose);
+    let rendered = phases.time("compose", || render.prompt().fit(ColorDepth::detect()));
     // After the render, so a cold start never delays this prompt.
     phases.time("session_finish", || {
         session.finish(
@@ -286,6 +287,8 @@ struct Render<'a> {
     /// `$PWD` with symlinks resolved, when it resolves.
     canonical: Option<PathBuf>,
     git_root: Option<PathBuf>,
+    /// Whose language entries this shell reads.
+    reader: language::Reader,
     /// The script segments after this prompt's run.
     scripts: Option<Scripts>,
     /// One in-process oneshot per render (`__gpy_oneshot_claim`).
@@ -431,31 +434,7 @@ impl Render<'_> {
             // Drawn from the cache, the agent or, when it is off, down or
             // refuses, the in-process oneshot.
             "git" => self.git_root.is_some(),
-            // The agent alone decides what has a language; its answer, "none"
-            // included, is cached, so a directory costs a request per TTL.
-            "language" => {
-                let presence = self.phases.time("lang_presence", || {
-                    self.lang_key().map_or(Presence::Unknown, |key| {
-                        language_presence(&key, self.dialect)
-                    })
-                });
-                if matches!(
-                    presence,
-                    Presence::Unknown | Presence::Absent { stale: true }
-                ) {
-                    self.refresh(
-                        "lang",
-                        "lang",
-                        "",
-                        Place {
-                            is_last: false,
-                            is_first: false,
-                        },
-                        "",
-                    );
-                }
-                matches!(presence, Presence::Present)
-            }
+            "language" => self.would_render_language(),
             _ => self
                 .scripts
                 .as_ref()
@@ -469,11 +448,6 @@ impl Render<'_> {
             .or_nonempty("__duration_threshold_ms", "100")
             .parse()
             .unwrap_or(100)
-    }
-
-    /// The language cache key path: the git root, else the canonical `$PWD`.
-    fn lang_key(&self) -> Option<PathBuf> {
-        self.git_root.clone().or_else(|| self.canonical.clone())
     }
 
     fn segment(&mut self, segment: &str, place: Place, prev_bg: &str) -> Drawn {
@@ -582,7 +556,14 @@ impl Render<'_> {
             return Drawn::plain(String::new());
         };
         let cache_lap = self.phases.start();
-        let cached = read_entry(&root, &suffix, prev_bg, "git", self.dialect);
+        let cached = read_entry(
+            &root,
+            &suffix,
+            prev_bg,
+            "git",
+            &LangScope::default(),
+            self.dialect,
+        );
         self.phases.stop("git_cache", cache_lap);
         self.phases.tag(
             "git",
@@ -643,28 +624,6 @@ impl Render<'_> {
         }
     }
 
-    /// `__gpy_segment_language`: cache only; misses and stale or
-    /// wrong-variant entries ask for a background refresh.
-    fn language(&self, place: Place, prev_bg: &str) -> String {
-        let suffix = variant_suffix("lang", place);
-        let Some(entry) = self.lang_key().and_then(|key| {
-            self.phases.time("lang_cache", || {
-                read_entry(&key, &suffix, prev_bg, "lang", self.dialect)
-            })
-        }) else {
-            self.refresh("lang", &suffix, "", place, prev_bg);
-            return String::new();
-        };
-        if entry.variant {
-            let token = InstantPromptCache::prev_bg_token(prev_bg);
-            self.refresh("lang", &suffix, &token, place, prev_bg);
-        }
-        if entry.stale {
-            self.refresh("lang", &suffix, "", place, prev_bg);
-        }
-        entry.text
-    }
-
     /// The in-process twin of `gpy-agent oneshot git`, once per render.
     fn oneshot_git(&mut self, place: Place) -> Drawn {
         if self.oneshot_used {
@@ -712,9 +671,9 @@ impl Render<'_> {
                 map.insert("prev_bg".to_owned(), Value::String(prev_bg.to_owned()));
             }
             if op == "lang"
-                && let Some(venv) = forwarded_venv()
+                && let Some(venv) = &self.reader.venv
             {
-                map.insert("virtual_env".to_owned(), Value::String(venv));
+                map.insert("virtual_env".to_owned(), Value::String(venv.clone()));
             }
         }
         request
@@ -778,13 +737,4 @@ impl Render<'_> {
             .render(response, &ctx)
             .unwrap_or_default()
     }
-}
-
-/// `__gpy_forwarded_venv_into`: `$VIRTUAL_ENV`, else a non-base conda prefix.
-fn forwarded_venv() -> Option<String> {
-    env("VIRTUAL_ENV").or_else(|| {
-        let prefix = env("CONDA_PREFIX")?;
-        let name = env("CONDA_DEFAULT_ENV")?;
-        (name != "base").then_some(prefix)
-    })
 }

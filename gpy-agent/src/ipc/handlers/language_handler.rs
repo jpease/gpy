@@ -2,7 +2,7 @@
 
 use super::git_handler::{Watch, WatcherSlot, watch_state};
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
-use crate::cache::instant_prompt::CachedDetection;
+use crate::cache::instant_prompt::{CachedDetection, LanguageReaders};
 use crate::config::Config;
 use crate::git::cache::GitStatusCache;
 use crate::ipc::single_flight::{JobGuard, SharedJob, SingleFlight};
@@ -51,6 +51,9 @@ struct VersionScope {
     /// The project's version files; `None` when versions are not shown.
     pins: Option<VersionPins>,
     venv: Option<PythonVenv>,
+    /// The virtualenv the shell forwarded, as sent: it names the instant
+    /// entries the shell reads, whether or not it resolved to `venv`.
+    forwarded: Option<String>,
 }
 
 type LanguageJob = SharedJob<Detection>;
@@ -122,19 +125,15 @@ impl LanguageHandler {
             request_path
         };
 
-        // Stash the forwarded venv so background refreshes render the same
-        // interpreter; a request without one clears it. Instant-cache files are
-        // keyed by repo, not venv, so the most recent request wins. Resolved
+        // Recorded before any job starts, so background writes render this
+        // shell's entries too, even when this request times out. Resolved
         // against the project root: outside git, `cache_path` may be a
         // subdirectory without the project's `.venv`.
+        self.render
+            .instant_cache
+            .note_language_reader(cache_path, virtual_env);
         let python_venv =
             crate::language::venv::resolve_python_venv(&repo_root, virtual_env.map(Path::new));
-        match &python_venv {
-            Some(PythonVenv::Forwarded(venv)) => {
-                crate::language::venv::stash_project_venv(&repo_root, venv);
-            }
-            _ => crate::language::venv::clear_project_venv(&repo_root),
-        }
 
         // On a cold miss, wait on the single-flight job only up to a bounded budget.
         let detected_languages =
@@ -161,6 +160,7 @@ impl LanguageHandler {
                 .show_versions
                 .then(|| VersionPins::read(&repo_root)),
             venv: python_venv,
+            forwarded: virtual_env.map(str::to_owned),
         };
         let request = DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
             .with_cwd(Some(&repo_root))
@@ -231,9 +231,10 @@ impl LanguageHandler {
             &self.render,
             cache_path,
             prev_bg,
+            LanguageReaders::Request(scope.forwarded.as_deref()),
             cached,
             config,
-            |render_config, render_theme, languages| {
+            |render_config, render_theme, languages, _venv| {
                 let display = DisplayRequest::new(languages, render_theme, &render_config.language)
                     .with_cwd(Some(repo_root))
                     .with_pins(scope.pins.as_ref())
@@ -283,9 +284,10 @@ impl LanguageHandler {
                     &render,
                     &cache_path_owned,
                     prev_bg_owned.as_deref(),
+                    LanguageReaders::Request(scope_owned.forwarded.as_deref()),
                     cached,
                     &config,
-                    |render_config, theme, languages| {
+                    |render_config, theme, languages, _venv| {
                         let display =
                             DisplayRequest::new(languages, theme, &render_config.language)
                                 .with_cwd(Some(&repo_root_owned))
@@ -396,7 +398,8 @@ impl LanguageHandler {
         spawn_detached(job);
     }
 
-    /// Write the instant-prompt cache under `cache_path` and repaint live
+    /// Write the instant-prompt cache under `cache_path`, for every reader
+    /// recorded there, and repaint live
     /// shells when the detected languages change the rendered output.
     /// Versions are probed in `repo_root`, where `language_cache` holds
     /// `detected`; a detection stored after it is published instead
@@ -418,16 +421,18 @@ impl LanguageHandler {
             deps,
             cache_path,
             None,
+            LanguageReaders::Recorded,
             cached,
             &deps.config_manager.get(),
-            |render_config, theme, languages| {
-                background_display_info(languages, theme, &render_config.language, repo_root)
+            |render_config, theme, languages, venv| {
+                background_display_info(languages, theme, &render_config.language, repo_root, venv)
             },
         );
     }
 
     /// Write the language entries `render` computes from `cached` into the
-    /// instant cache for `cache_path` (and `prev_bg`), and repaint live
+    /// instant cache for `cache_path` (and `prev_bg`), in the scope of each
+    /// of `readers`, and repaint live
     /// shells there on change. They render with the inputs current at write
     /// time, the latest config reload's config included, else `config`, and
     /// `render` computes them for those inputs, from the detection the
@@ -437,13 +442,20 @@ impl LanguageHandler {
         deps: &RenderDeps,
         cache_path: &Path,
         prev_bg: Option<&str>,
+        readers: LanguageReaders<'_>,
         cached: CachedDetection<'_>,
         config: &Config,
-        render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
+        render: impl FnMut(
+            &Config,
+            &ThemeConfig,
+            &[DetectedLanguage],
+            Option<&Path>,
+        ) -> Vec<LanguageInfo>,
     ) {
         let result = deps.instant_cache.publish_language(
             cache_path,
             &[prev_bg],
+            readers,
             cached,
             config,
             &deps.theme_manager,
@@ -533,9 +545,100 @@ mod tests {
         );
     }
 
-    /// A request without a usable `virtual_env` clears the stash.
+    /// Whether the position-free ANSI entry the shell forwarding `reader`
+    /// reads under `cache_dir` holds `version`.
+    fn entry_holds(cache_dir: &Path, reader: Option<&Path>, version: &str) -> bool {
+        let scope =
+            crate::cache::instant_prompt::LangScope::of(reader.and_then(|venv| venv.to_str()));
+        let name = if scope.label().is_empty() {
+            ".lang.none.ansi".to_owned()
+        } else {
+            format!(".lang.none-{}.ansi", scope.label())
+        };
+        std::fs::read_dir(cache_dir)
+            .expect("read cache dir")
+            .flatten()
+            .any(|file| {
+                file.file_name().to_string_lossy().ends_with(&name)
+                    && std::fs::read_to_string(file.path())
+                        .is_ok_and(|content| content.contains(version))
+            })
+    }
+
+    /// Two shells with different virtualenvs and one with none share a
+    /// project: each request publishes entries only its own shell reads, a
+    /// later request from another shell leaves them alone, and a background
+    /// write renders each shell's entries with that shell's virtualenv.
     #[test]
-    fn request_without_virtual_env_clears_stash() {
+    fn each_forwarded_virtualenv_gets_its_own_entries() {
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            Config::default(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let repo_root = std::fs::canonicalize(&repo_dir).expect("canonicalize repo root");
+        let venv = |dir: PathBuf, version: &str| {
+            std::fs::create_dir_all(&dir).expect("venv dir");
+            std::fs::write(
+                dir.join("pyvenv.cfg"),
+                format!("home = /x\nversion = {version}\n"),
+            )
+            .expect("pyvenv.cfg");
+            dir
+        };
+        let first = venv(temp_dir.path().join("first"), "3.9.9");
+        let second = venv(temp_dir.path().join("second"), "3.10.10");
+        venv(repo_root.join(".venv"), "3.8.8");
+        handler.language_cache.set(
+            &repo_root,
+            vec![DetectedLanguage {
+                name: "python".to_owned(),
+                confidence: 1.0,
+                file_count: 1,
+                total_bytes: 6,
+            }],
+        );
+        let holds =
+            |reader: Option<&Path>, version: &str| entry_holds(cache_dir.path(), reader, version);
+
+        detect(&handler, &repo_root, Some(&first)).expect("first shell");
+        assert!(holds(Some(&first), "3.9.9"));
+        assert!(
+            !holds(None, "3.9.9") && !holds(Some(&second), "3.9.9"),
+            "the first shell's version must not reach another shell's entries"
+        );
+
+        detect(&handler, &repo_root, Some(&second)).expect("second shell");
+        detect(&handler, &repo_root, None).expect("shell without a virtualenv");
+        assert!(holds(Some(&first), "3.9.9"), "replaced by a later request");
+        assert!(holds(Some(&second), "3.10.10"));
+        assert!(holds(None, "3.8.8"), "the project venv is the fallback");
+
+        // A re-detection has no request behind it: it renders every reader.
+        venv(first.clone(), "3.9.10");
+        let detected = handler
+            .language_cache
+            .detection(&repo_root)
+            .expect("cached detection");
+        LanguageHandler::publish_language_status(
+            &handler.render,
+            &handler.language_cache,
+            &repo_root,
+            &repo_root,
+            &detected,
+        );
+        assert!(holds(Some(&first), "3.9.10"), "not rendered again");
+        assert!(holds(Some(&second), "3.10.10"));
+        assert!(holds(None, "3.8.8"));
+    }
+
+    /// A forwarded path that is no virtualenv falls back to the project's.
+    #[cfg(unix)]
+    #[test]
+    fn request_without_usable_virtual_env_uses_the_project_venv() {
         let (handler, _registry) = make_handler();
         let temp_dir = tempfile::TempDir::new().expect("temp dir");
         let repo_dir = temp_dir.path().join("repo");
@@ -548,6 +651,13 @@ mod tests {
         std::fs::create_dir_all(&ext_venv).expect("venv dir");
         std::fs::write(ext_venv.join("pyvenv.cfg"), "home = /x\nversion = 3.9.9\n")
             .expect("pyvenv.cfg");
+        let project_venv = repo_root.join(".venv");
+        std::fs::create_dir_all(&project_venv).expect("project venv dir");
+        std::fs::write(
+            project_venv.join("pyvenv.cfg"),
+            "home = /x\nversion = 3.8.8\n",
+        )
+        .expect("project pyvenv.cfg");
         let not_a_venv = temp_dir.path().join("plain");
         std::fs::create_dir_all(&not_a_venv).expect("plain dir");
 
@@ -562,16 +672,15 @@ mod tests {
         );
 
         for follow_up in [None, Some(not_a_venv.as_path())] {
-            detect(&handler, &repo_root, Some(&ext_venv)).expect("request with venv");
-            assert!(
-                crate::language::venv::stashed_project_venv(&repo_root).is_some(),
-                "a forwarded venv must be stashed"
-            );
-            detect(&handler, &repo_root, follow_up).expect("request without usable venv");
+            let activated =
+                detect(&handler, &repo_root, Some(&ext_venv)).expect("request with venv");
+            assert_eq!(python_version(&activated).as_deref(), Some("3.9.9"));
+            let fallback =
+                detect(&handler, &repo_root, follow_up).expect("request without usable venv");
             assert_eq!(
-                crate::language::venv::stashed_project_venv(&repo_root),
-                None,
-                "a request without a usable virtual_env must clear the stash"
+                python_version(&fallback).as_deref(),
+                Some("3.8.8"),
+                "a request without a usable virtual_env must not keep the last one"
             );
         }
     }
@@ -685,6 +794,7 @@ mod tests {
             let scope = VersionScope {
                 pins: Some(VersionPins::read(&root)),
                 venv: Some(PythonVenv::Forwarded(forwarded.clone())),
+                forwarded: forwarded.to_str().map(str::to_owned),
             };
             handler.version_probe_job(&root, &root, &detected, &scope, None)
         };
@@ -1411,8 +1521,13 @@ mod tests {
         let theme = handler.render.theme_manager.get();
         let palette = handler.render.palette_cache.get();
         let holds = |detection: &Detection| {
-            let entries =
-                background_display_info(&detection.languages, &theme, &hybrid.language, &root);
+            let entries = background_display_info(
+                &detection.languages,
+                &theme,
+                &hybrid.language,
+                &root,
+                None,
+            );
             !handler
                 .render
                 .instant_cache

@@ -160,8 +160,11 @@ fn marked_dialects(cache: &InstantPromptCache, repo: &Path) -> usize {
     PromptDialect::ALL
         .iter()
         .filter(|&&dialect| {
-            let (dir, file_name) =
-                cache_file_parts(&cache.cache_dir, &key, &lang_marker(&key, dialect).tail());
+            let (dir, file_name) = cache_file_parts(
+                &cache.cache_dir,
+                &key,
+                &lang::lang_marker(&key, name::PRESENCE_TOKEN, dialect).tail(),
+            );
             dir.join(file_name).exists()
         })
         .count()
@@ -191,7 +194,10 @@ fn a_language_write_overtaken_by_a_reload_renders_with_the_reload_config() {
         (Arc::clone(&theme), palette.clone())
     };
     let computed_for = RefCell::new(Vec::new());
-    let render = |config: &Config, _theme: &ThemeConfig, _languages: &[DetectedLanguage]| {
+    let render = |config: &Config,
+                  _theme: &ThemeConfig,
+                  _languages: &[DetectedLanguage],
+                  _venv: Option<&Path>| {
         computed_for.borrow_mut().push(config.ui.show_icons);
         rust_entry()
     };
@@ -204,7 +210,15 @@ fn a_language_write_overtaken_by_a_reload_renders_with_the_reload_config() {
     };
 
     cache
-        .publish_language_reading(&repo, &[None], cached, &before, read_inputs, render)
+        .publish_language_reading(
+            &repo,
+            &[None],
+            LanguageReaders::Request(None),
+            cached,
+            &before,
+            read_inputs,
+            render,
+        )
         .expect("publish");
 
     assert_eq!(
@@ -259,7 +273,10 @@ fn a_language_write_whose_detection_was_replaced_renders_the_newer_one() {
         (Arc::clone(&theme), palette.clone())
     };
     let rendered = RefCell::new(Vec::new());
-    let render = |_config: &Config, _theme: &ThemeConfig, detected: &[DetectedLanguage]| {
+    let render = |_config: &Config,
+                  _theme: &ThemeConfig,
+                  detected: &[DetectedLanguage],
+                  _venv: Option<&Path>| {
         rendered.borrow_mut().push(entries(detected));
         entries(detected)
     };
@@ -270,7 +287,15 @@ fn a_language_write_whose_detection_was_replaced_renders_the_newer_one() {
     };
 
     let changed = cache
-        .publish_language_reading(&repo, &[None], stale, &config, read_inputs, render)
+        .publish_language_reading(
+            &repo,
+            &[None],
+            LanguageReaders::Request(None),
+            stale,
+            &config,
+            read_inputs,
+            render,
+        )
         .expect("publish");
 
     assert_eq!(
@@ -313,7 +338,10 @@ fn a_language_write_replaced_by_an_equal_detection_after_writing_reports_its_cha
         let _equal = detect(&other_job, &hook_repo, &["rust"]);
     }));
     let rendered = Cell::new(0_u32);
-    let render = |_config: &Config, _theme: &ThemeConfig, detected: &[DetectedLanguage]| {
+    let render = |_config: &Config,
+                  _theme: &ThemeConfig,
+                  detected: &[DetectedLanguage],
+                  _venv: Option<&Path>| {
         rendered.set(rendered.get().saturating_add(1));
         entries(detected)
     };
@@ -327,6 +355,7 @@ fn a_language_write_replaced_by_an_equal_detection_after_writing_reports_its_cha
         .publish_language_reading(
             &repo,
             &[None],
+            LanguageReaders::Request(None),
             cached,
             &config,
             || (Arc::clone(&theme), palette.clone()),
@@ -371,10 +400,11 @@ fn after_a_restart_a_kept_detection_is_written_and_a_dropped_one_is_not() {
             .publish_language_reading(
                 repo,
                 &[None],
+                LanguageReaders::Request(None),
                 cached,
                 &config,
                 || (Arc::clone(&theme), palette.clone()),
-                |_config, _theme, detected| entries(detected),
+                |_config, _theme, detected, _venv| entries(detected),
             )
             .expect("publish")
     };
@@ -426,6 +456,7 @@ fn a_language_write_refused_for_its_epoch_writes_no_presence_marker() {
         .write_variants(
             &key,
             CacheKind::Lang,
+            &LangScope::default(),
             None,
             Some(&stale),
             |position, color| {
@@ -436,8 +467,11 @@ fn a_language_write_refused_for_its_epoch_writes_no_presence_marker() {
         .expect("refused write");
 
     for dialect in PromptDialect::ALL {
-        let (dir, file_name) =
-            cache_file_parts(&cache.cache_dir, &key, &lang_marker(&key, dialect).tail());
+        let (dir, file_name) = cache_file_parts(
+            &cache.cache_dir,
+            &key,
+            &lang::lang_marker(&key, name::PRESENCE_TOKEN, dialect).tail(),
+        );
         assert!(
             !dir.join(file_name).exists(),
             "a refused write must not mark the language present ({dialect:?})"

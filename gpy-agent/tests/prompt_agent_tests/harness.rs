@@ -5,6 +5,7 @@ use crate::common::agent_sandbox::AgentSandbox;
 use crate::common::env_guard::EnvGuard;
 use crate::common::wait::wait_until;
 use gpy_agent::cache::InstantPromptCache;
+use gpy_agent::cache::instant_prompt::LangScope;
 use gpy_agent::formatter::PromptDialect;
 use serde_json::Value;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -87,11 +88,16 @@ impl Shell {
     /// `gpy prompt bash` in `dir`, with only the sandbox's environment: no
     /// `GPY_*` knob leaks in from the developer's shell.
     pub fn command(&self, dir: &Path) -> Command {
+        self.command_as(self.pid, dir)
+    }
+
+    /// [`Self::command`] for the shell with PID `pid`.
+    pub fn command_as(&self, pid: u32, dir: &Path) -> Command {
         let env = &self.sandbox.env;
         let mut command = Command::new(env!("CARGO_BIN_EXE_gpy"));
         command
             .args(["prompt", "bash", "--status", "0", "--pid"])
-            .arg(self.pid.to_string())
+            .arg(pid.to_string())
             .current_dir(dir)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -142,11 +148,35 @@ impl Shell {
             .expect("instant cache path")
     }
 
+    /// The Bash language entry for `variant` that a shell forwarding `venv`
+    /// reads for the project keyed by `key_dir`.
+    pub fn lang_file(
+        &self,
+        key_dir: &Path,
+        variant: &str,
+        prev_bg: Option<&str>,
+        venv: Option<&Path>,
+    ) -> PathBuf {
+        let _env = EnvGuard::set_one("XDG_CACHE_HOME", self.sandbox.env.xdg_cache_home());
+        InstantPromptCache::scoped_file_for_dir(
+            key_dir,
+            variant,
+            prev_bg,
+            &LangScope::of(venv.and_then(Path::to_str)),
+            PromptDialect::BashPrompt,
+        )
+        .expect("instant cache path")
+    }
+
     /// The Bash language presence marker for `key_dir`.
     pub fn lang_marker(&self, key_dir: &Path) -> PathBuf {
         let _env = EnvGuard::set_one("XDG_CACHE_HOME", self.sandbox.env.xdg_cache_home());
-        InstantPromptCache::lang_marker_for_dir(key_dir, PromptDialect::BashPrompt)
-            .expect("presence marker path")
+        InstantPromptCache::lang_marker_for_dir(
+            key_dir,
+            &LangScope::default(),
+            PromptDialect::BashPrompt,
+        )
+        .expect("presence marker path")
     }
 
     /// The instant cache root (`<cache>/gpy/instant-prompts`).

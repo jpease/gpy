@@ -225,7 +225,9 @@ fn refresh_language_for(
 /// cache dropped is not written ([`CachedDetection`]). `extra_prev_bg` seeds
 /// a render context no shell has requested yet; it names a file only, so one
 /// read from an older theme costs an unused entry, never a wrong one. Known
-/// contexts are always refreshed.
+/// contexts are always refreshed, for every reader recorded for the project,
+/// each with the virtualenv it forwarded
+/// ([`LanguageReaders::Recorded`](crate::cache::instant_prompt::LanguageReaders)).
 fn publish_detected_languages(
     ctx: &AgentContext,
     paths: LanguagePaths<'_>,
@@ -242,12 +244,13 @@ fn publish_detected_languages(
     let wrote = match ctx.instant_cache.publish_language(
         cache_path,
         &[None, extra_prev_bg],
+        crate::cache::instant_prompt::LanguageReaders::Recorded,
         cached,
         config,
         &ctx.theme_manager,
         &ctx.palette_cache,
-        |render_config, theme, languages| {
-            background_display_info(languages, theme, &render_config.language, root)
+        |render_config, theme, languages, venv| {
+            background_display_info(languages, theme, &render_config.language, root, venv)
         },
     ) {
         Ok(changed) => changed,

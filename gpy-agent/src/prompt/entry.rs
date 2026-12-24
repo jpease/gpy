@@ -4,6 +4,7 @@ use super::Dialect;
 use super::link;
 use super::pill::Place;
 use crate::cache::InstantPromptCache;
+use crate::cache::instant_prompt::LangScope;
 use crate::env_config::{GIT_INSTANT_CACHE_TTL_SECONDS, LANGUAGE_CACHE_TTL_SECONDS};
 use std::path::Path;
 
@@ -31,16 +32,17 @@ pub(super) enum Presence {
     Present,
 }
 
-/// Whether the agent's language entries under `key` draw anything. The
-/// position-free entry stands for all of them: whether there is something to
-/// draw depends neither on the position nor on the previous background.
-pub(super) fn language_presence(key: &Path, dialect: Dialect) -> Presence {
-    let answered = InstantPromptCache::lang_marker_for_dir(key, dialect.prompt_dialect())
+/// Whether the agent's language entries under `key` for the readers in
+/// `scope` draw anything. The position-free entry stands for all of them:
+/// whether there is something to draw depends neither on the position nor on
+/// the previous background.
+pub(super) fn language_presence(key: &Path, scope: &LangScope, dialect: Dialect) -> Presence {
+    let answered = InstantPromptCache::lang_marker_for_dir(key, scope, dialect.prompt_dialect())
         .is_ok_and(|path| path.is_file());
     if !answered {
         return Presence::Unknown;
     }
-    match read_entry(key, "lang", "", "lang", dialect) {
+    match read_entry(key, "lang", "", "lang", scope, dialect) {
         Some(entry) if entry.text.is_empty() => Presence::Absent { stale: entry.stale },
         _ => Presence::Present,
     }
@@ -55,25 +57,28 @@ pub(super) struct Entry {
     pub(super) variant: bool,
 }
 
-/// Read the entry for `suffix` under `key`, falling back to `.none`.
+/// Read the entry for `suffix` under `key` as rendered for the readers in
+/// `scope` (the default for git), falling back to `.none`.
 pub(super) fn read_entry(
     key: &Path,
     suffix: &str,
     prev_bg: &str,
     base: &str,
+    scope: &LangScope,
     shell: Dialect,
 ) -> Option<Entry> {
     let dialect = shell.prompt_dialect();
-    let exact = InstantPromptCache::cache_file_for_dir(
+    let exact = InstantPromptCache::scoped_file_for_dir(
         key,
         suffix,
         (!prev_bg.is_empty()).then_some(prev_bg),
+        scope,
         dialect,
     )
     .ok()?;
     let (path, variant) = if !exact.is_file() && !prev_bg.is_empty() {
         (
-            InstantPromptCache::cache_file_for_dir(key, suffix, None, dialect).ok()?,
+            InstantPromptCache::scoped_file_for_dir(key, suffix, None, scope, dialect).ok()?,
             true,
         )
     } else {

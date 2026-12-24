@@ -510,7 +510,7 @@ fn a_confidence_threshold_reload_rerenders_language_entries() {
 
     let theme = ctx.theme_manager.get();
     let selected =
-        |config: &Config| background_display_info(&detected, &theme, &config.language, &repo);
+        |config: &Config| background_display_info(&detected, &theme, &config.language, &repo, None);
     let (before, after) = (selected(&original), selected(&raised));
     assert!(
         before.len() == 2 && after.len() == 1,

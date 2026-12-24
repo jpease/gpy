@@ -7,7 +7,7 @@ use crate::config::{LanguageSettings, LanguageTheme};
 use crate::debug_log;
 use crate::ipc::LanguageInfo;
 use crate::language::detector::DetectedLanguage;
-use crate::language::venv::{PythonVenv, stashed_project_venv};
+use crate::language::venv::{PythonVenv, resolve_python_venv};
 use crate::language::version::{
     ColdVersion, ProbePolicy, VersionPins, VersionSource, get_version_detectors,
 };
@@ -186,20 +186,21 @@ pub fn display_info(
         .collect())
 }
 
-/// Display entries for a background render of `root`, off the request path:
-/// probes cold versions and uses the venv the shell last forwarded for `root`,
-/// if any.
+/// Display entries for a background render of `root`, off the request path,
+/// for a shell forwarding `forwarded_venv`: probes cold versions, and takes
+/// Python's from that venv, else from a project one, as a request does.
 #[must_use]
 pub fn background_display_info(
     detected: &[DetectedLanguage],
     theme: &ThemeConfig,
     settings: &LanguageSettings,
     root: &Path,
+    forwarded_venv: Option<&Path>,
 ) -> Vec<LanguageInfo> {
-    let stashed_venv = stashed_project_venv(root);
+    let venv = resolve_python_venv(root, forwarded_venv);
     let request = DisplayRequest::new(detected, theme, settings)
         .with_cwd(Some(root))
-        .with_venv(stashed_venv.as_ref());
+        .with_venv(venv.as_ref());
     display_info(&request, Versions::Probe).unwrap_or_default()
 }
 

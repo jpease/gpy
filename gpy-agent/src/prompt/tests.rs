@@ -38,6 +38,7 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         pwd: PathBuf::from("/"),
         canonical: None,
         git_root: None,
+        reader: super::language::Reader::default(),
         scripts: None,
         oneshot_used: false,
         is_root,

@@ -9,7 +9,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::cache::ttl_map::TtlMap;
 use crate::language::probe_memo::ProbeMemo;
 use crate::language::version::{ColdVersion, ProbePolicy, detect_python_binary_version};
 
@@ -127,7 +126,7 @@ fn parse_pyvenv_cfg_version(contents: &str) -> Option<String> {
 
 /// Interpreter-probe results keyed by canonical path + mtime so recreating
 /// the venv busts the entry.
-static VENV_BINARY_MEMO: ProbeMemo<(PathBuf, SystemTime)> = ProbeMemo::new(VENV_STASH_CAPACITY);
+static VENV_BINARY_MEMO: ProbeMemo<(PathBuf, SystemTime)> = ProbeMemo::new(VENV_MEMO_CAPACITY);
 
 /// Probe the venv interpreter for its version, memoizing the outcome;
 /// [`ColdVersion`] when nothing is memoized and `policy` forbids the probe.
@@ -144,42 +143,14 @@ fn memoized_binary_version(
     VENV_BINARY_MEMO.lookup_or_probe(&key, policy, || detect_python_binary_version(python))
 }
 
-/// Max repos tracked by the forwarded-venv stash.
-const VENV_STASH_CAPACITY: usize = 256;
-
-/// Forwarded venv per repo; shares the version cache's TTL knob.
-static VENV_STASH: TtlMap<PathBuf, PathBuf> = TtlMap::new(VENV_STASH_CAPACITY);
-
-fn stash_key(repo_root: &Path) -> PathBuf {
-    repo_root
-        .canonicalize()
-        .unwrap_or_else(|_| repo_root.to_path_buf())
-}
-
-/// Record a repo's forwarded venv so background detection (no IPC context)
-/// renders the same interpreter as the synchronous handler.
-pub fn stash_project_venv(repo_root: &Path, venv: &Path) {
-    VENV_STASH.insert(stash_key(repo_root), venv.to_path_buf());
-}
-
-/// Drop a repo's stashed forwarded venv.
-pub fn clear_project_venv(repo_root: &Path) {
-    VENV_STASH.remove(&stash_key(repo_root));
-}
-
-/// Fetch a repo's stashed forwarded venv, dropping it if the TTL lapsed.
-#[must_use]
-pub fn stashed_project_venv(repo_root: &Path) -> Option<PythonVenv> {
-    VENV_STASH
-        .get(&stash_key(repo_root))
-        .map(PythonVenv::Forwarded)
-}
+/// Most venv interpreters whose probed version is remembered.
+const VENV_MEMO_CAPACITY: usize = 256;
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
     /// Version under [`ProbePolicy::Spawn`], without the cold-version error.
     trait VersionExt {
@@ -446,60 +417,5 @@ mod tests {
             assert_eq!(venv.version(), None, "cfg {cfg:?}");
             assert_eq!(spawn_count(&counter), 0, "cfg {cfg:?}");
         }
-    }
-
-    #[test]
-    fn stash_round_trips_by_repo_root() {
-        let repo = tempfile::tempdir().unwrap();
-        let venv = repo.path().join(".venv");
-        assert_eq!(stashed_project_venv(repo.path()), None);
-        stash_project_venv(repo.path(), &venv);
-        let expected = repo.path().canonicalize().unwrap().join(".venv");
-        assert_eq!(
-            stashed_project_venv(repo.path()),
-            Some(PythonVenv::Forwarded(venv))
-        );
-        assert!(expected.ends_with(".venv"));
-    }
-
-    #[test]
-    fn clear_project_venv_removes_the_stash() {
-        let repo = tempfile::tempdir().unwrap();
-        let venv = repo.path().join(".venv");
-        stash_project_venv(repo.path(), &venv);
-        assert_eq!(
-            stashed_project_venv(repo.path()),
-            Some(PythonVenv::Forwarded(venv))
-        );
-        clear_project_venv(repo.path());
-        assert_eq!(stashed_project_venv(repo.path()), None);
-    }
-
-    /// The venv stash follows the shared `cache_ttl_hours` knob.
-    #[test]
-    #[serial_test::serial(global_ttl)]
-    fn stash_freshness_tracks_the_shared_cache_ttl_knob() {
-        let narrow_ttl = crate::cache::ttl_map::LanguageTtlGuard::set(1);
-
-        let repo = tempfile::tempdir().unwrap();
-        let venv = repo.path().join(".venv");
-        let key = stash_key(repo.path());
-        let stamped_at = SystemTime::now() - Duration::from_secs(3600 + 5);
-
-        VENV_STASH.insert_at(key.clone(), venv.clone(), stamped_at);
-        assert_eq!(
-            stashed_project_venv(repo.path()),
-            None,
-            "an entry just over an hour old should read as stale under a 1h TTL"
-        );
-
-        // Re-stamp at the same age, then widen the shared TTL: entry is fresh again.
-        VENV_STASH.insert_at(key, venv.clone(), stamped_at);
-        drop(narrow_ttl); // restores the 24h default
-        assert_eq!(
-            stashed_project_venv(repo.path()),
-            Some(PythonVenv::Forwarded(venv)),
-            "the same entry should read as fresh once the shared TTL widens to 24h"
-        );
     }
 }

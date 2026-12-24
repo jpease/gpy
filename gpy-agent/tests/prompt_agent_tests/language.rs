@@ -97,6 +97,135 @@ fn comes_to_show(shell: &Shell, dir: &Path, language: &str) -> bool {
     })
 }
 
+/// A live process whose PID stands for one more shell.
+struct OtherShell(std::process::Child);
+
+impl OtherShell {
+    fn spawn() -> Self {
+        Self(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("spawn a stand-in shell"),
+        )
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for OtherShell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A venv directory whose `pyvenv.cfg` names `version`.
+fn venv(dir: &Path, version: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("venv dir");
+    std::fs::write(
+        dir.join("pyvenv.cfg"),
+        format!("home = /x\nversion = {version}\n"),
+    )
+    .expect("pyvenv.cfg");
+    std::fs::canonicalize(dir).expect("canonical venv")
+}
+
+/// Two shells with different virtualenvs active and a third with none, in
+/// one project (#246): each draws the version of its own environment, from
+/// its first prompt on, once the caches are warm, after another shell's
+/// refresh, and after it activates or deactivates without leaving the
+/// directory.
+#[test]
+#[serial]
+fn shells_in_one_project_draw_their_own_virtualenv_version() {
+    let shell = Shell::new(r#""language""#);
+    shell
+        .sandbox
+        .env
+        .write_config(
+            "[agent]\nenabled = true\n\n[agent.supervisor]\nenabled = false\n\n\
+             [language]\nshow_versions = true\ndisplay = \"text\"\n\n\
+             [ui]\ntheme = \"default\"\nshow_icons = false\n\
+             enabled_segments = [\"language\"]\n",
+        )
+        .expect("write config");
+    shell.sandbox.start_and_wait();
+    let project = directory(&shell, "venvs", &["pyproject.toml"]);
+    venv(&project.join(".venv"), "3.8.8");
+    let first = venv(&shell.root().join("venv-first"), "3.9.9");
+    let second = venv(&shell.root().join("venv-second"), "3.10.10");
+    let (one, two, three) = (
+        OtherShell::spawn(),
+        OtherShell::spawn(),
+        OtherShell::spawn(),
+    );
+    let draw = |pid: u32, active: Option<&Path>, ttl: &str| {
+        let mut command = shell.command_as(pid, &project);
+        command.env("GPY_LANGUAGE_CACHE_TTL_SECONDS", ttl);
+        if let Some(dir) = active {
+            command.env("VIRTUAL_ENV", dir);
+        }
+        Shell::run(&mut command).stdout
+    };
+    let comes_to_draw = |pid: u32, active: Option<&Path>, version: &str| {
+        wait_until(LANDING, Duration::from_millis(50), || {
+            draw(pid, active, "3600").contains(version)
+        })
+    };
+    let versions = ["3.8.8", "3.9.9", "3.10.10"];
+    let draws_only = |pid: u32, active: Option<&Path>, version: &str| {
+        let prompt = draw(pid, active, "3600");
+        assert!(prompt.contains(version), "expected {version}: {prompt}");
+        for other in versions.iter().filter(|other| **other != version) {
+            assert!(
+                !prompt.contains(other),
+                "{other} beside {version}: {prompt}"
+            );
+        }
+    };
+
+    assert!(comes_to_draw(one.pid(), Some(&first), "3.9.9"));
+    // A cold context waits for its own answer: never another's meanwhile.
+    let cold_second = draw(two.pid(), Some(&second), "3600");
+    assert!(!cold_second.contains("3.9.9"), "{cold_second}");
+    assert!(comes_to_draw(two.pid(), Some(&second), "3.10.10"));
+    let cold_third = draw(three.pid(), None, "3600");
+    assert!(
+        !cold_third.contains("3.9.9") && !cold_third.contains("3.10.10"),
+        "{cold_third}"
+    );
+    assert!(comes_to_draw(three.pid(), None, "3.8.8"));
+
+    // Warm.
+    draws_only(one.pid(), Some(&first), "3.9.9");
+    draws_only(two.pid(), Some(&second), "3.10.10");
+    draws_only(three.pid(), None, "3.8.8");
+
+    // Each of the other two refreshes (a zero TTL makes its entry stale);
+    // the first shell's entry is neither replaced nor borrowed.
+    for (pid, active) in [(two.pid(), Some(second.as_path())), (three.pid(), None)] {
+        let entry = shell.lang_file(&project, "lang_first_last", Some("black"), active);
+        let written = || std::fs::metadata(&entry).and_then(|m| m.modified()).ok();
+        let before = written().expect("a warm entry");
+        draw(pid, active, "0");
+        let refreshed = wait_until(LANDING, Duration::from_millis(20), || {
+            written().is_some_and(|now| now > before)
+        });
+        assert!(refreshed, "the agent never refreshed {}", entry.display());
+        draws_only(one.pid(), Some(&first), "3.9.9");
+    }
+    draws_only(two.pid(), Some(&second), "3.10.10");
+    draws_only(three.pid(), None, "3.8.8");
+
+    // Deactivate, activate the other, and come back, without a `cd`.
+    draws_only(one.pid(), None, "3.8.8");
+    draws_only(one.pid(), Some(&second), "3.10.10");
+    draws_only(one.pid(), Some(&first), "3.9.9");
+}
+
 #[test]
 #[serial]
 fn languages_outside_git_show_without_an_exactly_named_marker() {

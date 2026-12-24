@@ -3,6 +3,7 @@
 //! git in any repository, from the cache, the agent or the oneshot.
 
 use super::git_bg_tests::{cache_with_repo, clean_status};
+use super::name::PRESENCE_TOKEN;
 use super::*;
 use crate::theme::ThemeManager;
 
