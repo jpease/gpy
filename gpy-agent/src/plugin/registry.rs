@@ -778,7 +778,6 @@ entry_type = "command"
     }
 
     /// Ids of the discovered plugins other than the first-party metadata.
-    #[cfg(unix)]
     fn loaded_ids(discovery: &PluginDiscovery) -> Vec<&str> {
         discovery
             .plugins

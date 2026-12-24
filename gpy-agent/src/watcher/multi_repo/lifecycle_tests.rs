@@ -3,9 +3,9 @@
 //! registering git directories before their watch is armed, restoring
 //! the watches a failed re-arm released, and re-arming replaced repositories.
 
-use super::tests::{
-    RecordingTarget, no_fault, recording_watcher, test_registry, tracked_clients, tracked_worktree,
-};
+#[cfg(unix)]
+use super::tests::tracked_clients;
+use super::tests::{RecordingTarget, no_fault, recording_watcher, test_registry, tracked_worktree};
 use super::{MultiRepoWatcher, WatchTarget};
 use crate::watcher::WatchRegistry;
 use crate::{Error, Result};
