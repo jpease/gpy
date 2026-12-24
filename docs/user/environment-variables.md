@@ -87,7 +87,7 @@ Skips only the git/language repository watcher. It does not affect the theme and
 
 ### Watcher backends
 
-The agent starts native (`FSEvents` or `inotify`) and swaps to polling only if the probe sees nothing. Use `GPY_WATCH_FORCE_POLL` for a machine known to deliver no events, such as a repository on a WSL `/mnt/<drive>` or a network mount. Each poll tick stat-walks every watched root. Poll mode never compares file contents: git metadata is compared by size, nanosecond mtime, inode and ctime, and `objects`, `logs`, `hooks`, `refs` and `tags` are not polled, so a working-tree file rewritten within the same second at the same size shows at the next prompt instead of live.
+The agent starts native (`FSEvents` or `inotify`) and swaps to polling only if the probe sees nothing. Use `GPY_WATCH_FORCE_POLL` for a machine known to deliver no events, such as a repository on a WSL `/mnt/<drive>` or a network mount. Each poll tick stat-walks every watched root. Poll mode never compares file contents: git metadata is compared by size, nanosecond mtime, inode and ctime, and `objects`, `logs`, `hooks`, `refs` and `tags` are not polled, so a working-tree file rewritten within the same second at the same size shows at the next prompt instead of live. Ignored directories are not polled. The polled set follows your ignore rules: after an edit to a `.gitignore` or `info/exclude`, or a change of the excludes file or case setting, a directory that is no longer ignored is polled and one that became ignored is dropped.
 
 ### GPY_WATCH_WORKTREE
 

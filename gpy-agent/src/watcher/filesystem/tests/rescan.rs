@@ -229,16 +229,17 @@ fn queue_overflow_triggers_whole_repo_rescan() {
         build_native_watcher(&backend_tx).expect("native watcher"),
         BackendKind::Native,
     );
-    let poll_active = Arc::clone(&backend_state.poll_active);
+    let shared_callback = Arc::new(callback);
+    let state = EventThreadState::new(
+        &registry,
+        &Arc::new(Mutex::new(backend_state)),
+        &shared_callback,
+    );
     let handle = FileSystemWatcher::spawn_event_thread(
         event_rx,
-        callback,
+        shared_callback,
         &Arc::new(AtomicBool::new(false)),
-        EventThreadState {
-            registry: Arc::clone(&registry),
-            backend: Arc::new(Mutex::new(backend_state)),
-            poll_active,
-        },
+        state,
         FollowupHandoff {
             delay: TEST_FOLLOWUP_DELAY,
             schedule: no_op_scheduler(),

@@ -9,7 +9,7 @@ use crate::sync_ext::MutexExt;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,29 @@ pub(crate) struct RepoIgnoreSettings {
 /// times out, which keeps the settings already cached.
 pub(crate) type IgnoreSettingsSource =
     Arc<dyn Fn(&Path) -> Option<RepoIgnoreSettings> + Send + Sync>;
+
+/// Told when a repository's resolved settings differ from the ones served
+/// before, on the thread that resolved them and with no lock held.
+pub(in crate::watcher::filesystem) trait SettingsListener:
+    Send + Sync
+{
+    /// The settings of `repo_root` changed.
+    fn settings_changed(self: Arc<Self>, repo_root: &Path);
+}
+
+/// The listeners of one registry; a watcher's entry dies with the watcher.
+pub(super) type SettingsListeners = Mutex<Vec<Weak<dyn SettingsListener>>>;
+
+/// Tell `listener` about every later settings change seen through `registry`,
+/// for as long as something else keeps it alive.
+pub(in crate::watcher::filesystem) fn subscribe(
+    registry: &WatchRegistry,
+    listener: Weak<dyn SettingsListener>,
+) {
+    let mut listeners = registry.ignore().settings_listeners.lock_or_recover();
+    listeners.retain(|known| known.strong_count() > 0);
+    listeners.push(listener);
+}
 
 /// One repository's settings and the state of their resolution.
 pub(super) struct CachedIgnoreSettings {
@@ -177,7 +200,7 @@ fn spawn_resolution(repo_root: &Path, registry: &Arc<WatchRegistry>) {
 /// marked the entry as resolving. A failed read keeps the previous settings.
 ///
 /// Changed settings change what git ignores, so they also count as a rule
-/// change: the force-added sets are listed again.
+/// change: the force-added sets are listed again and the listeners are told.
 fn resolve_ignore_settings(
     repo_root: &Path,
     registry: &Arc<WatchRegistry>,
@@ -211,6 +234,16 @@ fn resolve_ignore_settings(
         };
         if changed {
             ignore.rules_changed();
+            // Upgraded under the lock, called outside it.
+            let listeners: Vec<Arc<dyn SettingsListener>> = ignore
+                .settings_listeners
+                .lock_or_recover()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            for listener in listeners {
+                listener.settings_changed(repo_root);
+            }
         }
         if !again {
             return settings;

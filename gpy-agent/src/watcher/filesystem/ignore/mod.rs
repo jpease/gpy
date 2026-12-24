@@ -18,7 +18,10 @@ use crate::watcher::PendingCallback;
 use ::ignore::Match;
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use force_added::{ForceAddedCache, force_added_set, is_force_added};
-use settings::{IgnoreSettingsCache, IgnoreSettingsSource, RepoIgnoreSettings, ignore_settings};
+use settings::{
+    IgnoreSettingsCache, IgnoreSettingsSource, RepoIgnoreSettings, SettingsListeners,
+    ignore_settings,
+};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -175,6 +178,8 @@ pub(crate) struct IgnoreCaches {
     ls_files: LsFiles,
     /// Source of the per-repo settings.
     settings_source: IgnoreSettingsSource,
+    /// Who is told when a repository's settings change.
+    settings_listeners: SettingsListeners,
 }
 
 impl IgnoreCaches {
@@ -200,6 +205,7 @@ impl IgnoreCaches {
             rules_generation: AtomicU64::new(0),
             ls_files,
             settings_source,
+            settings_listeners: Mutex::new(Vec::new()),
         }
     }
 
@@ -246,6 +252,11 @@ impl IgnoreCaches {
             },
         );
         resolved
+    }
+
+    /// The `info/exclude` file the repository at `repo_root` reads.
+    pub(super) fn info_exclude(&self, repo_root: &Path) -> PathBuf {
+        self.repo_git_paths(repo_root).info_exclude
     }
 
     /// The ignore file `file` compiled with patterns relative to `root`,

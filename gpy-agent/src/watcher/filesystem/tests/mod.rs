@@ -313,5 +313,6 @@ mod attribution;
 mod gitignore;
 mod locking;
 mod poll_backend;
+mod poll_rebuild;
 mod probe_policy;
 mod rescan;

@@ -75,6 +75,21 @@ pub(super) struct WatcherBackend {
     /// Mirrors `kind == Poll` for readers that must not take this mutex (the
     /// event thread's poll-expansion bookkeeping); set by [`Self::set_kind`].
     pub(super) poll_active: Arc<AtomicBool>,
+    /// Counts the directories that joined or left a poll expansion because
+    /// they were created or removed. A walk of the tree taken under an older
+    /// count may lack a directory that exists now, or hold one that is gone.
+    expansion_epoch: u64,
+}
+
+/// What [`WatcherBackend::rebuild_poll_expansion`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PollRebuild {
+    /// The root is no longer polled through an expansion; nothing to do.
+    Gone,
+    /// Directories were created or removed during the walk; walk again.
+    Raced,
+    /// The expansion now matches the walk; `added` if it gained a directory.
+    Applied { added: bool },
 }
 
 impl WatcherBackend {
@@ -86,6 +101,7 @@ impl WatcherBackend {
             os: WatchSet::new(kind.removal_cascades()),
             kind,
             poll_active: Arc::new(AtomicBool::new(kind == BackendKind::Poll)),
+            expansion_epoch: 0,
         }
     }
 
@@ -296,6 +312,95 @@ impl WatcherBackend {
             .collect()
     }
 
+    /// Roots of the recursive registrations.
+    pub(super) fn recursive_roots(&self) -> Vec<PathBuf> {
+        self.registrations
+            .keys()
+            .filter(|(_, mode)| *mode == WatchMode::Recursive)
+            .map(|(root, _)| root.clone())
+            .collect()
+    }
+
+    /// The count a walk of `root` must be taken under to be applied by
+    /// [`Self::rebuild_poll_expansion`]; `None` when `root` has no poll expansion.
+    pub(super) fn poll_expansion_epoch(&self, root: &Path) -> Option<u64> {
+        if self.kind != BackendKind::Poll || self.watcher.is_none() {
+            return None;
+        }
+        let registration = self
+            .registrations
+            .get(&(root.to_path_buf(), WatchMode::Recursive))?;
+        registration
+            .targets
+            .contains(&(root.to_path_buf(), WatchMode::Shallow))
+            .then_some(self.expansion_epoch)
+    }
+
+    /// Make `root`'s poll expansion the directories in `wanted`, a walk of the
+    /// tree taken while the count was `epoch`: arm the ones it lacks, release
+    /// the ones it no longer lists, as one batch. `root` itself always stays.
+    ///
+    /// A walk that raced a created or removed directory is refused, unless
+    /// `tolerate_race`: then it only arms what is missing, since a directory
+    /// it lacks may have been created after it passed.
+    pub(super) fn rebuild_poll_expansion(
+        &mut self,
+        root: &Path,
+        wanted: Vec<PathBuf>,
+        epoch: u64,
+        tolerate_race: bool,
+    ) -> PollRebuild {
+        let Some(current_epoch) = self.poll_expansion_epoch(root) else {
+            return PollRebuild::Gone;
+        };
+        let raced = current_epoch != epoch;
+        if raced && !tolerate_race {
+            return PollRebuild::Raced;
+        }
+        let root_target = (root.to_path_buf(), WatchMode::Shallow);
+        let Some(registration) = self
+            .registrations
+            .get_mut(&(root.to_path_buf(), WatchMode::Recursive))
+        else {
+            return PollRebuild::Gone;
+        };
+        let wanted_targets: BTreeSet<(PathBuf, WatchMode)> = wanted
+            .into_iter()
+            .map(|dir| (dir, WatchMode::Shallow))
+            .collect();
+        let mut ops = Vec::new();
+        if !raced {
+            let dropped: Vec<(PathBuf, WatchMode)> = registration
+                .targets
+                .iter()
+                .filter(|target| **target != root_target && !wanted_targets.contains(*target))
+                .cloned()
+                .collect();
+            for target in &dropped {
+                registration.targets.remove(target);
+                ops.extend(Self::release_os_target(&mut self.os, &target.0, target.1));
+            }
+        }
+        let mut added = false;
+        for target in wanted_targets {
+            if registration.targets.contains(&target) {
+                continue;
+            }
+            ops.extend(self.os.acquire(&target.0, WatchMode::Shallow));
+            registration.targets.insert(target);
+            added = true;
+        }
+        // Kept in the expansion on failure, as a created directory is.
+        for (path, error) in self.apply(&ops) {
+            crate::debug_log!(
+                "watcher",
+                "poll backend could not arm {}: {error}",
+                path.display()
+            );
+        }
+        PollRebuild::Applied { added }
+    }
+
     /// Add each root's newly found directories to its poll expansion, skipping
     /// released roots and already-held directories.
     pub(super) fn extend_poll_expansion(&mut self, expansions: Vec<(PathBuf, Vec<PathBuf>)>) {
@@ -315,6 +420,7 @@ impl WatcherBackend {
                 }
                 ops.extend(self.os.acquire(&target.0, WatchMode::Shallow));
                 registration.targets.insert(target);
+                self.expansion_epoch = self.expansion_epoch.wrapping_add(1);
             }
         }
         // Kept in the expansion on failure; the parent's scan reports removal.
@@ -347,6 +453,7 @@ impl WatcherBackend {
                 .cloned()
                 .collect();
             for gone_target in &gone {
+                self.expansion_epoch = self.expansion_epoch.wrapping_add(1);
                 registration.targets.remove(gone_target);
                 let (target, target_mode) = gone_target;
                 ops.extend(Self::release_os_target(&mut self.os, target, *target_mode));

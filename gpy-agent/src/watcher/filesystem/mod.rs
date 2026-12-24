@@ -4,6 +4,7 @@ mod attribution;
 mod backend;
 mod ignore;
 mod meta_poll;
+mod poll_rebuild;
 mod probe;
 mod queue;
 
@@ -22,9 +23,11 @@ use backend::{
     track_poll_expansion,
 };
 pub(crate) use ignore::IgnoreCaches;
+use ignore::settings::SettingsListener;
 use ignore::{EventPathVerdict, path_is_gitignored};
 use notify::Event;
 use notify::event::{EventKind, Flag};
+use poll_rebuild::PollRebuilder;
 use probe::{FallbackPolicy, FilesystemProbes, ProbeContext, ProbeTiming, spawn_health_probe};
 use queue::{EVENT_QUEUE_CAPACITY, EventReceiver, EventSender, event_queue};
 
@@ -61,6 +64,35 @@ struct EventThreadState {
     backend: Arc<Mutex<WatcherBackend>>,
     /// [`WatcherBackend::poll_active`], read without the backend mutex.
     poll_active: Arc<AtomicBool>,
+    /// Re-walks a polled root whose ignore rules changed. The thread keeps
+    /// it alive, so a stopped watcher stops hearing about settings changes.
+    poll_rebuilder: Arc<PollRebuilder>,
+}
+
+impl EventThreadState {
+    /// The state for a watcher over `backend` that delivers to `callback`,
+    /// with its poll rebuilder subscribed to the registry's settings changes.
+    fn new(
+        registry: &Arc<WatchRegistry>,
+        backend: &Arc<Mutex<WatcherBackend>>,
+        callback: &Arc<PendingCallback>,
+    ) -> Self {
+        let poll_active = Arc::clone(&backend.lock_or_recover().poll_active);
+        let poll_rebuilder = PollRebuilder::new(
+            Arc::clone(backend),
+            Arc::clone(&poll_active),
+            Arc::clone(registry),
+            Arc::clone(callback),
+        );
+        let listener: Arc<dyn SettingsListener> = Arc::<PollRebuilder>::clone(&poll_rebuilder);
+        ignore::settings::subscribe(registry, Arc::downgrade(&listener));
+        Self {
+            registry: Arc::clone(registry),
+            backend: Arc::clone(backend),
+            poll_active,
+            poll_rebuilder,
+        }
+    }
 }
 
 /// File system watcher using notify crate.
@@ -120,20 +152,16 @@ impl FileSystemWatcher {
             kind.label()
         );
 
-        let backend_state = WatcherBackend::armed(watcher, kind);
-        let poll_active = Arc::clone(&backend_state.poll_active);
-        let backend = Arc::new(Mutex::new(backend_state));
+        let backend = Arc::new(Mutex::new(WatcherBackend::armed(watcher, kind)));
+        let callback_arc = Arc::new(callback);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let state = EventThreadState::new(&shared_registry, &backend, &callback_arc);
         let handle = Self::spawn_event_thread(
             event_rx,
-            callback,
+            callback_arc,
             &stop_flag,
-            EventThreadState {
-                registry: Arc::clone(&shared_registry),
-                backend: Arc::clone(&backend),
-                poll_active,
-            },
+            state,
             FollowupHandoff {
                 delay: followup_delay,
                 schedule: schedule_delayed,
@@ -173,12 +201,11 @@ impl FileSystemWatcher {
     /// pathless rescan: a whole-repo refresh of every watched root.
     fn spawn_event_thread(
         events: EventReceiver,
-        callback: PendingCallback,
+        callback_arc: Arc<PendingCallback>,
         stop_flag: &Arc<AtomicBool>,
         state: EventThreadState,
         followup: FollowupHandoff,
     ) -> thread::JoinHandle<()> {
-        let callback_arc = Arc::new(callback);
         let stop_flag_thread = Arc::clone(stop_flag);
         thread::spawn(move || {
             while let Some(event) = events.recv() {
@@ -189,6 +216,7 @@ impl FileSystemWatcher {
                 // native backend has no expansion, so skip its mutex there.
                 if state.poll_active.load(Ordering::Acquire) {
                     track_poll_expansion(&event, &state.backend, &state.registry);
+                    state.poll_rebuilder.ignore_files_changed(&event);
                 }
                 Self::process_event(
                     &event,
