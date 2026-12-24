@@ -179,8 +179,14 @@ impl Detector {
     }
 }
 
-/// Count marker-file (and optionally extension) hits per language among
-/// `path`'s first [`MARKER_SCAN_LIMIT`] entries; empty if unreadable.
+/// Count marker-file (and optionally extension) hits per language in `path`;
+/// empty if unreadable.
+///
+/// Only the first [`MARKER_SCAN_LIMIT`] entries are listed. A marker file the
+/// listing did not reach is looked up by its exact name, as project-root
+/// resolution does; extensions past the limit stay uncounted. A marker file
+/// counts whatever its type, an extension only on a regular file, so a
+/// directory named `next.js` is no Node source.
 #[must_use]
 fn marker_evidence(
     path: &Path,
@@ -189,40 +195,72 @@ fn marker_evidence(
     use crate::language::metadata::{LANGUAGES, WEAK_MARKER_FILES};
     use std::collections::HashMap;
 
-    let Ok(entries) = std::fs::read_dir(path) else {
+    let Ok(mut entries) = std::fs::read_dir(path) else {
         return HashMap::new();
     };
 
     let mut evidence: HashMap<&'static str, usize> = HashMap::new();
     let mut weak_hits: Vec<&'static str> = Vec::new();
-    for entry in entries.take(MARKER_SCAN_LIMIT).flatten() {
+    // Canonical spellings of the marker files listed, so the lookup below does
+    // not count one again under a case-insensitive filesystem's other name.
+    let mut listed: Vec<(&'static str, &'static str)> = Vec::new();
+    for entry in entries.by_ref().take(MARKER_SCAN_LIMIT).flatten() {
         let raw_name = entry.file_name();
         let name = raw_name.to_string_lossy();
         for (file, language) in WEAK_MARKER_FILES {
             if file.eq_ignore_ascii_case(name.as_ref()) {
                 weak_hits.push(language);
+                listed.push((language, file));
             }
         }
         let extension = Path::new(name.as_ref())
             .extension()
             .and_then(|ext| ext.to_str());
         for language in LANGUAGES {
-            let file_match = language
+            let marker_file = language
                 .marker_files
                 .iter()
-                .any(|marker| marker.eq_ignore_ascii_case(name.as_ref()));
-            let extension_match = include_extensions
-                && extension.is_some_and(|ext| {
-                    language
-                        .marker_extensions
-                        .iter()
-                        .any(|marker| marker.eq_ignore_ascii_case(ext))
-                });
-            if file_match || extension_match {
+                .find(|marker| marker.eq_ignore_ascii_case(name.as_ref()));
+            if let Some(marker) = marker_file {
+                listed.push((language.canonical, marker));
+            }
+            let extension_match = || {
+                include_extensions
+                    && extension.is_some_and(|ext| {
+                        language
+                            .marker_extensions
+                            .iter()
+                            .any(|marker| marker.eq_ignore_ascii_case(ext))
+                    })
+                    && entry_is_regular_file(&entry)
+            };
+            if marker_file.is_some() || extension_match() {
                 let count = evidence.entry(language.canonical).or_insert(0_usize);
                 *count = count.saturating_add(1_usize);
             }
         }
+    }
+    if entries.next().is_some() {
+        let unlisted = |language: &'static str, marker: &'static str| {
+            !listed.contains(&(language, marker)) && path.join(marker).symlink_metadata().is_ok()
+        };
+        for language in LANGUAGES {
+            let found = language
+                .marker_files
+                .iter()
+                .filter(|marker| unlisted(language.canonical, marker))
+                .count();
+            if found > 0_usize {
+                let count = evidence.entry(language.canonical).or_insert(0_usize);
+                *count = count.saturating_add(found);
+            }
+        }
+        weak_hits.extend(
+            WEAK_MARKER_FILES
+                .iter()
+                .filter(|(file, language)| unlisted(language, file))
+                .map(|(_, language)| *language),
+        );
     }
     // A weak marker counts only when no other language has evidence here.
     for language in weak_hits {
@@ -232,6 +270,18 @@ fn marker_evidence(
         }
     }
     evidence
+}
+
+/// [`is_regular_file`] for a plain directory listing; false on any error.
+#[allow(
+    clippy::filetype_is_file,
+    reason = "only regular files (direct or via a symlink) are source files; directories, FIFOs, sockets and devices are excluded on purpose"
+)]
+fn entry_is_regular_file(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|file_type| {
+        file_type.is_file()
+            || (file_type.is_symlink() && entry.path().metadata().is_ok_and(|meta| meta.is_file()))
+    })
 }
 
 /// Raw language detection result
@@ -560,6 +610,76 @@ mod tests {
             None,
             "extension-only match must be excluded when include_extensions is false"
         );
+    }
+
+    #[test]
+    fn a_directory_named_like_a_source_file_is_not_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(tmp.path().join("next.js")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("express.js")).unwrap();
+        let evidence = marker_evidence(tmp.path(), true);
+        assert_eq!(evidence.get("rust").copied(), Some(1));
+        assert_eq!(evidence.get("node"), None);
+
+        let weak = tempfile::tempdir().unwrap();
+        std::fs::write(weak.path().join("Makefile"), "").unwrap();
+        std::fs::create_dir_all(weak.path().join("node.js")).unwrap();
+        let names: Vec<String> = Detector::detect_directory_markers(weak.path())
+            .into_iter()
+            .map(|language| language.name)
+            .collect();
+        assert_eq!(names, ["c"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_counts_by_extension_only_when_it_leads_to_a_file() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("target"), "").unwrap();
+        std::fs::create_dir_all(tmp.path().join("dir")).unwrap();
+        symlink(tmp.path().join("target"), tmp.path().join("tool.py")).unwrap();
+        symlink(tmp.path().join("dir"), tmp.path().join("lib.js")).unwrap();
+        symlink(tmp.path().join("missing"), tmp.path().join("gone.go")).unwrap();
+
+        let evidence = marker_evidence(tmp.path(), true);
+        assert_eq!(evidence.get("python").copied(), Some(1));
+        assert_eq!(evidence.get("node"), None);
+        assert_eq!(evidence.get("go"), None);
+    }
+
+    #[test]
+    fn marker_files_are_found_past_the_scan_limit_and_counted_once() {
+        let markers = [
+            ("package.json", "node"),
+            ("go.mod", "go"),
+            ("pom.xml", "java"),
+            ("Gemfile", "ruby"),
+            ("Cargo.toml", "rust"),
+            ("mix.exs", "elixir"),
+            ("composer.json", "php"),
+            ("rebar.config", "erlang"),
+            ("Package.swift", "swift"),
+            ("pyproject.toml", "python"),
+            ("CMakeLists.txt", "cpp"),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        for index in 0..2 * MARKER_SCAN_LIMIT {
+            std::fs::write(tmp.path().join(format!("f{index}")), "").unwrap();
+        }
+        assert!(marker_evidence(tmp.path(), true).is_empty());
+
+        for (file, _) in markers {
+            std::fs::write(tmp.path().join(file), "").unwrap();
+        }
+        let expected: std::collections::HashMap<&str, usize> = markers
+            .into_iter()
+            .map(|(_, language)| (language, 1))
+            .collect();
+        assert_eq!(marker_evidence(tmp.path(), true), expected);
+        assert_eq!(marker_evidence(tmp.path(), false), expected);
     }
 
     #[test]
