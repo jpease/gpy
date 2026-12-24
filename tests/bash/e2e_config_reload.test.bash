@@ -56,7 +56,8 @@ no_glyph_repaint() {
     r="$(latest_render)"
     [ -n "$r" ] && ! printf '%s' "$r" | grep -q "$glyph"
 }
-if shell_e2e_poll 5 no_glyph_repaint; then
+sleep "$SHELL_E2E_ABSENCE_WINDOW"
+if no_glyph_repaint; then
     fail "the idle Bash prompt repainted with no keystroke; docs/user/bash-limitations.md says it cannot -- update the doc and this test"
 else
     pass "no keystroke-free repaint in Bash (documented readline limitation)"
