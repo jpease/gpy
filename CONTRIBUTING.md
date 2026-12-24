@@ -41,8 +41,7 @@ That avoids spending time on a change that would not get merged.
   bash`), to run every shell suite. `just check` fails when one is missing
   (`just check-rust` needs none). The Bash 4 minimum is for the dev scripts
   only; the supported shell versions for users are on
-  [Supported Platforms and Shells](docs/INSTALL.md#supported-platforms-and-shells),
-  which is canonical, and this file does not restate them.
+  [Compatibility](docs/user/compatibility.md#shells).
 
 ## Workflow
 

@@ -1,16 +1,26 @@
 # GPY vs Starship: prompt latency
 
-How long GPY and [Starship](https://starship.rs) each take to draw a prompt
-and to produce its git part, when and how it was measured, and how to repeat
-it on your own machine.
+Measured on an M4 Max in December 2026, GPY 0.15 against
+[Starship](https://starship.rs) 1.28:
 
-The figures currently published here were measured without the bundled `hostname` and `username` plugins installed.
+- **A whole prompt** takes GPY 3 to 6 ms on macOS, in every shell and at every
+  repository size, because the agent has the git status ready. Starship takes 12 to
+  15 ms on a small repository and about 148 ms on kubernetes, where it runs git status
+  for each prompt.
+- **On Linux** (November 2026), GPY takes about 1.5 ms, and Starship about 4 ms on the
+  small repository and 45 to 58 ms on kubernetes.
+- **A saved file** shows in GPY's prompt about 140 ms later on macOS and 110 ms on Linux.
+  Starship's prompt is always current when drawn.
+- **Without the agent**, Starship is 1.1 to 1.5 times faster on small repositories and
+  GPY 1.6 to 2.5 times faster on large ones. The large-repository lead comes mostly from
+  [git's untracked cache](#why-the-untracked-cache-matters).
+
+Absolute numbers depend on the machine. You can [run it yourself](#run-it-yourself).
 
 ## Whole prompt, per shell
 
-What you wait for at each prompt: the shell's prompt hook drawing the whole
-prompt (clock, last command duration, directory, git branch, state and
-status), through each tool's real integration: GPY's `bash/gpy.bash`,
+The time you wait at each prompt for the clock, last command duration, directory,
+git branch, state and status, drawn through each tool's own shell integration: GPY's `bash/gpy.bash`,
 `zsh/gpy.zsh` and `fish_prompt.fish` with its agent running, against
 `starship init <shell>`. Language detection is off in both. Median
 milliseconds per prompt (min-max of the round medians); lower is better.
@@ -67,13 +77,8 @@ Linux (Debian 13 in Docker Desktop's VM on the same machine, 8 CPUs; Bash
 | medium-kubernetes | Fish | cd | 1.45 [1.41-1.47] | 57.62 [45.04-58.05] |
 | medium-kubernetes | Fish | edit | 1.36 [1.34-1.37] | 58.18 [57.77-58.56] |
 
-In short: a GPY prompt costs 3–6 ms on macOS in every shell, whatever the
-repository size and whether files changed, because git status comes from the
-agent's cache; Starship's prompt costs 3.4 to 4.2 times that on a small
-repository and 27 to 45 times on a large one, where it runs git status on every
-prompt. On Linux a GPY prompt costs about 1.5 ms (2026-11-19 run, table above).
-The macOS numbers are GPY 0.15.0 plus 11 commits (`5b0750f`, `release-dist`)
-against Starship 1.28.0, on 2026-12-08.
+The macOS numbers are GPY 0.15.0 plus 11 commits (`5b0750f`, `release-dist`) against
+Starship 1.28.0, on 2026-12-08.
 
 ### How fresh is a GPY prompt?
 
@@ -121,7 +126,8 @@ warmup) x 5 samples per configuration, in rotated order. Both tools run in a
 sandbox: an empty `HOME`, the machine's git configuration off, and a private
 copy of each fixture whose index is refreshed once before timing, as a
 user's own git commands keep it fresh. The Linux numbers come from a VM and
-carry its overhead; treat them as indicative.
+carry its overhead; treat them as indicative. GPY ran without its bundled
+`hostname` and `username` plugins, which are off by default.
 
 ## Git status, one process
 
@@ -151,9 +157,7 @@ harness marked both GPY rows inconclusive (Starship led in every round, and its
 7.4 to 7.5 ms matches the previous run). The tiny-express dirty cell is flagged
 noisy for the same reason.
 
-In short: on small repositories one Starship 1.28.0 process is about 1.1 to 1.5
-times faster than one `gpy prompt` process, and GPY is 1.6 to 2.5 times faster on
-large ones. The small-repository gap is tracked in
+The small-repository gap is tracked in
 [#199](https://github.com/jpease/gpy/issues/199).
 
 ### What changed in Starship 1.28.0

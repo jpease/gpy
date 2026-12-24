@@ -1,10 +1,8 @@
 # GPY Command-Line Interface Reference
 
-`gpy` is the user-facing command-line interface for managing the GPY prompt for Bash, Fish and Zsh. It controls the agent, themes, segments and configuration.
+`gpy` manages the GPY prompt for Bash, Fish and Zsh: setup, the background agent, themes, palettes, segments, plugins and configuration. Add `--help` to any command for its flags.
 
-A second binary, `gpy-agent`, is the daemon itself. It also carries the few subcommands the shell integrations call (`oneshot`, `config reload`); they are listed under [The `gpy-agent` binary](#the-gpy-agent-binary) below.
-
-Checks and validations mark each result with a colored ✓, ✗ or ! on a terminal, and with `ok:`, `FAIL:` or `warn:` when output is not a terminal, `NO_COLOR` is set, `TERM=dumb`, or `ui.show_icons = false`. Other commands print plain text.
+A second binary, `gpy-agent`, is the agent itself. Its own commands are under [The `gpy-agent` binary](#the-gpy-agent-binary).
 
 ## Quick Reference
 
@@ -32,6 +30,7 @@ gpy theme diff <name>        # Compare your copy of a builtin theme with the bui
 gpy theme reset <name>       # Move your copy of a builtin theme to .bak
 gpy theme migrate <name>     # Rewrite keys removed by breaking changes (backs up first)
 gpy theme rebase <name> [--onto <base>] [--write] [--unset-missing]  # Turn a modified full copy into an overlay
+gpy theme import <file>      # Import a starship.toml as a palette and theme
 
 # Palette management
 gpy palette list                 # List available palettes
@@ -61,14 +60,25 @@ gpy config open              # Open the config file in your editor
 
 # Diagnostics
 gpy doctor                   # Run health checks
+gpy debug paths              # Show every path GPY resolves
+gpy debug prompt             # Time the agent's replies for this directory
 gpy completions <shell>      # Generate shell completions
 ```
 
----
-
 ## Commands
 
+Unless a command says otherwise, it exits `0` on success, `1` on failure (one line starting with `Error:` on stderr) and `2` on a usage error. See [Exit Codes](#exit-codes).
+
+Checks mark each result with a colored ✓, ✗ or !. They print `ok:`, `FAIL:` or `warn:` instead when output is not a terminal, `NO_COLOR` is set, `TERM=dumb`, or `ui.show_icons = false`. Other commands print plain text.
+
 ### Shell Setup
+
+Installs GPY's scripts for one shell and wires them into your rc file. Homebrew and source builds need this step; the curl installer does it for you. It is safe to run again.
+
+```bash
+gpy setup                # your login shell
+gpy setup --shell zsh    # a specific shell
+```
 
 ```bash
 gpy setup [--shell fish|zsh|bash] [--from <dir>] [--non-interactive]
@@ -76,234 +86,153 @@ gpy setup --check [--shell fish|zsh|bash] [--from <dir>]
 gpy setup --redetect-icons [--non-interactive]
 ```
 
-Installs GPY's scripts for one shell and wires them into your rc file. Homebrew
-and source builds finish with this command; the curl installer does the same
-work itself. Safe to re-run. The shell comes from `--shell`, then `GPY_SHELL`,
-then `$SHELL`. `--from` names a directory holding the `fish/`, `zsh/` and
-`bash/` trees; without it, `GPY_SHARE_DIR`, then the `share/gpy` beside the
-binary, then the source checkout it was built in, then the data root
-(`$XDG_DATA_HOME/gpy`, default `~/.local/share/gpy`) are tried. The shell trees
-and bundled plugins are installed into that data root; your config, themes and
-plugins stay in `~/.config/gpy`. See
-[`gpy setup`](../INSTALL.md#gpy-setup) for the full list of steps.
+| Flag | Effect |
+|---|---|
+| `--shell <shell>` | `fish`, `zsh` or `bash`. Defaults to `GPY_SHELL`, then `$SHELL`. |
+| `--from <dir>` | Directory holding the `fish/`, `zsh/` and `bash/` trees. Symlinks are followed (Nix, stow). |
+| `--non-interactive` | Take the detected icon setting without asking. |
+| `--check` | Check what setup needs and write nothing. |
+| `--redetect-icons` | Run only the icon step and overwrite `ui.show_icons`. Cannot be combined with `--shell`, `--from` or `--check`. |
 
-The Bash block loads GPY only in interactive shells. Setup rewrites an
-unedited Bash block or login loader from an earlier release to the current
-form, and repoints an unedited block of any shell that sources a missing tree
-or another tree `gpy setup` installed (after a home directory move or an
-`XDG_DATA_HOME` change). Either way it prints `Updated the GPY block in <file>`.
-A block whose text differs, or that sources another existing tree such as a
-checkout, is left as it is, and setup says so. When the file such a block
-sources is missing, setup warns on stderr: delete the block and run
-`gpy setup` again.
+The scripts and bundled plugins go to the data root, `$XDG_DATA_HOME/gpy` (default `~/.local/share/gpy`). Your config, themes and plugins stay in `~/.config/gpy`. [`gpy setup`](../INSTALL.md#gpy-setup) in the installation guide lists every step.
 
-A theme file under `~/.config/gpy/themes/` named after a builtin theme replaces
-that builtin entirely. Setup moves one that is byte-identical to a version of
-the builtin released up to 0.7.1 to `<name>.toml.bak` and reports it, so the
-builtin applies again; an edited copy or a symlink is kept and listed. Set
-`ui.retire_unmodified_themes` to `false` to keep every copy.
+Without `--from`, setup looks for the trees in `GPY_SHARE_DIR`, then the `share/gpy` beside the binary, then the source checkout it was built in, then the data root.
 
-`--check` validates what setup would need and writes nothing: the source tree
-must hold every file the chosen shell needs (for Fish, `fish/conf.d/gpy_init.fish`,
-`fish/functions/fish_prompt.fish` and `fish/completions/gpy-dynamic.fish`; for Zsh,
-`zsh/gpy.zsh`; for Bash, `bash/gpy.bash`), the install path must be safe to source from
-an rc file, and the places setup replaces must be ones it accepts: the chosen shell's
-directory (and Fish's completions directory) must not be, contain or lie inside the
-source, `plugins/` in the data root must not be a symlink, and none may be a file
-instead of a directory. It prints `ok: <shell> files in <source> can be installed to <dir>`
-and exits 0, or prints the error setup itself would give and exits 1. The
-installers run it with the downloaded `gpy` before replacing any binary.
+**Icons.** On a first install, setup detects whether a Nerd Font is installed, shows a sample prompt line and asks whether the icons render. Detection only sets the default answer. An existing config is left alone. After installing or removing a Nerd Font, run `gpy setup --redetect-icons`; it changes `ui.show_icons` and keeps the rest of the file. [`GPY_NERD_FONT`](environment-variables.md#setup) answers the question without a prompt.
 
-With `--shell fish`, setup retires `~/.config/fish/conf.d/gpy_init.fish` (a link is
-removed; any other file moves to `gpy_init.fish.backup.<stamp>`).
+**Existing GPY blocks.** The Bash block loads GPY only in interactive shells. Setup prints `Updated the GPY block in <file>` when it does one of these:
 
-For any shell, setup ends with the old-layout trees that are still there
-(`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`). It prints
-one `rm -rf '<dir>'` line for each that no shell's GPY startup wiring loads any
-more; run them after restarting your shells. A tree to keep is listed apart,
-with the reason and the next step: another shell still loads it (run
-`gpy setup --shell <shell>`), or a GPY block was edited, is incomplete or could
-not be read (review that file). Setup reads those files as text and changes
-only the chosen shell's.
+- brings an unedited Bash block or login loader up to the current text
+- repoints an unedited block, in any shell, that sources a missing tree or another tree `gpy setup` installed (your home directory moved, or `XDG_DATA_HOME` changed)
 
-`--from` follows symlinks (Nix, stow). An
-incomplete rc block (a start marker without its end) makes setup warn on
-stderr, leave the block alone, finish every other step, and exit `5`: the
-files are installed but the shell does not load GPY. Delete the lines from
-`# >>> gpy-init >>>` that GPY added, then run `gpy setup` again. `gpy doctor`
-fails on such a block, and the installers report exit `5` as a warning and
-finish the install.
+A block you edited, or one that sources another existing tree such as a checkout, is left as it is, and setup says so. If the file such a block sources is missing, setup warns on stderr: delete the block and run `gpy setup` again.
 
-The last step picks `ui.show_icons`: it detects whether a Nerd Font is
-installed and, on a terminal, shows a sample prompt line and asks whether the
-icons render (detection only sets the default answer). An existing config is
-left alone. `--redetect-icons` runs only this step and overwrites
-`ui.show_icons` in place, keeping the rest of the file; use it after
-installing or removing a Nerd Font. [`GPY_NERD_FONT`](environment-variables.md#setup) answers the question
-without a prompt, as does `--non-interactive`,
-which takes the detected default.
+**Exit code `5`.** The files are installed, but the rc file has a GPY start marker without its end, so the shell does not load GPY. Setup leaves that block alone, warns on stderr and finishes every other step. Delete the lines from `# >>> gpy-init >>>` that GPY added, then run `gpy setup` again. `gpy doctor` fails on such a block. The installers report exit `5` as a warning and finish the install.
+
+**Unedited theme copies.** A theme file in `~/.config/gpy/themes/` named after a builtin theme replaces that builtin. If the file is byte-identical to a builtin released up to 0.7.1, setup moves it to `<name>.toml.bak` and reports it, so the current builtin applies. An edited copy or a symlink is kept and listed. Set `ui.retire_unmodified_themes` to `false` to keep every copy.
+
+**Old directories.** With `--shell fish`, setup retires `~/.config/fish/conf.d/gpy_init.fish`: GPY's own link is removed, and any other file moves to `gpy_init.fish.backup.<stamp>`.
+
+For any shell, setup ends by listing old trees still on disk (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`). It prints one `rm -rf '<dir>'` line for each tree that nothing loads; run them after restarting your shells.
+
+A tree to keep is listed separately with the reason and the next step. Either another shell still loads it (run `gpy setup --shell <shell>`), or a GPY block was edited, is incomplete or could not be read (review that file). Setup reads those files as text and changes only the chosen shell's.
+
+**What `--check` tests.** It prints `ok: <shell> files in <source> can be installed to <dir>` and exits `0`, or prints the error setup would give and exits `1`. The installers run it before replacing any binary. It checks that:
+
+- the source holds the files the shell needs: `fish/conf.d/gpy_init.fish`, `fish/functions/fish_prompt.fish` and `fish/completions/gpy-dynamic.fish` for Fish, `zsh/gpy.zsh` for Zsh, `bash/gpy.bash` for Bash
+- the install path is safe to source from an rc file
+- the shell's install directory, and Fish's completions directory, are not, do not contain and are not inside the source
+- `plugins/` in the data root is not a symlink, and no directory setup replaces is a file
 
 ### Uninstall
+
+Removes what `gpy setup` and the installers created, after asking `Uninstall GPY? [y/N]`. Your configuration is kept.
+
+```bash
+gpy uninstall
+```
 
 ```bash
 gpy uninstall [--yes] [--purge-config]
 ```
 
-Removes what `gpy setup` and the installers create: the shell scripts and
-completions, the GPY block in your rc files (restored byte for byte), the fish
-prompt link (restoring your previous prompt), the cache and runtime files, and
-the running agent. `~/.config/gpy` is kept unless you pass `--purge-config`.
-The binaries are deleted only when this `gpy` lives in `~/.local/bin`, where the
-installers put it; otherwise remove them with the tool that installed them
-(`brew uninstall gpy` for Homebrew). It also removes the old-layout trees (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`). It asks `Uninstall GPY? [y/N]`; with no
-terminal to answer, it removes nothing and exits `1` unless you pass `--yes`.
-A `~/.config/fish/conf.d/gpy_init.fish.backup.<stamp>` that `gpy setup` moved
-aside is not removed: uninstall names each one on a `Left in place:` line
-(Fish does not load them; delete them by hand).
-See [Uninstallation](../INSTALL.md#uninstallation).
+| Flag | Effect |
+|---|---|
+| `-y`, `--yes` | Remove without asking. Required when there is no terminal to answer. |
+| `--purge-config` | Also delete `~/.config/gpy`. |
+
+It removes the shell scripts and completions, the GPY block in your rc files (restored byte for byte), the Fish prompt link (your previous prompt is restored), the cache and runtime files, the running agent, and the old trees `~/.config/fish/gpy` and `~/.config/gpy/{bash,zsh,bundled-plugins}`.
+
+The binaries are deleted only when this `gpy` lives in `~/.local/bin`, where the installers put it. Otherwise remove them with the tool that installed them, such as `brew uninstall gpy`.
+
+Any `~/.config/fish/conf.d/gpy_init.fish.backup.<stamp>` that setup moved aside stays, and is named on a `Left in place:` line. Fish does not load these files; delete them by hand.
+
+Exits `1` when you decline, when there is no terminal and no `--yes`, when the agent cannot be stopped (nothing is removed in these three cases), or when a path or rc file could not be handled. See [Uninstallation](../INSTALL.md#uninstallation).
 
 ### Agent Lifecycle
 
+The agent runs in the background, detects git status and languages, and sends live prompt updates.
+
 #### `gpy start`
 
-Start the background agent process.
+Start the agent. The command returns once the agent answers.
 
-The agent runs as a daemon and handles git status detection, language detection, and live prompt updates.
-
-**Example:**
 ```bash
 gpy start
 ```
 
-**Output** (on stdout, one line; `gpy-agent start --quiet` prints nothing on
-success):
 ```
 Started agent (pid 4321).
 ```
 
-The command returns once the daemon answers on its socket; `gpy status`
-then reports `state: running` with that PID. Starting is idempotent: with a
-matching agent already running it prints `Agent already running.`, exits `0`
-and forks no second daemon, and with an older agent running it replaces it and
-prints `Replaced agent <old> with <new> (pid N).` so an upgrade never leaves a
-stale daemon serving new shells. It also replaces an agent that speaks a
-different protocol, even a newer one: shells built for this protocol cannot
-use it. A newer agent on the same protocol is left alone
-(`Agent <running> already running; it is newer than this gpy-agent (<this>) and
-was left in place.`). An agent that is running but too busy to answer (it
-closes new connections without a reply) is left alone too: `gpy-agent start`
-prints `Agent at <socket> is too busy to answer; leaving it running.` on
-stderr and exits `0`. `agent.enabled = false` is honored even when other keys
-in `config.toml` are invalid, and `GPY_AGENT_ENABLED` overrides it either way,
-as it does for the prompt. A disabled agent is not started: `start` prints
-`Agent disabled in config (agent.enabled = false); not started.` (or, when
-the variable turned it off, `Agent disabled by GPY_AGENT_ENABLED; not
-started.`) on stderr, binds no socket, and exits `6`. If the new daemon exits or does not answer
-within 5 seconds, `gpy start`
-(and `gpy-agent start`) exits `1` with an `Error:` line; when the daemon fails
-before binding its socket, the line carries the daemon's own error, such as a
-cache directory it could not create and why. When `start` cannot tell whether
-an agent already owns the socket, it leaves the socket alone and exits `1`.
-A socket `start` cannot connect to for a reason other than refusal (for example a
-permission error) is left alone and `start` fails with `could not verify whether
-the GPY agent … is running`.
-The daemon runs in `/` and closes the descriptors it was started with, so it
-never keeps the directory you started it from (or its volume) busy, and
-never holds a lock or pipe the starting script had open; a relative `--socket`,
-[`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` or `GPY_DEBUG_LOG` still
-resolves against that directory.
+Starting twice is safe. When an agent is already there:
 
-**Exit Codes:** `0` agent running afterwards (started, replaced an older one,
-already running, busy, or a newer one left in place), `1` error, `6` disabled
-by `agent.enabled = false`, `2` usage error.
+| Running agent | What `start` does |
+|---|---|
+| Same version | Prints `Agent already running.` |
+| Older version, or a different protocol (even a newer one) | Replaces it: `Replaced agent <old> with <new> (pid N).` |
+| Newer version, same protocol | Leaves it: `Agent <running> already running; it is newer than this gpy-agent (<this>) and was left in place.` |
+| Too busy to answer (closes connections without a reply) | Leaves it: `Agent at <socket> is too busy to answer; leaving it running.` on stderr |
+| Accepts connections but never answers | Replaces it, with a line on stderr saying so |
 
-The socket's directory, default or [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path)/`--socket`, must
-be a real directory you own. `gpy start` exits `1` naming the directory if it
-is a symlink or belongs to another user, so a socket directly in `/tmp` is
-refused. If the directory is yours but group- or world-writable, GPY's default
-runtime directory is set to `0700` and used; the directory of an explicit
-socket path is refused and left unchanged (`chmod 700` it, or pick a private
-directory).
+**Exit Codes:** `0` an agent is running afterwards, `1` error, `2` usage error, `6` the agent is disabled.
 
----
+The agent is disabled by `agent.enabled = false` or by `GPY_AGENT_ENABLED`, which overrides the config key either way. `start` then prints `Agent disabled in config (agent.enabled = false); not started.` or `Agent disabled by GPY_AGENT_ENABLED; not started.` on stderr and opens no socket. `agent.enabled = false` works even when other keys in `config.toml` are invalid.
+
+`start` exits `1` in these cases:
+
+- The new agent exits, or does not answer within 5 seconds. If it failed before opening its socket, the `Error:` line carries the agent's own reason, such as a cache directory it could not create.
+- `start` cannot tell whether an agent owns the socket, for example because of a permission error. It leaves the socket alone and reports `could not verify whether the GPY agent … is running`.
+- The socket's directory is not a real directory you own. A symlink or another user's directory is refused, so a socket directly in `/tmp` does not work.
+- You chose the socket path and its directory is writable by your group or others. Run `chmod 700` on it or pick a private directory. GPY's default runtime directory is set to `0700` and used.
+
+The agent runs in `/` and closes the descriptors it was started with, so it never keeps a directory, volume, lock or pipe of the starting shell busy. A relative `--socket` (a `gpy-agent start` flag) resolves against the directory you started it from. [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` and `GPY_DEBUG_LOG` [must be absolute](environment-variables.md#absolute-paths-only).
 
 #### `gpy stop`
 
-Stop the running background agent.
+Stop the agent.
 
-Sends a graceful shutdown signal to the agent.
-
-**Example:**
 ```bash
 gpy stop
 ```
 
-**Output** (stdout):
 ```
 Stopped agent (pid 4321).
 ```
 
-`gpy-agent stop --quiet` prints nothing on success. An agent that reports no
-PID prints `Stopped agent.`.
+An agent that reports no PID prints `Stopped agent.`. With no agent running, `stop` prints `Agent not running.` and still exits `0`.
 
-Stopping is idempotent: with no agent running it prints `Agent not running.`
-and still exits `0`.
+**Exit Codes:** `0` the agent it found has stopped, or none was running; `1` that agent did not stop; `2` usage error. `stop` never exits `6`: a disabled agent that is still running can be stopped.
 
-Exit `0` means that the agent `stop` found has stopped. An agent that another
-shell starts meanwhile is left running.
+On exit `1`, one `Error:` line on stderr names the socket, and gives `kill <pid>` when the agent reported its PID.
 
-A socket file with nothing listening is a leftover, not a running agent: `stop`
-removes it, prints `Agent not running; removed stale socket <path>.` and exits
-`0`. If the socket's directory is being started into at the same moment
-(`<socket>.lock` held), `stop` waits for it and leaves a socket that was rebound
-meanwhile. If an agent is there but cannot be stopped (it does not answer the
-shutdown request, or still answers after the shutdown wait), `stop` prints one
-`Error:` line on stderr naming the socket (and `kill <pid>` when the agent
-reported its PID) and exits `1`.
-
-**Exit Codes:** `0` the agent it found has stopped (including not running), `1`
-that agent still answers or did not answer the shutdown, `2` usage error. `stop`
-never exits `6`: a disabled agent that is still running must be stoppable.
-
----
+An agent that another shell starts meanwhile is left running. A socket file that nothing listens on is removed with `Agent not running; removed stale socket <path>.`. If another `start` is in progress on that socket (`<socket>.lock` is held), `stop` waits for it and leaves the new socket alone.
 
 #### `gpy restart`
 
-Restart the background agent.
+Stop the agent, then start it.
 
-Runs `gpy-agent restart`, which stops the agent and then starts it. A failed
-stop (for example an agent that never answers) is printed as a `warn:` line on
-stderr and does not abort, because `start` evicts an agent that does not
-answer.
-
-**Example:**
 ```bash
 gpy restart
 ```
 
-**Output** (stdout; the stop line is `Agent not running.` when nothing ran):
 ```
 Stopped agent (pid 4321).
 Started agent (pid 4388).
 ```
 
-**Exit Codes:** as `gpy start`: `0` agent running afterwards, `1` error, `6`
-disabled by `agent.enabled = false`, `2` usage error.
+The first line is `Agent not running.` when nothing ran. A failed stop is a warning on stderr and does not end the restart, because `start` replaces an agent that does not answer.
 
----
+**Exit Codes:** as [`gpy start`](#gpy-start).
 
 #### `gpy status`
 
-Display agent status. `gpy status` runs `gpy-agent status`, so both print the
-same fixed lowercase `key: value` lines on stdout, in this order, and nothing
-else.
+Show whether the agent is running. Scripts can test the exit code and read values with `awk -F': '`.
 
-**Example:**
 ```bash
 gpy status
 ```
 
-**Output:**
 ```
 state: running
 pid: 41235
@@ -316,188 +245,110 @@ registered_clients: 1
 cache_entries: 2
 ```
 
-`state` is one of `running`, `busy`, `not-running` and `not-answering`, and it
-always agrees with the exit code:
+The lines are always lowercase `key: value`, on stdout, in this order. `state` always agrees with the exit code:
 
 | Situation | `state` | Exit |
 |---|---|---|
-| The agent answered the status request | `running` | `0` |
-| The agent accepted the connection and dropped it unanswered (it is shedding load) | `busy` | `0` |
-| No socket file, or the socket refuses connections (a stale file) | `not-running` | `3` |
-| The socket accepts but no valid reply arrives (wedged), or the status could not be determined | `not-answering` | `4` |
+| The agent answered | `running` | `0` |
+| The agent dropped the connection unanswered because it is overloaded | `busy` | `0` |
+| No socket file, or nothing listens on it | `not-running` | `3` |
+| The socket accepts but no valid reply arrives, or the status could not be determined | `not-answering` | `4` |
 
-`pid`, `version`, `protocol`, `watched_repos`, `registered_clients` and
-`cache_entries` are printed only for a `running` agent (`pid` is omitted when
-an older agent did not report it). `config` is the active config file, or
-`none (built-in defaults)`. `error` is the reason for a `not-answering` agent,
-for a `busy` agent (`agent closed the connection without a reply`) and for a
-`not-running` state caused by a socket file that refused the connection. A
-status that cannot even resolve the socket path prints one `Error:` line, no
-`key: value` lines, and exits `4`.
+`config` is the active config file, or `none (built-in defaults)`. `pid`, `version`, `protocol`, `watched_repos`, `registered_clients` and `cache_entries` appear only for a `running` agent, and `pid` only if the agent reported it.
 
-Scripts test liveness with the exit code and read values with
-`awk -F': '`. A protocol mismatch adds one `warn:` line on stderr.
-`gpy-agent status` follows the same contract.
+A last `error` line gives the reason when the state is `not-answering` or `busy`, or when it is `not-running` because a socket file refused the connection. A protocol mismatch adds one warning on stderr.
 
-**Exit Codes:** `0` running or busy, `3` not running, `4` not answering or
-unknown, `2` usage error. `gpy status` never exits `1`: when `gpy-agent` cannot
-be run it prints one `Error:` line and exits `4`.
-
----
+`status` never exits `1`. When it cannot resolve the socket path or run `gpy-agent`, it prints one `Error:` line, no `key: value` lines, and exits `4`. A usage error exits `2`.
 
 ### Theme Management
 
+Your themes are the files in `~/.config/gpy/themes/`. A theme that `extends` another one is an overlay: it holds only your changes and gets everything else from its base.
+
 #### `gpy theme list`
 
-List all available themes with the active theme marked.
+List all themes. The [gallery](gallery.md) shows what each built-in one looks like.
 
-Scans both built-in themes (embedded in the binary) and user themes (in `~/.config/gpy/themes/`).
-
-**Example:**
 ```bash
 gpy theme list
 ```
 
-**Output:**
 ```
 Available Themes:
 =================
 
    default * [builtin]
+   mine [user, extends builtin starship]
+   starship [builtin]
    text [builtin]
 ```
 
-The `*` marker indicates the currently active theme. `[builtin]`/`[user]`/`[plugin:<id>]` shows the theme's source.
-
-An overlay (a user theme with `extends`) also shows its base, e.g.
-`starship [user, extends builtin starship]`.
-
----
+`*` marks the active theme. The brackets show where a theme comes from: `[builtin]`, `[user]` or `[plugin:<id>]`. An overlay also shows its base.
 
 #### `gpy theme use <name>`
 
-Switch to a different theme.
+Switch to a theme. `<name>` has no `.toml` extension.
 
-Validates that the candidate theme's segment format templates render successfully
-against the prospective active palette before persisting any changes. If template
-rendering fails (unknown color, unbalanced syntax), activation aborts with exit
-code 1, leaving the active configuration byte-for-byte unchanged.
-
-On successful validation, updates `config.toml` and reloads the running agent.
-**Arguments:**
-- `<name>` - Theme name (without `.toml` extension)
-
-**Example:**
 ```bash
 gpy theme use text
 ```
 
-**Options:**
-- `--force` - Also apply every setting the theme recommends (`[ui.recommended]`:
-  segment order, directory display, language detection, palette, ...) to
-  `config.toml`, overwriting your current values, and print each change as
-  `old → new` (for example `ui.palette: nord → starship`). `ui.show_icons` is
-  never changed. Without it, a theme that carries recommendations prints a
-  `Re-run with --force to apply recommended ...` hint and leaves your layout
-  alone.
-
-**Output:**
 ```
 Switched to 'text' theme
 ```
 
-That is the whole output when the running agent acknowledged the reload, and
-when no agent is running (it reads the config when it starts). When a running
-agent rejected the config or did not answer, one more line follows:
+| Flag | Effect |
+|---|---|
+| `--force` | Also apply every setting the theme recommends, overwriting your current values. |
+
+A theme can recommend settings in `[ui.recommended]`: segment order, directory display, language detection and palette. `--force` writes them to `config.toml` and prints each change as `old → new`, for example `ui.palette: nord → starship`. It never changes `ui.show_icons`. Without it, your layout stays as it is and a `Re-run with --force to apply recommended ...` hint lists what would change.
+
+GPY first checks that the theme's segment templates render with the active palette. If one does not (unknown color, unbalanced syntax), the command exits `1` and leaves `config.toml` unchanged.
+
+A running agent reloads the config at once. If it could not, one warning follows, and the config is already saved:
 
 ```
 ! Agent not reloaded: <reason>
 ```
 
-Every command that edits `config.toml` (`theme use`, `palette use`,
-`enable`, `disable`, `config set`) ends the same way: silent
-on a confirmed reload or with no agent, one warning otherwise. Switching
-*themes* currently prints the warning even with a live agent on macOS, because the switch re-arms
-its theme-file watcher for longer than the CLI waits; the reload still
-happens a few seconds later.
-
----
+If the agent refused the new config, the warning reads `Agent rejected the new config and kept its previous one: <reason>`. Every command that edits `config.toml` (`theme use`, `palette use`, `enable`, `disable`, `config set`) ends this way: silent when the reload worked or no agent is running, one warning otherwise.
 
 #### `gpy theme import <file>`
 
-Import a `starship.toml` into a matching GPY palette and prompt theme pair.
-The migration guide is in [Migrating from Starship](migrating-from-starship.md).
+Convert a `starship.toml` into a GPY palette and theme of the same name. See [Migrating from Starship](migrating-from-starship.md).
 
-**Arguments:**
-- `<file>` - Path to the source `starship.toml`
-
-**Options:**
-- `--name <name>` - Base name for the emitted palette and theme (default:
-  the file stem)
-- `--force` - Overwrite existing artifacts of the same name, or shadow a
-  builtin/plugin theme or palette of that name (without it, both are refused,
-  including a name that differs from a builtin or plugin one only in case)
-- `--stdout` - Print both artifacts instead of writing files; cannot be combined
-  with `--apply-layout`
-- `--apply-layout` - Also write the derived `enabled_segments` into the
-  active config. A source without a `format` derives an order only when it
-  disables a module GPY draws by default
-
-**Example:**
 ```bash
 gpy theme import ~/.config/starship.toml --name my-prompt --apply-layout
 ```
 
----
+| Flag | Effect |
+|---|---|
+| `--name <name>` | Name of the palette and theme. Defaults to the file name without its extension. |
+| `--apply-layout` | Also write the derived `enabled_segments` to your config. A source without a `format` gives an order only when it disables a module GPY draws by default. |
+| `--stdout` | Print both files and write nothing. Cannot be combined with `--apply-layout`. |
+| `--force` | Overwrite files of the same name, or shadow a builtin or plugin theme or palette. |
+
+Without `--force`, both cases are refused, including a name that differs from a builtin or plugin one only in case.
 
 #### `gpy theme show`
 
-Display the name of the currently active theme.
+Print the name of the active theme.
 
-**Example:**
 ```bash
 gpy theme show
 ```
 
-**Output:**
 ```
 default
 ```
 
----
-
 #### `gpy theme new <name> [--from <base>] [--full]`
 
-Create a new theme as an overlay of an existing theme: a file that holds `extends = "<base>"` and, once you edit it, only the keys you change. Everything else comes from the base, including its later updates.
+Create a theme that extends an existing one. Add only the keys you want to change; the rest, including later updates, comes from the base.
 
-Destination names may use only ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`, so the new file shows up in `gpy theme list` and completion. The same rule applies to `gpy theme save <name>`, `gpy theme import --name` and `gpy palette import --name`.
-An invalid destination name is rejected before creating files or directories.
-
-A new name may not differ only in case from a builtin or plugin theme or palette (`Default`, `Nord`): on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` refuse such a theme name; the two importers refuse it unless `--force` is given. The exact name stays allowed where it is documented, such as a self-named overlay.
-
-Creates `~/.config/gpy/themes/<name>.toml`. Without `--from`, the base is `default`, resolved like `gpy theme use default`, so a user `default.toml` is picked up if you have one. With `--from <base>`, the base is that theme (a builtin, user, or plugin theme name). The new file is loaded before it is written; if it would not load (an unknown base, an `extends` cycle), nothing is written. The output names the base it resolved to and, when the base is a plugin theme, the plugin the new theme depends on: removing or disabling that plugin leaves the theme unable to load.
-
-With `--full`, the file is a full, independent copy of the base instead: the base's file verbatim (comments kept) when the base is a full theme, or the merged result when the base is itself an overlay. A full copy no longer receives changes to its base.
-
-**Arguments:**
-- `<name>` - New theme name (non-empty safe config name)
-
-**Options:**
-- `--from <base>` - Theme the new theme extends (default: `default`)
-- `--full` - Write a full, independent copy of the base instead of an overlay
-
-**Example:**
 ```bash
-gpy theme new mytheme
-
-# Build on the starship preset instead of the default theme
 gpy theme new mytheme --from starship
-
-# A frozen copy of the starship preset, independent of later releases
-gpy theme new mytheme --from starship --full
 ```
 
-**Output:**
 ```
 Created new theme: /home/user/.config/gpy/themes/mytheme.toml
 Extends: starship (builtin)
@@ -505,49 +356,37 @@ Edit: /home/user/.config/gpy/themes/mytheme.toml
 Activate with: gpy theme use mytheme
 ```
 
-`~/.config/gpy/themes/mytheme.toml`:
+The new `~/.config/gpy/themes/mytheme.toml`:
+
 ```toml
 extends = "starship"
 ```
 
----
+| Flag | Effect |
+|---|---|
+| `--from <base>` | The builtin, user or plugin theme to extend (default: `default`). |
+| `--full` | Write a full, independent copy of the base. It no longer receives changes to the base. |
+
+Without `--from`, a `default.toml` of your own is used if you have one. A `--full` copy of a full theme is its file verbatim, with comments; a `--full` copy of an overlay is the merged result.
+
+The new file is loaded before it is written. If it would not load (an unknown base, an `extends` cycle), nothing is written. When the base is a plugin theme, the output names the plugin; removing or disabling that plugin leaves your theme unable to load.
+
+Names may use only ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`. The same rule applies to `gpy theme save`, `gpy theme import --name` and `gpy palette import --name`.
+
+A new name may not differ only in case from a builtin or plugin theme or palette (`Default`, `Nord`), because on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` always refuse such a theme name; the two importers accept it with `--force`. The exact name is allowed, for example `gpy theme new starship --from starship` to customize a builtin under its own name.
 
 #### `gpy theme save [name] [--full] [--yes]`
 
-Save the active theme as a theme file that extends it.
+Save the active theme as a file of yours that extends it.
 
-With `<name>`, writes `~/.config/gpy/themes/<name>.toml` with `extends = "<active theme>"`: created without prompting if no theme file by that name exists yet, or replaced after a `[y/N]` confirmation if it does (the old file is kept as `.bak`).
-
-Without `<name>`, or with the active theme's own name:
-- When the active theme is a builtin or plugin theme, it writes a self-named overlay, e.g. `starship.toml` with `extends = "starship"`, after a `[y/N]` confirmation. The theme keeps its name and still receives updates to the builtin or plugin theme; add your changes to the file.
-- When the active theme already is a file in the themes directory (an overlay or a full theme), nothing is written and the command says so: that file already is your theme. Edit it directly, or save it under another name.
-
-The new file is loaded before anything is written; if it would not load (for example `gpy theme save starship` while the active theme `mine` extends `starship`, which would be an `extends` cycle), nothing is written. The output names the theme the file extends and any plugin it depends on.
-
-With `--full`, the file is a full, independent copy of the active theme instead: its file verbatim when it is a full theme, or the merged result when it is an overlay. `--full` to the active theme's own file is refused like the plain form.
-
-Declining the prompt (anything other than `y`/`yes`) exits 1 with `theme save cancelled; nothing was written`. When input ends without an answer (for example `</dev/null`), it exits 1 with `theme save needs confirmation to write <path>; pass --yes`. Piped answers (`echo y | gpy theme save`) work. `--yes` skips the question.
-
-**Arguments:**
-- `[name]` - Theme name to save as (default: the active theme's own name; asks before writing unless `--yes`)
-
-**Options:**
-- `--full` - Write a full, independent copy of the active theme instead of an overlay
-- `-y`, `--yes` - Skip the confirmation question
-
-**Example:**
 ```bash
-# With a builtin active: make it an editable theme file that keeps its name
+# Customize the active builtin under its own name
 gpy theme save
 
-# Save a theme that extends the active one under a new name
+# Extend the active theme under a new name
 gpy theme save mytheme
-
-# Freeze the active theme's current look under a new name
-gpy theme save mytheme --full
 ```
 
-**Output:**
 ```
 Saved theme: /home/user/.config/gpy/themes/mytheme.toml
 Extends: starship (builtin)
@@ -555,56 +394,39 @@ Edit: /home/user/.config/gpy/themes/mytheme.toml
 Activate with: gpy theme use mytheme
 ```
 
----
+| Flag | Effect |
+|---|---|
+| `--full` | Write a full, independent copy of the active theme, as in `gpy theme new --full`. |
+| `-y`, `--yes` | Skip the confirmation question. |
+
+With a new `<name>`, the file is created without asking. If a theme file of that name exists, you are asked first and the old file is kept as `.bak`.
+
+Without `<name>`, or with the active theme's own name, the result depends on the active theme:
+
+- A builtin or plugin theme gets an overlay of the same name after a `[y/N]` question, for example `starship.toml` with `extends = "starship"`. It still receives updates to the original.
+- A theme that already is your file is left alone, with or without `--full`, and the command says so. Edit it directly or save it under another name.
+
+The new file is loaded before anything is written. If it would not load, nothing is written; for example, `gpy theme save starship` fails while the active theme extends `starship`, because that would be an `extends` cycle. The output names any plugin the file depends on.
+
+Any answer other than `y` or `yes` exits `1` with `theme save cancelled; nothing was written`. If input ends without an answer (`</dev/null`), it exits `1` with `theme save needs confirmation to write <path>; pass --yes`. Piped answers (`echo y | gpy theme save`) work.
 
 #### `gpy theme validate [name-or-path]`
 
-Validate a theme and print actionable diagnostics.
+Check a theme and say how to fix what is wrong. Without an argument it checks the active theme.
 
-Validates theme schema fields, icon definitions, and segment format templates
-across the seven segments with a format template (`git`, `language`, `directory`,
-`duration`, `character`, `clock`, `status`) against the active palette,
-verifying that all color tokens resolve to valid ANSI colors or defined palette roles.
-
-If `target` is omitted, validates the currently active theme from config.
-If `target` is provided, it can be either:
-- a theme name (for discovered themes), or
-- a direct path to a theme `.toml` file.
-- `[target]` - Optional theme name or file path
-
-Warnings (validation still passes): `unset` in a file without `extends`
-(it does nothing), and an `unset` path the base theme lacks (ignored at load).
-A file in a plugin's `themes/` directory may extend only a builtin theme.
-
-Also warned about (the theme still validates): keys the theme sets that have no
-effect (`unknown key ... (ignored)`), `[segments.<id>]` sections that no built-in,
-bundled or installed plugin segment owns, `[segments.language]` colour keys that
-are not `<lang>_bg_color`/`<lang>_text_color`, an enabled `directory`, `duration`,
-`git` or `language` segment with no `format` (it renders nothing), control
-characters in a git icon override, and a segment color key (such as
-`segments.directory.bg_color`) naming a color the active palette lacks. The last
-one is also printed by `gpy theme use` and `gpy config set ui.theme`. `gpy doctor`
-prints the same warnings.
-
-**Examples:**
 ```bash
-# Validate active theme from config
-gpy theme validate
-
-# Validate a named theme
-gpy theme validate default
-
-# Validate a local theme file directly
-gpy theme validate ~/.config/gpy/themes/mytheme.toml
+gpy theme validate                                      # active theme
+gpy theme validate default                              # by name
+gpy theme validate ~/.config/gpy/themes/mytheme.toml    # by file
 ```
 
-**Success output:**
 ```
 ✓ Theme: 'default' is valid
    Source: active config theme
 ```
 
-**Failure output (example):**
+A theme that fails exits `1`:
+
 ```
 ✗ Theme: Invalid
    Reason: Configuration error: Invalid color 'not-a-color' for field ui.root_prompt_color in theme /home/user/.config/gpy/themes/mytheme.toml
@@ -612,96 +434,81 @@ gpy theme validate ~/.config/gpy/themes/mytheme.toml
       · Use named colors, ANSI 0-255, or #RRGGBB values.
 ```
 
----
+It checks the theme's fields, its icons and the `format` templates of `git`, `language`, `directory`, `duration`, `character`, `clock` and `status`. Every color in a template must be a valid color or a role of the active palette. A theme file in a plugin's `themes/` directory may extend only a builtin theme.
+
+A theme with warnings is still valid. `gpy doctor` prints the same warnings. They cover:
+
+- keys that have no effect (`unknown key ... (ignored)`)
+- `[segments.<id>]` sections that no built-in, bundled or installed plugin segment owns
+- `[segments.language]` color keys that are not `<lang>_bg_color` or `<lang>_text_color`
+- an enabled `directory`, `duration`, `git` or `language` segment with no `format`, which renders nothing
+- control characters in a git icon override
+- a segment color key (such as `segments.directory.bg_color`) naming a color the active palette lacks; `gpy theme use` and `gpy config set ui.theme` print this one too
+- `unset` in a file without `extends`, where it does nothing, and an `unset` path the base theme lacks, which is ignored
 
 #### `gpy theme diff <name>`
 
-Show how your copy of a builtin theme differs from the builtin that ships with this version of GPY.
+Show how your copy of a builtin theme differs from the builtin in this version of GPY. It also works on any of your overlays.
 
-A file at `~/.config/gpy/themes/<name>.toml` completely replaces the builtin theme of the same name, so it stops receiving upstream changes and can break after an upgrade. For a full copy the output is a unified diff: `-` lines exist only in the builtin, `+` lines only in your copy. For an overlay (a user theme with `extends`) it lists the keys whose effective value the overlay changes. The command exits 0 when `<name>` is a builtin or an overlay; it says so when there is no copy to compare or the copy is identical. Line endings and a missing final newline count as differences, as in `diff -u`.
-
-**Arguments:**
-- `<name>` - Theme with a user file: your copy of a builtin, or one of your overlay themes (see `gpy theme list`)
-
-**Example:**
 ```bash
 gpy theme diff starship
 ```
 
----
+A file at `~/.config/gpy/themes/<name>.toml` replaces the builtin theme of the same name. If it is a full copy, it no longer receives changes to the builtin and can break after an upgrade.
+
+For a full copy the output is a unified diff: `-` lines exist only in the builtin, `+` lines only in your copy. Line endings and a missing final newline count as differences. For an overlay, the output lists the keys whose effective value it changes.
+
+The command exits `0` for any builtin or overlay, and says so when there is no copy to compare or the two are identical. Any other name is an error.
 
 #### `gpy theme reset <name>`
 
-Move your copy of a builtin theme aside so the builtin takes over again.
+Move your copy of a builtin theme, or one of your overlays, aside so that the theme below it applies again.
 
-The file `~/.config/gpy/themes/<name>.toml` is renamed to `<name>.toml.bak`; an existing backup is never overwritten, so later resets use `.bak.1`, `.bak.2`, and so on. When `<name>` is the active theme the running agent is reloaded. `reset` fails when there is no user file to move.
-
-**Arguments:**
-- `<name>` - Theme with a user file: your copy of a builtin, or one of your overlay themes (see `gpy theme list`)
-
-**Example:**
 ```bash
 gpy theme reset starship
 ```
 
-**Output:**
 ```
 Moved /home/user/.config/gpy/themes/starship.toml to /home/user/.config/gpy/themes/starship.toml.bak
 The builtin theme 'starship' is in use again.
 ```
 
----
+An existing backup is never overwritten; later resets use `.bak.1`, `.bak.2` and so on. If the active theme uses the file, the running agent reloads.
+
+`reset` fails when there is no file to move. It also fails, and leaves the file in place, when the active theme would no longer load without it; switch to another theme first.
 
 #### `gpy theme migrate <name>`
 
-Rewrite a theme file in `~/.config/gpy/themes/` for keys removed by breaking changes, keeping your other customizations and comments.
+Fix a theme file that no longer loads because GPY removed or moved some of its keys. Your other changes and comments are kept.
 
-Rules are grouped by the release that removed the keys. The 0.7 rules (the `username` and `hostname` segments became bundled plugins):
-
-- `format` (and `user_format`) are removed from `[segments.username]` and `[segments.hostname]`.
-- `show_always` and `trim_at` move to `config.toml` `[plugin.username]` / `[plugin.hostname]`. A value already set there is kept.
-`icon` of `[segments.hostname]` is the current key and is left alone.
-
-Before anything is written, the theme file and `config.toml` are copied to `.bak` (`.bak.1`, ... when a backup exists). Every rewrite is printed, and the result is checked like `gpy theme validate`; if the theme still does not load, the command says why, exits non-zero and leaves the backup in place. A theme with nothing to rewrite prints `Nothing to migrate` and exits 0, so running it twice is safe. `migrate` accepts any theme file in the themes directory: an overlay, a full copy made with `gpy theme new --full`, or a theme of your own.
-
-**Arguments:**
-- `<name>` - Name of a theme file in the themes directory
-
-**Example:**
 ```bash
 gpy theme migrate starship
 ```
 
----
+`<name>` is any file in `~/.config/gpy/themes/`: an overlay, a full copy or a theme of your own. These keys are rewritten:
+
+| Old key | Rewrite |
+|---|---|
+| `format`, `user_format` in `[segments.username]`; `format` in `[segments.hostname]` | Removed. |
+| `show_always` in `[segments.username]` | Moved to `[plugin.username]` in `config.toml`. |
+| `show_always`, `trim_at` in `[segments.hostname]` | Moved to `[plugin.hostname]` in `config.toml`. |
+
+A value already set in `config.toml` is kept. `icon` in `[segments.hostname]` is a current key and is left alone.
+
+The theme file, and `config.toml` if it changes, are first copied to `.bak` (`.bak.1` and so on when a backup exists). Every rewrite is printed, and the result is checked like `gpy theme validate`. If the theme still does not load, the command says why, exits `1` and leaves the backup in place.
+
+Running it twice is safe: a theme with nothing to rewrite prints `Nothing to migrate` and exits `0`.
 
 #### `gpy theme rebase <name> [--onto <base>] [--write] [--unset-missing]`
 
-Rewrite a modified full copy of a theme as an overlay: a file with `extends = "<base>"` that holds only the keys you changed, so it receives every later fix to the keys it does not set.
+Turn a modified full copy of a theme into an overlay that holds only the keys you changed, so it receives later fixes to everything else. Without `--write` it only shows the result.
 
-The copy and the base are compared by their effective values, not their text, so a copy written by the configuration wizard of GPY 0.14 and earlier (every default spelled out, language keys as nested tables) compares like a hand-written one. A key whose value is only the default its segment applies anyway (for example `show_seconds = false`) counts as unset. Each key your file sets is dropped when it equals the base and kept otherwise, in your file's spelling and with its comments. Keys GPY ignores are dropped and listed.
-
-Keys the base has but your copy lacks are inherited from the base afterwards, because the copy cannot tell a key added upstream (which you should now receive) from one you deleted. They are listed at the highest level that is missing (a whole `[segments.hostname]` table, or `segments.clock.open`, not each key inside). `--unset-missing` writes one `unset` entry for each of them instead, for keys you removed on purpose. Without it, `rebase` never writes `unset`.
-
-The command prints a report and the overlay and writes nothing unless `--write` is given. Before printing, it checks that the overlay loads and gives the same theme as your copy, apart from the inherited keys; otherwise it fails and writes nothing. `--write` copies the file to `.bak` (`.bak.1`, ... when a backup exists) and then replaces it in one step, so a failed write leaves your copy in place. A running agent picks up the change like any other edit of the theme file.
-
-A copy that does not load, such as one with keys removed by a breaking change, is refused: run `gpy theme migrate <name>` first. A file that already has `extends` is refused too.
-
-**Arguments:**
-- `<name>` - Name of a full theme file in the themes directory
-
-**Options:**
-- `--onto <base>` - Theme the overlay extends. Defaults to the plugin or builtin theme with the same name, the one your copy shadows; for a copy with no such theme it is required, and the error names the closest builtin.
-- `--write` - Write the overlay over the file, after copying it to `.bak`
-- `--unset-missing` - Unset the inherited keys instead of inheriting them
-
-**Example:**
 ```bash
 gpy theme rebase starship           # show the overlay and what it inherits
 gpy theme rebase starship --write   # replace the copy, keeping starship.toml.bak
 gpy theme rebase mine --onto default --write
 ```
 
-**Output:**
 ```
 Rebasing /home/user/.config/gpy/themes/starship.toml onto starship (builtin)
    Kept, as different from the base: segments.clock.time_format
@@ -715,22 +522,34 @@ time_format = "24"
 Nothing written. Run `gpy theme rebase starship --write` to replace /home/user/.config/gpy/themes/starship.toml (a copy is kept as .bak).
 ```
 
----
+| Flag | Effect |
+|---|---|
+| `--onto <base>` | Theme to extend. Defaults to the plugin or builtin theme of the same name. |
+| `--write` | Replace the file, after copying it to `.bak` (`.bak.1` and so on when a backup exists). |
+| `--unset-missing` | Unset the keys your copy lacks. By default they are inherited. |
+
+`--onto` is required for a copy with no plugin or builtin theme of the same name; the error names the closest builtin.
+
+Effective values are compared, so spelling a key differently does not count as a change. A key is dropped when it equals the base, and kept with your spelling and comments otherwise. A value that is only the default its segment applies anyway (for example `show_seconds = false`) counts as unset. Keys GPY ignores are dropped and listed.
+
+Keys the base has but your copy lacks are inherited and listed, at the highest level that is missing: a whole `[segments.hostname]` table, or `segments.clock.open`. GPY cannot tell a key added to the base later from one you deleted. If you deleted them on purpose, `--unset-missing` writes one `unset` entry for each.
+
+Before printing, the command checks that the overlay gives the same theme as your copy, apart from the inherited keys. If it does not, the command fails and writes nothing. `--write` replaces the file in one step, so a failed write leaves your copy in place. A running agent picks up the change.
+
+A copy that does not load is refused: run `gpy theme migrate <name>` first. A file that already has `extends` is refused too.
 
 ### Palette Management
 
+A palette sets the named colors a theme uses. Your palettes are the files in `~/.config/gpy/palettes/`.
+
 #### `gpy palette list`
 
-List all available palettes with the active palette marked.
+List all palettes. The [gallery](gallery.md) shows what each built-in one looks like.
 
-Scans both built-in palettes and user palettes (in `~/.config/gpy/palettes/`).
-
-**Example:**
 ```bash
 gpy palette list
 ```
 
-**Output:**
 ```
 Available Palettes:
 ===================
@@ -745,78 +564,51 @@ Available Palettes:
    starship [builtin]
 ```
 
-The `*` marker indicates the currently active palette. `[builtin]`/`[user]`/`[plugin:<id>]` shows the palette's source.
-
----
+`*` marks the active palette. The brackets show where it comes from: `[builtin]`, `[user]` or `[plugin:<id>]`.
 
 #### `gpy palette use <name>`
 
-Switch to a different palette.
+Switch to a palette. `<name>` has no `.toml` extension. Only the colors change; the theme's segments and layout stay.
 
-Updates the configuration and reloads the running agent to apply changes immediately. Only the named-color set changes — the active theme's structure (segments, templates, delimiters) is unaffected. It warns once per segment of the active theme that the new palette cannot draw, because its `format` or one of its color keys (such as `bg_color`) names a color role the palette lacks, and still switches.
-
-**Arguments:**
-- `<name>` - Palette name (without `.toml` extension)
-
-**Example:**
 ```bash
 gpy palette use nord
 ```
 
-**Output:**
 ```
 Switched to 'nord' palette
 ```
 
----
+A running agent reloads at once (see [`gpy theme use`](#gpy-theme-use-name) for the warning when it cannot). If a `format` or a color key of the active theme names a color the palette lacks, the command warns once for each segment it cannot draw, and still switches.
 
 #### `gpy palette show`
 
-Display the name of the currently active palette.
+Print the name of the active palette.
 
-**Example:**
 ```bash
 gpy palette show
 ```
 
-**Output:**
 ```
 default
 ```
 
----
-
 #### `gpy palette validate [name-or-path]`
 
-Validate a palette and print actionable diagnostics.
+Check a palette and say how to fix what is wrong. Without an argument it checks the active palette.
 
-If `target` is omitted, validates the currently active palette from config.
-If `target` is provided, it can be either:
-- a palette name (for discovered palettes), or
-- a direct path to a palette `.toml` file.
-
-**Arguments:**
-- `[target]` - Optional palette name or file path
-
-**Examples:**
 ```bash
-# Validate active palette from config
-gpy palette validate
-
-# Validate a named palette
-gpy palette validate nord
-
-# Validate a local palette file directly
-gpy palette validate ~/.config/gpy/palettes/mine.toml
+gpy palette validate                                    # active palette
+gpy palette validate nord                               # by name
+gpy palette validate ~/.config/gpy/palettes/mine.toml   # by file
 ```
 
-**Success output:**
 ```
 ✓ Palette: 'nord' is valid
    Source: named palette
 ```
 
-**Failure output (example):**
+A palette that fails exits `1`:
+
 ```
 ✗ Palette: Invalid
    Reason: Configuration error: No palette named 'no-such-palette' found (checked user path and builtins)
@@ -824,42 +616,46 @@ gpy palette validate ~/.config/gpy/palettes/mine.toml
       · Confirm the palette is in ~/.config/gpy/palettes or is a known builtin.
 ```
 
----
-
 #### `gpy palette import <file>`
 
-Import a base16/base24 scheme file as a new GPY palette.
+Import a base16 or base24 scheme (YAML) as a palette, written to `~/.config/gpy/palettes/<name>.toml`.
 
-Accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `palette:` block of `baseNN: "hex"` entries) and the legacy flat layout (`scheme:`/`name:` plus top-level `baseNN:` keys). `base00`–`base0F` cover base16; base24 adds `base10`–`base17`.
-
-**Arguments:**
-- `<file>` - Path to a base16/base24 scheme YAML file
-
-**Flags:**
-- `--name <name>` - Override the palette name (defaults to the scheme's `slug` field, else its `name`/`scheme` field, falling back to `imported` if the scheme declares none; the name is lowercased; accented Latin letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every other run of characters outside ASCII letters and digits becomes one `-`, and a name with nothing left needs `--name`)
-- `--force` - Overwrite an existing palette of the same name, or shadow a builtin palette of that name; without it, import fails if the destination already exists or the name belongs to a builtin palette, ignoring case
-
-**Example:**
 ```bash
 gpy palette import ~/Downloads/gruvbox-dark-hard.yaml --name gruvbox-hard
 ```
 
-**Output:**
 ```
 Imported palette 'gruvbox-hard' → /home/user/.config/gpy/palettes/gruvbox-hard.toml
 ```
 
-The imported palette is written to `~/.config/gpy/palettes/<name>.toml`. If the derived name would be unsafe (e.g. contains path separators), the import fails with an error rather than writing outside the palettes directory.
+| Flag | Effect |
+|---|---|
+| `--name <name>` | Palette name. Defaults to a name derived from the scheme. |
+| `--force` | Overwrite a palette of the same name, or shadow a builtin or plugin palette. |
 
----
+Without `--force`, the import fails if the file exists or the name belongs to a builtin or plugin palette, ignoring case.
+
+The default name is the scheme's `slug`, else its `name` or `scheme` field, else `imported`. It is lowercased, accented Latin letters become ASCII (`Rosé Pine` becomes `rose-pine`), and every other run of characters outside ASCII letters and digits becomes one `-`. If nothing is left, pass `--name`. An unsafe `--name`, such as one with a path separator, is an error.
+
+Both scheme layouts work: the nested one (`system:`, `name:`, `variant:` and a `palette:` block of `baseNN: "hex"` entries) and the flat one (`scheme:` or `name:` plus top-level `baseNN:` keys). Base16 uses `base00` to `base0F`; base24 adds `base10` to `base17`.
 
 ### Segment Management
 
+The prompt shows the segments listed in `ui.enabled_segments`, in that order.
+
 #### `gpy enable <segment>`
 
-Enable a prompt segment.
+Add a segment to the prompt.
 
-A segment renders when it is listed in `ui.enabled_segments`. `gpy enable` edits only that list: a built-in goes back at its default position (before the next built-in that is listed, else at the end), and a plugin segment is appended.
+```bash
+gpy enable clock
+```
+
+```
+Enabled clock segment
+```
+
+A built-in segment goes back to its default position: before the next built-in that is listed, else at the end. A plugin segment is added at the end.
 
 **Valid Segments:**
 - `git` - Git repository status
@@ -867,57 +663,38 @@ A segment renders when it is listed in `ui.enabled_segments`. `gpy enable` edits
 - `clock` - Current time
 - `duration` - Command execution time
 - `directory` - Current working directory
-- `status` - Previous command exit status pill (✔/✖); coloured by `segments.status.ok_*`/`fail_*` and drawn by the agent through `segments.status.format`
-- `username` - Current user name; a bundled script plugin. Shown only as root, under sudo or over SSH unless `plugin.username.show_always` is set in `config.toml` (opt-in). The plugin prints the variant `root` as root, styled with the theme's `root_bg_color`/`root_text_color` (and `root_icon`), like Starship's `style_root`; other sessions use `bg_color`/`text_color`
-- `hostname` - Machine hostname; a bundled script plugin. Shown only over SSH unless `plugin.hostname.show_always` is set in `config.toml` (opt-in), cut at `plugin.hostname.trim_at`. Its `ssh` variant icon (`ssh_icon` in `[segments.hostname]`, Starship's `ssh_symbol`) shows only in SSH sessions
+- `status` - Whether the previous command succeeded (✔/✖)
+- `username` - Current user name; a bundled script plugin
+- `hostname` - Machine hostname; a bundled script plugin
 
-**Example:**
-```bash
-gpy enable git
-gpy enable language
-gpy enable clock
-```
+Segments of your own plugins work too.
 
-**Output:**
-```
-Enabled git segment
-```
+The theme colors `status` with `segments.status.ok_*` and `fail_*`, and lays it out with `segments.status.format`.
 
----
+`username` appears only as root, under sudo or over SSH. Set `plugin.username.show_always` to `true` to show it always. As root it uses the theme's `root_bg_color`, `root_text_color` and `root_icon` (like Starship's `style_root`); otherwise it uses `bg_color` and `text_color`.
+
+`hostname` appears only over SSH. Set `plugin.hostname.show_always` to `true` to show it always. The name is cut at `plugin.hostname.trim_at`. `ssh_icon` in `[segments.hostname]` (Starship's `ssh_symbol`) shows only in SSH sessions.
 
 #### `gpy disable <segment>`
 
-Disable a prompt segment.
+Remove a segment from the prompt. Its other settings are kept.
 
-Removes the segment from `ui.enabled_segments`, without deleting any other configuration. A later `gpy enable` puts a built-in back at its default position.
-
-**Example:**
 ```bash
 gpy disable clock
-gpy disable git
 ```
 
-**Output:**
 ```
 Disabled clock segment
 ```
 
----
-
 #### `gpy segments`
 
-List all available segments and their current status.
+List all segments and whether the prompt shows them.
 
-The table shows which segments the prompt will render: `ENABLED` is `yes` when the segment is listed in `ui.enabled_segments`.
-
-`ORIGIN` names the segment's owner: `builtin` for the built-in segments, or the plugin id with `(builtin)` or `(user)` for a plugin's segments. `DEFAULT` is `on` for a segment that a fresh config enables (`ui.enabled_segments` by default).
-
-**Example:**
 ```bash
 gpy segments
 ```
 
-**Output:**
 ```
 Prompt segments:
 ================
@@ -933,33 +710,21 @@ Prompt segments:
    username   no       username (builtin)
 ```
 
----
+`ORIGIN` is `builtin`, or the id of the plugin that provides the segment, with `(builtin)` for a bundled plugin and `(user)` for one you installed. `DEFAULT` is `on` for segments a fresh config enables.
 
 ### Configuration Management
 
+The [Configuration Reference](configuration-reference.md) gives each key's type, default and range.
+
 #### `gpy config show [section]`
 
-Display configuration values.
+Print the configuration, defaults included, as valid TOML. The sections are `agent`, `git`, `language`, `ui` and `plugin` (`[plugin.<segment>]` overrides for script plugin segments). Any other name is a usage error (exit `2`) that lists the valid ones.
 
-Without a section argument, shows all configuration. With a section argument, shows only that section; any other value is a usage error (exit `2`) that lists the valid sections. Every field is printed, including the `[git.icons]` and `[language.icons]` tables; the output is valid TOML (section headings are comments).
-
-**Valid Sections:**
-- `agent` - Agent process settings
-- `git` - Git detection settings
-- `language` - Language detection settings
-- `ui` - User interface settings
-- `plugin` - Script plugin segment overrides (`[plugin.<segment>]`)
-
-**Example:**
 ```bash
-# Show all configuration
-gpy config show
-
-# Show only git configuration
-gpy config show git
+gpy config show        # everything
+gpy config show git    # one section
 ```
 
-**Output:**
 ```
 # Git Configuration:
 # ==================
@@ -992,145 +757,86 @@ unstaged = "✱"
 untracked = "?"
 ```
 
----
-
 #### `gpy config list [filter]`
 
-List every configuration key as one table row: the key, its access mode and its description.
+List the configuration keys with their access and description. The filter is a plain prefix, so `git.icons` matches every `git.icons.*` key.
 
-After the core keys it lists the `language.icons.<lang>` family (one row for the settable `[language.icons]` entries, e.g. `language.icons.rust`) and the `plugin.<segment>.<key>` overrides that installed script plugin segments accept (`ttl_secs`, `timeout_ms` and each declared setting, with its type, constraints and default).
-
-With a filter argument, lists only keys that start with it. The filter is a plain prefix, so `git.icons` matches every `git.icons.*` key. A filter that matches nothing prints a notice and still exits 0. Use `gpy config get <key>` to read a value and `gpy config set <key> <value>` to change it; the [configuration reference](configuration-reference.md) documents what each key accepts.
-
-**Example:**
 ```bash
-# List every key
-gpy config list
-
-# List only the git icon keys
-gpy config list git.icons
+gpy config list              # every key
+gpy config list git.icons    # only the git icons
 ```
 
-**Output:**
 ```text
 Available configuration keys:
 =============================
 
-   KEY               ACCESS      DESCRIPTION
-   git.icons.ahead   read-write  Ahead indicator
-   git.icons.behind  read-write  Behind indicator
+   KEY                    ACCESS      DESCRIPTION
+   git.icons.ahead        read-write  Ahead indicator
+   git.icons.behind       read-write  Behind indicator
    ...
 
-Total: 9 keys
+Total: 13 keys
 ```
 
----
+After the core keys come one row for all `language.icons.<lang>` entries (for example `language.icons.rust`) and the `plugin.<segment>.<key>` overrides of installed script plugins: `ttl_secs`, `timeout_ms` and each setting the plugin declares, with its type, limits and default.
+
+A filter that matches nothing prints a notice and exits `0`.
 
 #### `gpy config get <key>`
 
-Get a single configuration value.
+Print one value. Keys use dots.
 
-Uses dot-notation to specify the configuration key.
-
-**Example:**
 ```bash
 gpy config get git.show_upstream
-gpy config get ui.theme
-gpy config get language.show_versions
 ```
 
-**Output:**
 ```
 true
 ```
 
----
-
 #### `gpy config set <key> <value>`
 
-Set a configuration value.
+Change one value. A running agent reloads at once.
 
-Updates the configuration file and reloads the running agent.
-
-`gpy config list` prints every key with its description; the [Configuration Reference](configuration-reference.md) gives each key's type, default and range.
-
-List-valued keys (`git.skip_paths`, `language.enabled_languages`, `ui.enabled_segments`) can be read with `gpy config get` (space-separated) but not set; `ui.enabled_segments` is edited with `gpy enable` / `gpy disable`, the others in `config.toml` (`gpy config open`). `gpy config list` shows every registered key.
-
-**Boolean values accept:** `true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off`
-
-`ui.directory.max_length` applies after the directory mode is rendered, so it can truncate a basename, abbreviated, truncated, or full path if needed.
-
-**Example:**
 ```bash
 gpy config set git.show_upstream false
-gpy config set ui.show_icons true
 gpy config set ui.directory.display truncated
-gpy config set ui.directory.max_length 40
-gpy config set language.cache_ttl_hours 48
 ```
 
-**Output:**
 ```
 Set git.show_upstream = false
 ```
 
----
+Booleans accept `true`, `false`, `1`, `0`, `yes`, `no`, `on` and `off`. An invalid key or value leaves the file unchanged.
+
+The list-valued keys `git.skip_paths`, `git.ci_hosts`, `language.enabled_languages` and `ui.enabled_segments` can be read (space-separated) but not set. Change `ui.enabled_segments` with `gpy enable` and `gpy disable`, and the others in `config.toml` with `gpy config open`.
+
+`ui.directory.max_length` applies after `ui.directory.display`, so it can shorten the path in any display mode.
 
 #### `gpy config open`
 
-Open the active config file in your default editor.
+Open the config file in your editor.
 
-This command respects [`GPY_CONFIG_PATH`](environment-variables.md#locations) when set. Otherwise it opens the standard config path under `XDG_CONFIG_HOME` or `~/.config/gpy/config.toml`. If the file does not exist yet, GPY creates it first as a short comment-only file that points at the [configuration reference](configuration-reference.md); defaults are not written out.
-
-Editor selection order:
-- `$VISUAL`
-- `$EDITOR`
-- Platform default opener as a fallback: `open -t` on macOS, `xdg-open` on Linux (on WSL, `wslview` when it is installed, then `xdg-open`), `start` on Windows. If the opener cannot be run, the command fails with `no editor found: set $VISUAL or $EDITOR (config file: <path>)`.
-
-When it created the file it prints `Created config: <path>`. After `$VISUAL`/`$EDITOR` (which blocks until the editor exits) nothing more is printed; the platform opener returns immediately, so it prints `Opened <path> in the default editor (<program>)`.
-
-**Example:**
 ```bash
 gpy config open
 ```
 
-**Output:**
-```text
-Created config: /home/user/.config/gpy/config.toml
-```
+It uses `$VISUAL`, then `$EDITOR`, then the platform's opener: `open -t` on macOS, `xdg-open` on Linux (on WSL, `wslview` if installed), `start` on Windows. If the opener cannot be found, the command fails with `no editor found: set $VISUAL or $EDITOR (config file: <path>)`.
 
-(Only when the file did not exist.)
+The file is [`GPY_CONFIG_PATH`](environment-variables.md#locations) when set, else `gpy/config.toml` under `XDG_CONFIG_HOME` or `~/.config`. If it does not exist, GPY creates it with a few comment lines, without writing out the defaults, and prints `Created config: <path>`.
 
----
-
+The command waits for `$VISUAL` or `$EDITOR` to exit. The platform opener returns at once, so GPY then prints `Opened <path> in the default editor (<program>)`.
 
 ### Diagnostics
 
 #### `gpy doctor`
 
-Run health checks and diagnostics.
+Check the installation and say how to fix what is wrong.
 
-Verifies:
-- Agent is running and responsive
-- Configuration file is valid TOML
-- Active theme exists and validates with remediation hints on failure
-- Enabled segments are valid
-- Each enabled script plugin segment runs once the way the shell runner runs it
-  (clean environment, the plugin root as working directory or the current one
-  when `pwd` is declared, killed after `timeout_ms`) and reports the run time,
-  what it would show and why it would be hidden
-- The `GPY_*` variables the agent ("Agent tuning") and the prompt renderer
-  ("Prompt environment") read: each one that is set, with its effective value;
-  an ignored value is a warning. Variables at their default are counted, not
-  listed; `gpy doctor --verbose` lists them all
-- `gpy-agent` runs
-
-**Example:**
 ```bash
 gpy doctor
 ```
 
-**Output:**
 ```
 GPY Doctor - System Health Report
 =================================
@@ -1148,75 +854,50 @@ GPY Doctor - System Health Report
    ...
 
 Summary:
-✓ All checks passed.
+! No check failed; 1 warning.
+   ! Config file: 2 unknown keys ignored
+      · git.enabled
+      · language.enabled
+      → gpy config open
 ```
 
-With no agent running the first check reads `! Not running` with the hint
-``Start the agent with `gpy start` or just use your prompt.``. That is a
-warning, not a failure: the command still exits `0`. The same holds for an
-agent that is running but too busy to answer (`! Running but too busy to
-answer`) and for a stale socket file nothing listens on. An agent that holds
-its socket but never answers is a failure (`✗ Not answering on <socket>`,
-remediation `gpy restart`), as is a socket path that cannot be resolved.
+| Flag | Effect |
+|---|---|
+| `--verbose` | List every `GPY_*` variable, including those at their default, and print the full diagnostic and recovery steps for each broken theme override. |
 
-With the agent turned off the agent check reads
-`Disabled via config (agent.enabled = false)`, or `Disabled via
-GPY_AGENT_ENABLED` when the variable turned it off (the agent is not probed),
-and the IPC client check is skipped. `GPY_AGENT_ENABLED` decides both ways, as
-it does for `gpy-agent start`.
+**Exit Codes:** `0` no check failed, `1` a check failed, `2` usage error.
 
-Only a failed check fails the run. Warnings (outdated shell scripts, unknown
-config keys, an inactive broken theme override, script trial and plugin
-performance findings) are advice and never change the exit code. The summary
-counts them: with warnings and no failure it reads `! No check failed; 3
-warnings.`, lists each warning once and, where a command clears it, shows
-`→ gpy theme rebase starship` under it. A clean `✓ All checks passed.` means
-there were none. Several unknown keys in one file are one warning with the keys
-listed under it, and paths under your home directory are written as `~`. Each
-theme file that shadows a builtin gets one line (`overlay` or `full copy`);
-a broken one shows its cause and the command that fixes it, and `--verbose`
-adds the full diagnostic and the recovery options.
+Only these fail the run:
 
-On a terminal, section headings are bold, the fix command is bold cyan, and
-variables at their default (`--verbose`) are dim. `NO_COLOR` or `TERM=dumb`
-turns the styling off.
+- the agent holds its socket but never answers (`✗ Not answering on <socket>`; run `gpy restart`), or the socket path cannot be resolved
+- the config file, active theme, active palette or a segment template is invalid
+- `ui.enabled_segments` names an unknown segment
+- a plugin does not load
+- `gpy-agent` cannot be run
+- a shell's rc file holds an incomplete GPY block, or sources a file that does not exist
 
-Each check is one line, `<marker> <Check>: <result>`. What the check found
-follows it, indented: the file it read (`Path:`) and any warnings, with their
-items listed under them. A passed check that had a warning shows the warning
-marker. A broken inactive
-theme override shows its cause on one line with a pointer to `--verbose`. A
-script segment that prints nothing in its trial run is reported without a
-warning, since an empty segment is hidden by design.
+Everything else is a warning and leaves the exit code at `0`: outdated shell scripts, unknown config keys, a broken theme override that is not active, plugin performance findings. The summary counts the warnings, lists each once and shows the command that clears it where there is one. `✓ All checks passed.` means there were none.
 
-**Options:**
-- `--verbose` - list every `GPY_*` variable, including those at their default,
-  and print each broken theme override's full diagnostic and recovery steps
+**Agent.** With no agent running, the check reads `! Not running` with a hint to run `gpy start` or just use your prompt. A socket file nothing listens on reads the same, and an overloaded agent reads `! Running but too busy to answer`. All three are warnings. When the agent answers, its version and one git query are checked too.
 
-**Exit Codes:**
-- `0` - No check failed (warnings may be listed above the summary)
-- `1` - A check failed
+If you turned the agent off, the check reads `Disabled via config (agent.enabled = false)` or `Disabled via GPY_AGENT_ENABLED` and the agent is not contacted. The variable overrides the config key either way.
 
----
+**Theme overrides.** Each theme file of yours that replaces a builtin gets one line, `overlay` or `full copy`. A broken one shows its cause and the command that fixes it.
+
+**Variables.** `GPY_*` variables that are set are listed with their effective value, the agent's under "Agent tuning" and the prompt's under "Prompt environment". An ignored value is a warning. Variables at their default are only counted.
+
+**Plugin performance.** Each enabled script plugin segment runs once, as the prompt would run it: in a clean environment, in the plugin's directory (or the current one when it declares `pwd`), and killed after `timeout_ms`. Doctor reports the time it took, what it would show and why it would be hidden. A segment that prints nothing is not a warning, because empty output hides a segment by design.
+
+On a terminal, section headings are bold, fix commands are bold cyan and default values are dim. `NO_COLOR` or `TERM=dumb` turns this off.
 
 #### `gpy debug paths [--format json|kv]`
 
-Dump every path GPY resolves from the environment: the runtime root, the
-socket, the shell registry directory, the cache root, the instant-prompt
-cache directory, the config path and its candidate
-list, and the theme directory. Use it when a shell and the agent seem to
-disagree about where something lives.
+Print every path GPY uses. Compare the output when a shell and the agent seem to disagree about where something is.
 
-**Options:**
-- `--format json` (default) - one JSON object, keys in resolution order
-- `--format kv` - `key=value` lines
-
-**Example:**
 ```bash
 gpy debug paths --format kv
 ```
 
-**Output:**
 ```
 runtime_root=/run/user/1000/gpy
 socket=/run/user/1000/gpy/gpy.sock
@@ -1225,61 +906,54 @@ cache_root=/home/user/.cache/gpy
 ...
 ```
 
-With `--format json` the list-valued `config_candidates` is a JSON array of
-strings (`[]` when there are none); `--format kv` joins it with `|`:
+`--format json` (the default) prints one JSON object; `--format kv` prints `key=value` lines. The remaining keys are `instant_prompts_dir`, `config_path`, `config_candidates` and `theme_dir`. A path that cannot be resolved is `<unresolved>`.
+
+`config_candidates` is a list. JSON prints it as an array (`[]` when empty); `kv` joins the entries with `|`:
 
 ```json
 "config_candidates": ["/home/user/.config/gpy/config.toml"],
 ```
 
----
-
 #### `gpy debug prompt`
 
-Time the agent round trips a prompt makes for the current directory: a ping
-(baseline latency), a git status request and a language detection request,
-plus a `Git + Language Total` of the last two. Other segments render in the
-shell or through separate requests and are not included. Exits `1` with an
-`Error:` line when no agent is running; start it with `gpy start`.
+Time the agent's replies for the current directory: a ping, a git status request and a language detection request.
 
----
+```bash
+gpy debug prompt
+```
+
+```
+Ping (Baseline):      38.67µs
+Git Status:           68.58µs
+Language Detection:   2.14ms
+--------------------------
+Git + Language Total: 2.21ms
+```
+
+Other segments are not included. The command exits `1` when no agent is running; start one with `gpy start`.
 
 ### Plugin Commands
 
-Plugins provide script segments (`entry_type = "script"`), which run in Bash, Zsh and Fish; see [Plugin Framework](../dev/plugins.md#script-segments). Manifests with the removed `entry_type = "file"` (Fish `.fish` segment files) are rejected.
+Plugins add script segments that run in Bash, Zsh and Fish. See [Plugin Framework](../dev/plugins.md#script-segments) for how to write one. Only `entry_type = "script"` loads; a manifest with `entry_type = "file"` (Fish segment files) is rejected.
 
 #### `gpy plugin list [--verbose]`
 
-List discovered plugins as a table: name, version, origin (first-party, bundled or user), state and provided segments. Discovery diagnostics follow the table.
+List the plugins GPY found, with version, origin (`first-party`, `bundled` or `user`), state and segments. A plugin that did not load is listed under "Diagnostics" with the reason.
 
-`--verbose` prints a block per plugin instead, with its API version, entry type, root path and each script segment's scope, TTL and timeout.
+```bash
+gpy plugin list
+```
 
-Useful when:
-- checking whether a community plugin was discovered
-- confirming which root GPY loaded it from
-- seeing discovery diagnostics for malformed plugins
+`--verbose` prints a block per plugin instead of the table, with its API version, entry type, root path and each script segment's scope, TTL and timeout.
 
 #### `gpy plugin new <id> [--segment <segment>]`
 
-Create a new plugin scaffold in `~/.config/gpy/plugins/<id>/`.
+Create a plugin skeleton in `~/.config/gpy/plugins/<id>/`.
 
-Creates a script (`entry_type = "script"`) plugin that runs in every shell:
-- `plugin.toml`
-- `segments/<segment>.toml`, the segment manifest (`inputs`, `env`, `ttl_secs`,
-  `timeout_ms`)
-- `bin/<segment>.sh`, a POSIX `sh` script that prints the segment text
-
-If `--segment` is omitted, GPY uses the plugin id as the segment id. It refuses
-a built-in segment name (`clock`, `duration`, `language`, `directory`, `git`,
-`status`), an id already taken by another plugin, and a segment name or token
-another plugin already provides.
-
-**Example:**
 ```bash
 gpy plugin new demo-tools --segment demo_status
 ```
 
-**Output:**
 ```
 ✓ Plugin: demo-tools created
    Path: ~/.config/gpy/plugins/demo-tools
@@ -1294,88 +968,62 @@ Next steps:
    4. Run `gpy enable demo_status`
 ```
 
+The segment manifest holds `inputs`, `env`, `ttl_secs` and `timeout_ms`. The script is a POSIX `sh` script that prints the segment text.
+
+Without `--segment`, the plugin id is also the segment name. The command refuses an id another plugin uses, and a segment name that is reserved or that another plugin already provides. `a-b` and `a_b` count as the same name.
+
+The reserved names are the built-in segments (`clock`, `duration`, `language`, `directory`, `git`, `status`), `lang` and `character`.
+
 #### `gpy plugin install <dir> [--force]`
 
-Copy the plugin in `<dir>` (it holds `plugin.toml`) into `~/.config/gpy/plugins/`.
+Copy the plugin in `<dir>` (the directory holding `plugin.toml`) into `~/.config/gpy/plugins/`.
 
-The source is checked for content and layout only: a source tree with a
-symlink, device, FIFO or socket is refused, and the files its manifests name
-must exist. The copy gets modes the script trust check accepts (directories
-0755, files 0644, or 0755 when the source file is owner-executable; never
-group or other writable), then is loaded to confirm it works; a copy that does
-not load is removed. That includes a plugin dropped because another user
-plugin with a smaller id already provides one of its segment names. Plugin code never runs.
+```bash
+gpy plugin install ./demo-tools
+```
 
-Without `--force`, an install is refused when the new plugin would take a
-segment name or token from another plugin; the error names the plugins that
-would lose it. A plugin providing a reserved segment name (a built-in:
-`clock`, `duration`, `language`, `directory`, `git`, `status`; the `lang`
-shorthand; or `character`) is rejected by discovery, `validate` and `install`. A running agent is reloaded after an install. The manifest
-`version` and `min_gpy_version` must be `MAJOR.MINOR.PATCH`, optionally
-followed by `-` or `+` and ASCII letters, digits, `.`, `+` and `-`. A script
-plugin's `plugin.toml`, `segments/` and every `segments/<name>.toml` must be
-owned by you or root, not group- or other-writable, and inside the plugin root.
-
-`--force` replaces an installed user plugin with the same id (the old
-directory moves to `~/.config/gpy/plugins.bak/<id>.<timestamp>`), and is
-needed to shadow a bundled plugin. It only replaces a copy of the same plugin: a
-`plugins/<id>` directory that holds another plugin or has no valid `plugin.toml`
-is refused, with or without `--force`, and is left for you to move away. On a
-case-insensitive volume a `Foo` directory holding plugin `foo` counts as that
-plugin's copy. Backups and staging live outside
-`plugins/` because discovery would load them as plugins. Only the newest 3
-backups of that plugin id are kept; older ones are deleted (they are your data,
-not recoverable) and the command prints `Pruned N old backup(s) of <id>`. Other
-plugins' backups and entries it does not recognise are never touched, and a
-prune failure only warns.
-
-**Output:**
 ```
 Installed plugin demo-tools 0.1.0 into /home/user/.config/gpy/plugins/demo-tools
 Enable its segments: gpy enable demo_status
 ```
 
+| Flag | Effect |
+|---|---|
+| `--force` | Replace your installed copy of the same plugin, shadow a bundled plugin, or take over a segment name from another plugin. |
+
+No plugin code runs during an install. The source may hold only regular files and directories, and every file its manifests name must exist. The copy gets the permissions GPY requires: directories `0755`, files `0644`, or `0755` when the source file is executable by its owner. It is then loaded, and removed again if it does not load. A running agent reloads.
+
+An install is refused when:
+
+- the plugin provides a reserved segment name (listed under [`gpy plugin new`](#gpy-plugin-new-id---segment-segment)); `--force` does not help
+- it would take a segment name from another plugin, unless you pass `--force`; the error names the plugins that would lose it
+- `plugins/<id>` holds another plugin or has no valid `plugin.toml`, even with `--force`; move that directory away yourself
+- another user plugin with a smaller id already provides one of its segment names
+
+`version` and `min_gpy_version` in the manifest must be `MAJOR.MINOR.PATCH`, optionally followed by `-` or `+` and ASCII letters, digits, `.`, `+` and `-`. To load, `plugin.toml`, `segments/` and every `segments/<name>.toml` must be inside the plugin directory, owned by you or root, and not writable by group or others.
+
+With `--force`, the old directory moves to `~/.config/gpy/plugins.bak/<id>.<timestamp>`. Only the newest 3 backups of that plugin are kept. Older ones are deleted for good, and the command prints `Pruned N old backup(s) of <id>`. Other plugins' backups and unknown files are never touched, and a failed cleanup only warns.
+
+On a case-insensitive volume, a `Foo` directory holding plugin `foo` counts as a copy of `foo`.
+
 #### `gpy plugin remove <id>`
 
-Move the user plugin `<id>` to `~/.config/gpy/plugins.bak/<id>.<timestamp>` and
-remove its segments from `ui.enabled_segments`, except a segment another plugin also provides, which stays enabled. Plugins that ship with GPY are
-refused (disable their segments with `gpy disable`). Like `install --force`, it keeps only the newest 3 backups of `<id>` in `plugins.bak` and prints `Pruned N old backup(s) of <id>` when it deletes older ones.
+Remove a plugin you installed, and disable its segments.
+
+```bash
+gpy plugin remove demo-tools
+```
+
+The files move to `~/.config/gpy/plugins.bak/<id>.<timestamp>`. As with `gpy plugin install --force`, only the newest 3 backups are kept. A segment that another plugin also provides stays enabled. Plugins that ship with GPY are refused; use `gpy disable` on their segments.
 
 #### `gpy plugin validate <id-or-path>`
 
-Validate a plugin manifest and filesystem layout.
+Check a plugin's manifests, files and scripts. Pass a plugin id, a plugin directory or a `plugin.toml` path.
 
-An id also finds a plugin that did not load, by its directory name, so every
-plugin that `gpy plugin list` reports under "Diagnostics" can be checked that
-way. The command then prints why the plugin does not load and exits 1.
+```bash
+gpy plugin validate ./demo-tools
+```
 
-Checks:
-- `plugin.toml` parses successfully
-- the declared plugin API version is supported
-- `provided_segments` is present and lists at least one segment
-- segment files exist for declared file-based segments
-- each file in the plugin's `themes/` directory loads and validates like
-  `gpy theme validate <file>`; a plugin overlay (`extends`) must extend a
-  builtin theme
-- for a script plugin, every `segments/<segment>.toml` manifest parses against
-  the published schema and its `command` (and `require_command`) is a file
-  inside the plugin root; the output lists each segment's description,
-  command, inputs, env, cache scope, `ttl_secs`, `timeout_ms` and triggers
-- each script passes `shellcheck -s sh`, or `dash -n` when ShellCheck is not
-  installed (a lint failure fails validation; with neither tool installed
-  the script is not linted and a warning says so)
-- warnings (not failures) for `$VAR` uses the manifest does not provide:
-  undeclared `env` names, `GPY_*` inputs missing from `inputs`, and
-  undeclared `GPY_OPT_*` settings
-- the running GPY meets `compatibility_constraints.min_gpy_version` (a newer
-  minimum fails validation, and discovery skips the plugin with a diagnostic)
-
-You can pass either:
-- a plugin directory
-- a `plugin.toml` path
-- a discovered plugin id
-
-**Output:**
 ```
 ✓ Plugin: demo-tools 0.1.0 (api v1)
    Path: ~/.config/gpy/plugins/demo-tools
@@ -1390,120 +1038,122 @@ You can pass either:
       Cache: session scope, ttl_secs 5, timeout_ms 300
    ✓ Script check: bin/demo_status.sh (segment demo_status): shellcheck found no problems
 ```
-A discovered plugin (by id) prints its origin (`[builtin]` or `[user]`) instead of the API version and `Entry`.
 
----
+When you pass an id, the first line shows `[builtin]` or `[user]` in place of the API version, and there is no `Entry` line. A plugin that did not load is found by its directory name; the command prints why it does not load and exits `1`.
+
+A plugin passes when:
+
+- `plugin.toml` parses, its API version is supported, and `provided_segments` lists at least one segment
+- this GPY meets `compatibility_constraints.min_gpy_version` (a plugin that needs a newer GPY is also skipped at load)
+- every segment has a valid `segments/<segment>.toml`, whose `command` and `require_command` are files inside the plugin directory
+- each script passes `shellcheck -s sh`, or `dash -n` when ShellCheck is not installed
+- each file in `themes/` passes `gpy theme validate`; an overlay there must extend a builtin theme
+
+The report lists each segment's description, command, inputs, environment, cache scope, `ttl_secs`, `timeout_ms` and triggers.
+
+It warns, without failing, when neither linter is installed, and when a script uses a `$VAR` the manifest does not provide: an undeclared `env` name, a `GPY_*` input missing from `inputs`, or an undeclared `GPY_OPT_*` setting.
 
 #### `gpy completions <shell>`
 
-Generate shell completion scripts.
+Print a completion script for `bash`, `fish`, `zsh`, `powershell` or `elvish`. You rarely need it for Fish, Zsh or Bash, because `gpy setup` installs their completions.
 
-**Supported Shells:**
-- `bash`
-- `fish`
-- `zsh`
-- `powershell`
-- `elvish`
-
-**Example:**
 ```bash
-# For Bash
 gpy completions bash > /etc/bash_completion.d/gpy
-
-# For Zsh
 gpy completions zsh > ~/.zsh/completions/_gpy
 ```
 
-**Fish:** do not redirect into `~/.config/fish/completions/gpy.fish`. `gpy setup`
-installs a merged file there (the generated script plus the dynamic-completion
-glue from `completions/gpy-dynamic.fish`); `gpy completions fish > …/gpy.fish`
-overwrites it and drops the dynamic completions (theme, palette and segment
-names). Run `gpy setup` to (re)install the merged file. Use the redirect only to
-inspect the structural script, for example to a scratch file.
-
----
+On Fish, do not redirect into `~/.config/fish/completions/gpy.fish`. `gpy setup` installs a fuller file there, which also completes theme, palette and segment names, and the redirect would overwrite it. Run `gpy setup` to restore that file.
 
 ### Shell Completion
 
-Tab-completion for the `gpy` CLI is installed automatically by the standard installers: the one-line installer sets up completions for your detected shell (fish, bash, or zsh), and `install.sh` sets up the shell `gpy setup` detects (or `GPY_SHELL`). Completions are regenerated with every install or upgrade, so they stay in sync with your binary.
+`gpy setup` and the installers set up tab completion for your shell and refresh it on every install or upgrade. `gpy` must be on your `PATH`.
 
-**Structural completion** (all shells):
-- `gpy <TAB>` completes subcommands and flags
+`gpy <TAB>` completes commands and flags in every shell. Names of what you have installed also complete:
 
-**Dynamic completion** (live from what's installed):
-- `gpy theme use <TAB>`, `gpy theme validate <TAB>`, `gpy theme diff <TAB>`, `gpy theme reset <TAB>`, `gpy theme migrate <TAB>` and `gpy theme rebase <TAB>` — installed theme names
-- `gpy palette use <TAB>` and `gpy palette validate <TAB>` — installed palette names
-- `gpy enable <TAB>` and `gpy disable <TAB>` — available segment names
-
-The `gpy completions <shell>` command (documented above) is the underlying generator. The standard installers run it for you. Completions require the `gpy` binary to be on your PATH.
-
----
+| Completes | After |
+|---|---|
+| Themes | `gpy theme use`, `gpy theme validate`, `gpy theme diff`, `gpy theme reset`, `gpy theme migrate`, `gpy theme rebase` |
+| Palettes | `gpy palette use`, `gpy palette validate` |
+| Segments | `gpy enable`, `gpy disable` |
 
 ## The `gpy-agent` binary
 
-`gpy-agent` is the daemon. The shell integrations call it directly, and
-`gpy start/stop/restart/status` delegate to it, so these are supported
-commands.
+`gpy-agent` is the agent. `gpy start`, `gpy stop`, `gpy restart` and `gpy status` run the `gpy-agent` command of the same name, with the same output and exit codes. Use `gpy-agent` directly for its extra flags.
 
 | Command | What it does |
 |---|---|
-| `gpy-agent start [--socket <path>] [--quiet]` | Start the daemon in the background (idempotent; replaces an agent whose version or protocol differs, leaves a busy one alone) and print one outcome line with its PID. `--socket` overrides the socket path, mainly for tests; `--quiet` prints nothing on success. |
-| `gpy-agent stop [--socket <path>] [--quiet]` / `gpy-agent status [--socket <path>]` | Same behaviour and exit codes as the `gpy` equivalents above. |
-| `gpy-agent restart [--socket <path>] [--quiet]` | Stop the agent (a failed stop is a `warn:` line, not an abort), then start it; prints the stop line and the start line and exits with `start`'s code. |
-| `gpy-agent oneshot <git\|lang\|directory\|duration\|character\|exit-status> [--format json\|ansi\|bash-prompt\|zsh-prompt] [--not-last] [--first]` plus one input flag per segment: `--cwd <dir>` (`git`, `lang`, `directory`), `--duration-ms <n>` (`duration`), `--exit-code <n>` (`character`, `exit-status`) | Render one segment once, with no daemon; `--cwd` is rejected by `duration`, `character` and `exit-status`. `--not-last` drops the closing cap and `--first` the opening one. It is the quickest way to see what a segment produces for a directory. A failure prints one `Error:` line on stderr and exits `1`. |
-| `gpy-agent config reload [--socket <path>]` | Ask the running agent to reload `config.toml` from disk. Exits `0` when the agent applied it, or when no agent is running (the config applies at the next start). Exits `1` with an `Error:` line when the agent rejects the config, carrying its reason (the agent keeps its previous configuration), or when a running agent does not answer. |
+| `gpy-agent start [--socket <path>] [--quiet]` | Start the agent. See [`gpy start`](#gpy-start). |
+| `gpy-agent stop [--socket <path>] [--quiet]` | Stop the agent. See [`gpy stop`](#gpy-stop). |
+| `gpy-agent restart [--socket <path>] [--quiet]` | Stop, then start. See [`gpy restart`](#gpy-restart). |
+| `gpy-agent status [--socket <path>]` | Show the agent's status. See [`gpy status`](#gpy-status). |
+| `gpy-agent config reload [--socket <path>]` | Ask the running agent to reload `config.toml`. |
+| `gpy-agent oneshot <segment> [flags]` | Render one segment once, without the agent. |
 
----
+`--socket` picks the agent's socket path, mainly for tests. `--quiet` (`-q`) prints nothing on success.
+
+`gpy-agent config reload` exits `0` when the agent applied the config, or when no agent is running (the config applies at the next start). It exits `1` with the reason when the agent rejects the config, which keeps the previous one, or when a running agent does not answer.
+
+`gpy-agent oneshot` is the quickest way to see what a segment prints for a directory:
+
+```bash
+gpy-agent oneshot git --cwd ~/src/project --format ansi
+```
+
+The segments are `git`, `lang`, `directory`, `duration`, `character` and `exit-status`.
+
+| Flag | Segments | Effect |
+|---|---|---|
+| `-c`, `--cwd <dir>` | `git`, `lang`, `directory` | Directory to render for (default: the current one). |
+| `--duration-ms <n>` | `duration` | Command duration in milliseconds (default `0`). |
+| `--exit-code <n>` | `character`, `exit-status` | Exit code of the last command (default `0`). |
+| `--format <format>` | all | `json` (default), `ansi`, `bash-prompt` or `zsh-prompt`. |
+| `--not-last` | all | Another segment follows, so drop the closing cap. |
+| `--first` | all | This segment opens the prompt, so drop the opening cap. |
+
+A flag that does not belong to the segment is a usage error. A failure prints one `Error:` line on stderr and exits `1`.
 
 ## Shell commands
 
-The integrations define no user commands: every prompt reads `config.toml`,
-so an edit shows at the next prompt without a reload. In every
-shell, `gpy doctor`, `gpy debug prompt` and `gpy debug paths` are the debug
-commands.
-
----
+The shell integrations add no commands of their own. Every prompt reads `config.toml`, so an edit shows at the next prompt without a reload. To debug a prompt in any shell, use `gpy doctor`, `gpy debug prompt` and `gpy debug paths`.
 
 ## Exit Codes
 
-| Command | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
-|---|---|---|---|---|---|---|---|
-| `gpy status`, `gpy-agent status` | the agent answered, or it is alive but shedding load (busy) | – | usage error | not running: no socket, or the socket refuses connections (stale file) | the socket accepts but the agent never replies (wedged), or the status could not be determined (an `Error:` line names it) | – | – |
-| `gpy start`, `gpy-agent start` | agent running afterwards: started, replaced an older agent, already running (including busy), or a newer agent left in place | error, including "could not verify whether an agent is running" | usage error | – | – | – | disabled by `agent.enabled = false` |
-| `gpy stop`, `gpy-agent stop` | the agent it found has stopped, including "was not running" and "removed a stale socket"; an agent another shell starts meanwhile is left running | the agent it found is still answering or did not answer the shutdown | usage error | – | – | – | – |
-| `gpy restart`, `gpy-agent restart` | as `start` | as `start` | usage error | – | – | – | as `start` |
-| `gpy-agent config reload` | applied, or no agent running (unchanged) | rejected or not answered | usage error | – | – | – | – |
-| `gpy doctor` | no failed check (warnings allowed) | a check failed | usage error | – | – | – | – |
-| `gpy setup` | set up (including `--check` and `--redetect-icons`) | failure: one line starting with `Error:` on stderr | usage error | – | – | everything is installed, but the rc file holds an incomplete GPY block, so the shell does not load GPY (a warning on stderr names the file) | – |
-| `gpy uninstall` | uninstalled | not confirmed (no terminal and no `--yes`, or the answer was not `y`), the agent could not be stopped (nothing is removed), or a path or rc file could not be handled | usage error | – | – | – | – |
-| `gpy-agent oneshot`, every other `gpy` command | success | failure: one line starting with `Error:` on stderr | usage error | – | – | – | – |
+These apply to every `gpy` and `gpy-agent` command:
 
-`stop` never exits `6`: a disabled agent that is not running is already in the
-requested state, and one that is still running must be stoppable. `2` is the
-argument parser's usage error: an unknown subcommand, a missing argument, or a
-value outside the allowed set (for example `gpy config show nosuch`, which
-lists the possible values). Every one of these commands lists its codes in
-`--help`.
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Failure: one line starting with `Error:` on stderr |
+| `2` | Usage error: an unknown command, a missing argument or a value that is not allowed |
 
-Output piped into a reader that stops early (`gpy segments | head -1`,
-`gpy completions fish | head -c 1`) ends quietly with `0`; it is never
-reported as an error.
+These commands use further codes, or give the common ones a narrower meaning:
 
----
+| Command | Code | Meaning |
+|---|---|---|
+| `status` | `0` | The agent answered, or is running but overloaded |
+| `status` | `3` | Not running: no socket, or nothing listens on it |
+| `status` | `4` | The agent never replies, or the status could not be determined. `status` never exits `1`. |
+| `start`, `restart` | `0` | An agent is running afterwards, even an overloaded or newer one that was left in place |
+| `start`, `restart` | `6` | The agent is disabled by `agent.enabled = false` or `GPY_AGENT_ENABLED` |
+| `stop` | `0` | The agent it found has stopped, or none was running |
+| `stop` | `1` | The agent it found did not stop |
+| `gpy-agent config reload` | `0` | Applied, or no agent running |
+| `gpy-agent config reload` | `1` | Rejected, or the agent did not answer |
+| `gpy doctor` | `0` | No check failed; there may be warnings |
+| `gpy doctor` | `1` | A check failed |
+| `gpy setup` | `5` | Everything is installed, but an incomplete GPY block in the rc file keeps the shell from loading GPY |
+| `gpy uninstall` | `1` | Not confirmed, the agent could not be stopped, or a path or rc file could not be handled |
+
+`status`, `start`, `restart` and `stop` behave the same under `gpy` and `gpy-agent`. Commands with codes of their own list them in `--help`.
+
+Output piped into a reader that stops early (`gpy segments | head -1`) ends quietly with `0`.
 
 ## See Also
 
-- [Environment Variables](environment-variables.md) - Every `GPY_*` and XDG variable GPY reads
-- [Advanced Configuration](advanced-configuration.md) - Detailed customization options
-- [Installation + Troubleshooting](../INSTALL.md#troubleshooting) - Common issues and solutions
-- [Architecture](../dev/architecture.md) - System design and internals
-
----
+- [Troubleshooting](troubleshooting.md)
+- [Advanced Configuration](advanced-configuration.md)
+- [Architecture](../dev/architecture.md)
 
 ## Getting Help
 
-For issues and questions:
-
-- **GitHub Issues**: https://github.com/jpease/gpy/issues
-- **Discussions**: https://github.com/jpease/gpy/discussions
-- **Built-in help**: `gpy <command> --help`
+Report a problem in [GitHub Issues](https://github.com/jpease/gpy/issues) or ask in [Discussions](https://github.com/jpease/gpy/discussions). `gpy <command> --help` describes any command.

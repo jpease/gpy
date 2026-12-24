@@ -4,6 +4,7 @@
 
 - [Architecture Overview](architecture.md) - High-level system design.
 - [Background Behavior](background-behavior.md) - Agent discoverability and idle behavior.
+- [Live Updates](live-updates.md) - How a file change reaches an idle prompt, and what happens when no event arrives.
 - [Design Decisions](design-decisions.md) - Core principles and rationale.
 - [Architectural Decision Records (ADR)](adr/README.md) - Historical record of key technical choices.
 

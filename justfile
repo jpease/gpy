@@ -189,10 +189,15 @@ dev *args:
 bench-rust *args:
     cd {{agent_dir}} && cargo bench {{args}}
 
-# Record the feature-walkthrough GIF into assets/demo.gif (see demo/README.md)
+# Record the README clip into assets/demo.gif (see demo/README.md)
 [group('dev')]
 demo:
     ./demo/setup.fish
+
+# Take the README and gallery screenshots (see demo/README.md)
+[group('dev')]
+demo-gallery:
+    ./demo/setup.fish --gallery
 
 # Install development git hooks
 [group('dev')]

@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds an isolated fixture $HOME, installs the current build into it, seeds
-# a small tour repo, and records demo/demo.tape with VHS into assets/demo.gif.
+# small Rust and Python repos, and records with VHS: demo/demo.tape into
+# assets/demo.gif, or with --gallery demo/gallery.tape into the PNG screenshots
+# under assets/.
 #
 # Never touches the real ~/.config/gpy, ~/.local/bin or default tmux server:
 # HOME/XDG_*/PATH point at a new directory under /tmp, outside the checkout
@@ -13,6 +15,13 @@
 #   just demo                     # from the repo root
 #   ./demo/setup.fish             # equivalent; builds a fresh release binary
 #   ./demo/setup.fish --no-build  # reuse an existing target/release binary
+#   ./demo/setup.fish --gallery   # the screenshots instead of the clip
+
+set -l tape demo
+if set -l index (contains -i -- --gallery $argv)
+    set tape gallery
+    set -e argv[$index]
+end
 
 set -l repo_root (path resolve (path dirname (status --current-filename))/..)
 
@@ -38,10 +47,11 @@ end
 # /tmp, not $TMPDIR: the agent's socket path is limited to 103 bytes. Resolved,
 # so that $HOME matches the physical working directory on macOS.
 set -g fixture_home (path resolve (mktemp -d /tmp/gpy-demo.XXXXXX)); or exit 1
-set -l workspace "$fixture_home/workspace/gpy-tour"
+set -l workspace "$fixture_home/src"
 
 function __gpy_demo_cleanup --on-event fish_exit
     set -l agent "$fixture_home/.local/bin/gpy-agent"
+    tmux -L gpydemo kill-server 2>/dev/null
     test -x $agent; and $agent stop >/dev/null 2>&1
     rm -rf $fixture_home
 end
@@ -76,61 +86,78 @@ set -gx PATH "$fixture_home/.local/bin" $real_toolchain_dirs $PATH
 # the primary one so the frame stays uncrowded.
 gpy config set language.filter primary >/dev/null; or exit 1
 
-# node-app/python-app/rust-app are independent git repos: language detection
-# scans from the repo root down, so nesting them in one repo would show every
-# language everywhere instead of changing as you move around.
-echo "Seeding tour workspace at $workspace"
-mkdir -p $workspace/node-app $workspace/python-app $workspace/rust-app/src
+# A login file, so the Zsh pane loads GPY the way a user's shell does.
+gpy setup --shell zsh >/dev/null; or exit 1
+echo 'set -g fish_greeting' >>$XDG_CONFIG_HOME/fish/config.fish
 
-printf '%s\n' \
-    '{' \
-    '  "name": "gpy-tour-node-app",' \
-    '  "version": "0.1.0",' \
-    '  "engines": { "node": ">=18" }' \
-    '}' >$workspace/node-app/package.json
-printf '%s\n' 'console.log("gpy tour node-app");' >$workspace/node-app/index.js
+git config --global user.name "GPY Demo"
+git config --global user.email "demo@example.invalid"
+git config --global init.defaultBranch main
 
-printf '%s\n' \
-    '[project]' \
-    'name = "gpy-tour-python-app"' \
-    'version = "0.1.0"' \
-    'requires-python = ">=3.11"' >$workspace/python-app/pyproject.toml
-printf '%s\n' 'print("gpy tour python-app")' >$workspace/python-app/main.py
+# Separate repos: languages are detected from the repo root, so one repo would
+# show both languages everywhere.
+echo "Seeding demo repos at $workspace"
+mkdir -p $workspace/rust-app/src $workspace/python-app
 
 printf '%s\n' \
     '[package]' \
-    'name = "gpy-tour-rust-app"' \
+    'name = "rust-app"' \
     'version = "0.1.0"' \
-    'edition = "2021"' >$workspace/rust-app/Cargo.toml
-printf '%s\n' 'fn main() { println!("gpy tour rust-app"); }' >$workspace/rust-app/src/main.rs
-printf '%s\n' \
-    '# Notes' \
-    '' \
-    'Tracked so demo/demo.tape can append to it and show a live, ' \
-    'no-keypress prompt update across both tmux panes.' >$workspace/rust-app/NOTES.md
+    'edition = "2024"' >$workspace/rust-app/Cargo.toml
+printf '%s\n' 'fn main() { println!("hello"); }' >$workspace/rust-app/src/main.rs
+echo '# Notes' >$workspace/rust-app/notes.md
 
-for dir in node-app python-app rust-app
+printf '%s\n' \
+    '[project]' \
+    'name = "python-app"' \
+    'version = "0.1.0"' >$workspace/python-app/pyproject.toml
+printf '%s\n' 'print("hello")' >$workspace/python-app/main.py
+
+for dir in rust-app python-app
     git -C $workspace/$dir init -q
     git -C $workspace/$dir add -A
-    git -C $workspace/$dir \
-        -c user.name="GPY Tour" -c user.email="tour@example.invalid" \
-        commit -q -m "Initial $dir project"
+    git -C $workspace/$dir commit -q -m "Initial commit"
 end
 
-cp gpy-agent/tests/fixtures/starship/preset_gruvbox_rainbow.toml \
-    $workspace/starship-preset.toml
-cp gpy-agent/tests/fixtures/base16/tokyo-night-dark.yaml \
-    $workspace/tokyo-night.yaml
+if test $tape = gallery
+    # Ahead of upstream, with staged, unstaged and untracked files.
+    set -l repo $workspace/rust-app
+    git init -q --bare $workspace/rust-app.git
+    git -C $repo remote add origin $workspace/rust-app.git
+    git -C $repo push -q -u origin main
+    git -C $repo commit -q --allow-empty -m "Second commit"
+    echo '// staged' >>$repo/src/main.rs
+    git -C $repo add src/main.rs
+    echo unstaged >>$repo/notes.md
+    echo untracked >$repo/todo.txt
 
-# The tape shows a Git segment at the workspace root, so it is a repo of its
-# own. The three app repos are ignored rather than tracked as gitlinks.
-printf '%s\n' node-app/ python-app/ rust-app/ >$workspace/.gitignore
-git -C $workspace init -q
-git -C $workspace add -A
-git -C $workspace \
-    -c user.name="GPY Tour" -c user.email="tour@example.invalid" \
-    commit -q -m "Tour workspace root"
+    # Keep the first prompt of each screenshot whole after Enter.
+    gpy config set ui.transient_prompt false >/dev/null; or exit 1
 
-echo "Fixture ready"
+    mkdir -p assets/gallery
+    echo "Recording demo/gallery.tape → assets/prompt.png, assets/gallery/"
+    vhs -o $fixture_home/unused.gif demo/gallery.tape
+    exit $status
+end
+
+# Three panes in one repo: commands are typed in the top one; the Fish and Zsh
+# prompts below are left idle.
+set -l tmux_demo tmux -f /dev/null -L gpydemo
+$tmux_demo new-session -d -s demo -x 114 -y 18 -c $workspace/rust-app fish
+$tmux_demo split-window -v -l 7 -t demo -c $workspace/rust-app fish
+$tmux_demo split-window -h -t demo -c $workspace/rust-app zsh
+$tmux_demo set -g status off
+$tmux_demo set -g default-terminal tmux-256color
+$tmux_demo set -ga terminal-features ",*:RGB"
+$tmux_demo set -g pane-border-status top
+$tmux_demo set -g pane-border-style "fg=#6c7086"
+$tmux_demo set -g pane-active-border-style "fg=#6c7086"
+$tmux_demo select-pane -t demo:0.0 -T "you type here"
+$tmux_demo select-pane -t demo:0.1 -T "fish, idle"
+$tmux_demo select-pane -t demo:0.2 -T "zsh, idle"
+$tmux_demo set -g pane-border-format " #{pane_title} "
+$tmux_demo set -g allow-set-title off
+$tmux_demo select-pane -t demo:0.0
+
 echo "Recording demo/demo.tape → assets/demo.gif"
 vhs demo/demo.tape

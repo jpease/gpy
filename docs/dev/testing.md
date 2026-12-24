@@ -70,7 +70,7 @@ First recorded figure (2026-09-07, macOS, `cargo llvm-cov nextest
 ## CI coverage by platform
 
 The support limits are stated in
-[INSTALL.md](../INSTALL.md#operating-systems); this section lists what CI runs
+[Compatibility](../user/compatibility.md#operating-systems); this section lists what CI runs
 behind them. The Windows and WSL workflows are in the tiers table above.
 
 `pr-gate.yml` runs on every pull request to `main` (and on manual dispatch).

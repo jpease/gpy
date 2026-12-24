@@ -2,72 +2,95 @@
 
 # Theme Customization
 
-How to change the way your GPY prompt looks, from switching themes and palettes to hand-editing a theme file.
+A theme sets the prompt's layout, icons and separators. A palette sets its colors. Browse them all in the [gallery](gallery.md), then switch with one command.
 
----
+## Quick swaps via CLI
 
-## Terms
+```bash
+gpy theme use starship     # change the layout, keep your colors
+gpy palette use nord       # change the colors, keep your layout
+```
 
-- **Theme** — prompt structure: which segments render, their icons, separators, and format templates (`~/.config/gpy/themes/<name>.toml`). In `config.toml`, `ui.theme` is the theme file stem.
-- **Palette** — the named colours a theme uses (`~/.config/gpy/palettes/<name>.toml`). In `config.toml`, `ui.palette` is the palette file stem. Swapping palettes recolours the prompt without changing its layout.
-- **Segment** — a single piece of prompt information. Built-ins (`clock`, `directory`, `duration`, `git`, `language`, `status`) are rendered by the agent. Bundled script plugins (`hostname`, `username`) and user plugins are managed by the plugin framework. The prompt character is styled by `[segments.character]`.
-- **Overlay** — a theme file that starts with `extends = "<base>"` and overrides only the keys you want to change, inheriting everything else from the base theme.
-- **Starship** — names three separate things in GPY: the `starship` built-in theme (`config/themes/starship.toml`), the `starship` built-in palette (`config/palettes/starship.toml`), and the Starship importer (`gpy theme import`) that converts a Starship configuration file into a GPY theme and palette pair.
+Both commands update `config.toml` and reload the running agent. To see what is installed and what is active:
 
----
+```bash
+gpy theme list             # the active one is marked with *
+gpy theme show             # print the active theme name
+gpy palette list
+gpy palette show
+```
+
+The built-in themes are `default`, `starship` and `text`. `text` needs no patched font; see [Switch to Nerd Font icons](configuration-examples.md#switch-to-nerd-font-icons) for the font side.
+
+### Apply a theme's recommended settings
+
+A theme can recommend a segment list, directory display, language detection mode and palette. `gpy theme use <name>` leaves your settings for these alone and tells you what it would change. Add `--force` to apply them:
+
+```bash
+gpy theme use starship --force
+```
+
+`--force` overwrites your current values and prints each change as `old → new`, for example `ui.palette: nord → starship`. To undo one, set the old value with `gpy config set`, or use `gpy enable`/`gpy disable` for the segment list. It never changes `ui.show_icons`, which `gpy setup` detects.
+
+`gpy theme use` first checks the theme's format templates against the palette that will be active. If one fails, for example because it names a color the palette lacks, the command stops and `config.toml` stays as it was.
+
+`gpy palette use` makes a similar check of the active theme, but only warns about each segment it cannot draw and then switches anyway.
 
 ## Precedence and where to start
 
-Theme precedence is user (`~/.config/gpy/themes/`) > plugin > builtin (`default`, `text`, `starship`).
+| You want | Use |
+|---|---|
+| Different colors, same layout | [A palette](#palettes-as-the-color-layer) |
+| A built-in look, complete | [`gpy theme use <name> --force`](#apply-a-themes-recommended-settings) |
+| A few changes to an existing theme | [An overlay](#recommended-an-overlay) |
+| Your Starship prompt | [`gpy theme import`](#already-using-starship) |
+| A theme that GPY upgrades never change | [A full copy](#your-copy-of-a-builtin-theme-after-an-upgrade) |
 
-- **[Recommended: an overlay](#recommended-an-overlay)** — run `gpy theme new <name>` (or `gpy theme save`), which writes an overlay, and edit that overlay:
-  - [1. Light hand-editing](#1-light-hand-editing) — extend an existing theme, tweak a few fields.
-- **[Other ways](#other-ways)** — alternatives for specific needs:
-  - [2. Palettes as the color layer](#2-palettes-as-the-color-layer) — for colour only.
-  - [3. Quick swaps via CLI](#3-quick-swaps-via-cli) — `theme use --force` for layout.
-  - [Already using Starship?](#already-using-starship) — `theme import` for Starship users.
-  - [Your copy of a builtin theme after an upgrade](#your-copy-of-a-builtin-theme-after-an-upgrade) — `--full` copies for a frozen theme.
-- **[4. Going further](#4-going-further)** — the full schema and copy-paste recipes.
-
----
+When several themes share a name, yours in `~/.config/gpy/themes/` wins, then a plugin's, then the built-in one.
 
 ## Recommended: an overlay
 
-The recommended path for customising a prompt is to run `gpy theme new <name>` (or `gpy theme save`), which writes an overlay file (`~/.config/gpy/themes/<name>.toml` extending a base theme), and edit that overlay. Overlays keep only your overrides in the file while inheriting fixes and additions from the base theme when GPY upgrades.
+An overlay is a theme file that extends another theme and holds only your changes. Everything else comes from the base theme, including fixes to it when you upgrade GPY.
 
-### 1. Light hand-editing
+### Light hand-editing
 
-Once you want something a built-in theme/palette combination can't give you — one different icon, one segment recolored — start a theme of your own that builds on an existing one instead of authoring one from scratch.
+Create an overlay of the default theme, or name another base (built-in, plugin, or your own) with `--from`:
 
 ```bash
 gpy theme new mytheme
-```
-
-Already like a specific theme (built-in, user, or plugin) and just want to tweak it? Build on it instead of the default:
-
-```bash
 gpy theme new mytheme --from starship
 ```
 
-Theme names must be valid configuration names (non-empty, non-whitespace, containing no `/`, `\`, `..`, or control characters). This writes `~/.config/gpy/themes/mytheme.toml` as an **overlay** of the chosen theme (the default, or the one named by `--from`) and prints the path to edit, the theme it extends, and the activation command. The new file holds a single line:
+The command writes `~/.config/gpy/themes/mytheme.toml` and prints its path, the theme it extends and the activation command. The new file holds one line:
 
 ```toml
 extends = "starship"
 ```
 
-Add only the keys you want to change; everything else comes from the base, including later fixes to it when you upgrade GPY. Tables merge key by key, so `[segments.clock]` with one `time_format` line keeps every other clock key of the base. To remove a key of the base, list it in `unset` (`unset = ["segments.character.format"]`). If the base is a plugin theme, the output names the plugin: removing or disabling it leaves your theme unable to load.
-
-To customize a theme under its own name, `gpy theme save` with that theme active writes a self-named overlay (`starship.toml` with `extends = "starship"`), which still receives the builtin's updates. (For frozen copies that do not inherit from a base, see [Frozen copies (`--full`)](#your-copy-of-a-builtin-theme-after-an-upgrade) under Other ways.)
-
-Open the file in your editor:
+Open it, add the keys you want to change, then check and activate it:
 
 ```bash
 $EDITOR ~/.config/gpy/themes/mytheme.toml
+gpy theme validate mytheme
+gpy theme use mytheme
 ```
 
-#### Common small edits
+Tables merge key by key, so `[segments.clock]` with one `time_format` line keeps every other clock key of the base. To remove a key of the base, list it in `unset`:
 
-**Change a segment's icon:**
+```toml
+extends = "starship"
+unset = ["segments.character.format"]
+```
+
+A theme name may use ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`. If the base is a plugin's theme, the output names the plugin; your theme stops loading if you remove or disable it.
+
+To customize a theme under its own name, run `gpy theme save` while it is active. With `starship` active this writes `starship.toml` with `extends = "starship"`, after asking you to confirm (`--yes` skips the question). It still receives the built-in theme's updates.
+
+### Common small edits
+
+Each snippet goes in your overlay file, except the `gpy config set` command.
+
+#### Change a segment's icon
 
 ```toml
 # before
@@ -79,25 +102,17 @@ icon = "󰑧"
 icon = "⏱"
 ```
 
-A duration `format` has two variables of its own: `$symbol`, this icon, and `$duration`, the elapsed time.
-
-**Recolor a segment's background:**
+#### Recolor a segment
 
 ```toml
-# before
-[segments.directory]
-bg_color = "cyan"
-text_color = "black"
-
-# after
 [segments.directory]
 bg_color = "#1d3557"
 text_color = "#f1faee"
 ```
 
-**Change the prompt symbol:**
+[Color values](#what-a-palette-actually-does) lists what a color key accepts.
 
-The prompt symbol is `[segments.character]`: `success_symbol` and `success_color` (and `error_symbol`/`error_color` after a failed command). Shells that draw the symbol themselves, for example while the agent is down, use the same two values. `ui.root_prompt_icon` and `ui.root_prompt_color` are the separate, root-only symbol.
+#### Change the prompt symbol
 
 ```toml
 [segments.character]
@@ -105,9 +120,11 @@ success_symbol = "λ"
 success_color = "cyan"
 ```
 
-**Change the read-only marker:**
+`error_symbol` and `error_color` apply after a failed command. Shells that draw the symbol themselves, for example while the agent is down, use the same values. Root has its own symbol: `root_prompt_icon` and `root_prompt_color` under [`[ui]`](#theme-ui-keys).
 
-A directory format's `$read_only` shows when the working directory is not writable. It is the theme's `read_only_icon`, or 🔒 when unset; with `ui.show_icons = false` it is `ro`, and a Nerd Font `read_only_icon` gives way to `ro` too.
+#### Change the read-only marker
+
+`$read_only` in a directory format shows when you cannot write to the working directory:
 
 ```toml
 [segments.directory]
@@ -115,146 +132,142 @@ format = "[$path]($style)[ $read_only](red)"
 read_only_icon = "RO"
 ```
 
-**Toggle icon display globally:**
+Without `read_only_icon` the marker is 🔒. With `ui.show_icons = false` it is `ro`, which also replaces a Nerd Font `read_only_icon`.
+
+#### Turn icons on or off
 
 ```bash
 gpy config set ui.show_icons false
 ```
 
-`show_icons` lives in `config.toml`, not the theme file. It applies to whichever theme is active. A theme's icons (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`) win over `[git.icons]` and `[language.icons]` in `config.toml`; to change one, use a theme overlay (`gpy theme new`).
+This setting lives in `config.toml` and applies to whichever theme is active.
 
-**Pill formats for `status`, and `hostname` / `username` styling:**
+Icons set in a theme (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`) win over `[git.icons]` and `[language.icons]` in `config.toml`. To change one of those, set it in an overlay.
 
-Like `clock`, `directory`, `duration`, `git` and `language`, `status` is drawn by the agent from a `format` string in the theme, so a themed pill reads the same in every shell. `hostname` and `username` are bundled script plugins instead: they have no `format` (or `user_format`) key, and the plugin framework draws their pills. Their `show_always` and `trim_at` settings live in `config.toml` under `[plugin.hostname]` / `[plugin.username]` (see the [Configuration Reference](configuration-reference.md#bundled-hostname-and-username)). In the theme you style them with `bg_color`, `text_color`, `icon`, and per-variant keys `<variant>_bg_color`, `<variant>_text_color` and `<variant>_icon`: `hostname` prints the variant `ssh` over SSH (`ssh_icon`), `username` prints `root` as root (`root_bg_color`, `root_text_color`, `root_icon`). The built-in `default` theme gives `status` a single leading space inside the pill:
+#### Change the separators
+
+Separators are theme keys: `[ui.segment_open]` and `[ui.segment_close]`, or a segment's own `format`. `config.toml` has no `ui.delimiter_style` or `ui.delimiters` key. See [Build a powerline-style prompt](configuration-examples.md#build-a-powerline-style-prompt) for a worked example.
+
+## Format templates
+
+The agent draws `clock`, `directory`, `duration`, `git`, `language`, `status` and the prompt character from a `format` string in the theme, so they look the same in every shell. This is the `status` format of the `default` theme, with one leading space inside the pill:
 
 ```toml
 [segments.status]
 format = "([$sep_open](fg:$bg bg:default))[ $symbol]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
 ```
 
-`$symbol` is the segment's icon (for `status`, its `ok_icon`/`fail_icon`, or `✔`/`✖` when unset). It is written as-is, so give an icon its own trailing space (`icon = "🌐 "`) and a missing icon leaves no gap; the same holds for a `<variant>_icon` such as `ssh_icon`. The shipped `duration` and `git` formats add that space themselves (`($symbol )`), so a duration `icon` needs none. `$style` and `$bg` come from the segment's `text_color` and `bg_color` (for `status`, from `ok_*` or `fail_*` according to the previous command's exit status), and `$sep_open` is left out on the first pill in the prompt. A theme without a `format` for `status` still renders: the shell draws a plain pill, with the same single leading space. The plain pill is drawn too when the `format` fails to render (a warning names the error), so a broken template never hides the exit status. A `format` that renders to nothing hides the segment, and its neighbours close up: `format = "([ $symbol]($style))"` with `ok_icon = ""` draws no pill after a successful command and the failure pill after a failed one. The same holds for `clock`. The plain pill always puts a space between the icon and the text, so an icon without a trailing space looks different there.
+- `$symbol` is the segment's icon. For `status` it is `ok_icon` or `fail_icon`, or `✔`/`✖` when unset (`ok`/`err` with `ui.show_icons = false`).
+- `$style` and `$bg` come from the segment's `text_color` and `bg_color`. For `status` they come from the `ok_*` or `fail_*` keys, depending on the previous command's exit status.
+- `$sep_open`, `$sep_gap` and `$sep_close` are the powerline caps. `$sep_open` is left out on the first pill in the prompt.
+- `$duration` is the elapsed time, in a `duration` format only.
 
-> A related trap: `config.toml` has no `ui.delimiter_style`/`ui.delimiters` keys. Segment separators are theme-only — edit the theme file's `[ui.segment_open]` / `[ui.segment_close]` tables or a segment's own `format` string instead — see [Configuration Examples: Build a powerline-style prompt](configuration-examples.md#goal-build-a-powerline-style-prompt) for a worked example.
+An icon is written as it is, so give it its own trailing space (`icon = "🌐 "`) if you want a gap. A missing icon then leaves no gap. The shipped `duration` and `git` formats add that space themselves with `($symbol )`, so a duration `icon` needs none.
 
-After editing, validate before activating:
+### Hide or fall back
+
+A `clock` or `status` format that renders to nothing hides the segment, and its neighbors close up. With `format = "([ $symbol]($style))"` and `ok_icon = ""`, the status pill appears only after a failed command.
+
+Without a `format` for `status`, or when it fails to render, the shell draws a plain pill, so a broken template never hides the exit status. A failure also prints a warning naming the error. The plain pill always puts a space between the icon and the text, so an icon without a trailing space looks different there.
+
+### Style `hostname` and `username`
+
+These two are bundled script plugins. They have no `format` or `user_format` key; style their pills with colors and icons:
+
+```toml
+[segments.hostname]
+bg_color = "blue"
+text_color = "black"
+ssh_icon = "🌐 "
+
+[segments.username]
+root_bg_color = "red"
+root_text_color = "white"
+```
+
+`bg_color`, `text_color` and `icon` always apply. The per-variant keys `<variant>_bg_color`, `<variant>_text_color` and `<variant>_icon` apply while the plugin prints that variant: `ssh` for `hostname` over SSH, `root` for `username` as root. A `<variant>_icon` needs its own trailing space too.
+
+`show_always` and `trim_at` are settings in `config.toml`, under `[plugin.hostname]` and `[plugin.username]`. See [Bundled `hostname` and `username`](configuration-reference.md#bundled-hostname-and-username).
+
+## Validate a theme
 
 ```bash
-gpy theme validate mytheme
-gpy theme use mytheme
+gpy theme validate                # the active theme
+gpy theme validate mytheme        # a theme by name
+gpy theme validate ./mytheme.toml # a file
 ```
-`gpy theme validate` checks theme schema fields, icon glyphs, and segment format templates across the seven segments with a format template (`git`, `language`, `directory`, `duration`, `character`, `clock`, `status`); `hostname` and `username` are script plugins with no `format` key, reporting the failing field, the invalid value, and remediation guidance if something's wrong (bad color name, empty icon glyph, malformed TOML). It also checks the free-form style strings (`<lang>_style` overrides and `[segments.git.git_style]` values), naming the offending field (e.g. `segments.language.rust_style`) when one cannot be parsed or uses a color the palette cannot resolve. Format templates and style strings may not contain terminal control characters (ESC, BEL, carriage return, …); newline is the only control character a format may carry, and the agent strips any other control character from template text at render time. Both `theme validate` and `theme use` share this validator.
 
-`gpy theme validate` and `gpy doctor` also print warnings for a theme that loads but has parts that do nothing; they never fail validation:
+The command reports the failing field, the invalid value and how to fix it. It checks:
 
-- a key the theme sets that GPY does not read (`unknown key `segments.clock.time_fromat` (ignored)`);
-- a `[segments.<id>]` section that no built-in segment, bundled plugin (`username`, `hostname`) or installed plugin provides (usually a typo such as `[segments.gitt]`);
-- a `[segments.language]` colour key that is not `<lang>_bg_color` or `<lang>_text_color` (`rust_bgcolor` is ignored);
-- an enabled `directory`, `duration`, `git` or `language` segment with no `format`, which renders nothing (for example after `unset = ["segments.git.format"]`);
-- a segment color key naming a color the active palette lacks, such as `bg_color = "orange"` with a palette that has no `orange`: the segment cannot be drawn with it (for a Git state or language color, only in that state or for that language);
-- a control character in a git icon override (`staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon`, `stash_icon`), which is removed when the segment is drawn.
+- TOML syntax, color values and icons.
+- The `format` of `git`, `language`, `directory`, `duration`, `character`, `clock` and `status`, against the active palette.
+- Style strings: `<lang>_style` keys and `[segments.git.git_style]` values. The error names the field, such as `segments.language.rust_style`.
 
-`gpy palette use` checks the active theme's segment templates and color keys against the new palette and warns about each segment it cannot draw, then switches anyway.
+Formats and style strings may not contain terminal control characters such as ESC, BEL or carriage return. A newline is allowed in a format. The agent strips any other control character from template text when it draws the prompt.
 
----
+### Warnings
+
+`gpy theme validate` and `gpy doctor` also warn about parts of a theme that load but do nothing or cannot be drawn. Warnings never fail validation:
+
+- A key GPY does not read, such as a misspelled `segments.clock.time_fromat`.
+- A `[segments.<id>]` section that no built-in segment or installed plugin provides, usually a typo such as `[segments.gitt]`.
+- A `[segments.language]` color key that is not `<lang>_bg_color` or `<lang>_text_color`, such as `rust_bgcolor`.
+- An enabled `directory`, `duration`, `git` or `language` segment with no `format`, which renders nothing. `unset = ["segments.git.format"]` causes this.
+- A color key naming a color the active palette lacks, such as `orange`. The segment cannot be drawn with it; for a Git state or language color, only in that state or for that language.
+- A control character in `staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon` or `stash_icon` of `[segments.git]`. It is removed when the segment is drawn.
+- An `unset` entry that names a key the base lacks, or `unset` in a file without `extends`.
 
 ## Other ways
 
-Other ways to customize the prompt, in order of when to reach for them:
+### Palettes as the color layer
 
-1. **Palettes for colour only**: use a palette when you want to change colours without altering prompt structure or segment templates.
-2. **`theme use --force` for layout**: use `theme use --force` when you want to adopt a built-in theme's recommended segment layout, directory display, and palette in one step.
-3. **`theme import` for Starship users**: use `theme import` when migrating from Starship to convert an existing `starship.toml` into a matching GPY theme and palette.
-4. **`--full` copies for a frozen theme**: use a full copy (`--full`) when you want a completely independent, frozen theme that will not receive upstream updates when GPY is upgraded.
-
-### 2. Palettes as the color layer
-
-Use a palette when you want to change colours without altering prompt structure or segment templates.
+A palette recolors the prompt without touching its layout or format templates.
 
 #### What a palette actually does
 
-A theme file's color fields (`bg_color`, `text_color`, `clean_bg_color`, and so on) accept the same colors as a format template's style string, plus a few theme-only keywords:
+A theme's color keys (`bg_color`, `text_color`, `clean_bg_color` and so on) accept:
 
-- a **bare name** (`"black"`, `"red"`, `"green"`) — looked up by name in the *active palette*. Every ANSI spelling a style string accepts works here: `magenta`/`purple`, bright variants as `bright_cyan`, `bright-cyan` or `brcyan`, and `gray`/`grey` for bright black. The palette role names `orange` and `brown` are accepted too.
-- an ANSI index (`0`–`255`)
-- a literal **hex** value (`"#RRGGBB"`, exactly one `#`)
-- `transparent` (or `default`) for the terminal default color, and `match_bg`/`match_text` to borrow the neighbouring segment's background or text color in delimiter colors
+| Value | Example | Result |
+|---|---|---|
+| ANSI color name | `"red"`, `"bright_cyan"` | Looked up in the active palette. |
+| Palette role | `"orange"`, `"brown"` | Looked up in the active palette. |
+| ANSI index | `"0"` to `"255"` | The terminal's own color. |
+| Hex | `"#1d3557"` | That color, whatever the palette. |
+| `"transparent"` or `"default"` | | The terminal's default color. |
+| `"match_bg"`, `"match_text"` | | The neighboring segment's background or text color, for delimiter colors. |
 
-GPY stores each color in one canonical spelling (for example `bright-magenta` becomes `brmagenta`), so every shell and the agent read the same value; `gpy theme validate` rejects anything else, such as `##112233`.
+Every ANSI spelling works: `magenta` or `purple`; `bright_cyan`, `bright-cyan` or `brcyan`; and `gray` or `grey` for bright black. A hex value has exactly one `#`; anything else, such as `##112233`, fails validation.
 
-The built-in `default` theme uses bare names throughout. Selecting a different palette remaps every name the theme already uses, with no theme-file edits. A hex value in a theme always wins as a literal; palettes can't override it. See [Configuration Examples: Apply a color palette to a theme](configuration-examples.md#goal-apply-a-color-palette-to-a-theme) for the `config.toml` snippet.
+GPY stores each color in one spelling (`bright-magenta` becomes `brmagenta`), so every shell and the agent read the same value.
+
+The `default` theme uses names throughout, so a new palette recolors all of it. See [Apply a color palette to a theme](configuration-examples.md#apply-a-color-palette-to-a-theme) for the `config.toml` form.
 
 #### Built-in palettes
 
-```bash
-gpy palette list
-```
-
-Ships with: `default`, `starship`, `nord`, `gruvbox-dark-medium`, `catppuccin-latte`, `catppuccin-mocha`, `catppuccin-macchiato`, `catppuccin-frappe`.
-
-For the role vocabulary, palette file format, and the `starship` palette, see [Color Palettes](palettes.md).
+`default`, `starship`, `nord`, `gruvbox-dark-medium`, `catppuccin-latte`, `catppuccin-mocha`, `catppuccin-macchiato` and `catppuccin-frappe`. The [gallery](gallery.md) shows each one. [Color Palettes](palettes.md) describes the color names and the file format for your own.
 
 #### Validating a palette
 
 ```bash
-gpy palette validate               # validate the active palette
-gpy palette validate nord          # validate a named palette
-gpy palette validate ~/.config/gpy/palettes/mine.toml   # validate a file directly
+gpy palette validate               # the active palette
+gpy palette validate nord          # a palette by name
+gpy palette validate ~/.config/gpy/palettes/mine.toml   # a file
 ```
 
 #### Importing a base16/base24 scheme
 
-If you already have a color scheme from the [tinted-theming](https://github.com/tinted-theming) (base16/base24) ecosystem, import it directly as a GPY palette instead of retyping colors by hand:
-
-```bash
-gpy palette import <scheme.yaml> [--name <name>] [--force]
-```
-
-- `<scheme.yaml>` — a base16 or base24 scheme file. GPY's parser accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `palette:` block of `baseNN: "hex"` entries) and the legacy flat layout (`scheme:`/`name:` plus top-level `baseNN:` keys). `base00`–`base0F` cover base16; base24 adds `base10`–`base17`.
-- `--name <name>` — overrides the palette name. If omitted, GPY uses the scheme's `slug` field when present, else its `name`/`scheme` field (falling back to `imported` if the scheme declares none). The result is lowercased: accented Latin letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every other run of characters outside ASCII letters and digits becomes one `-`, and a name with nothing left needs `--name`.
-- `--force` — overwrite an existing palette of the same name; without it, the import errors if the destination already exists.
-
-The imported palette is written to `~/.config/gpy/palettes/<name>.toml`. Activate it the same way as any built-in palette:
+Any [tinted-theming](https://github.com/tinted-theming) scheme file becomes a palette:
 
 ```bash
 gpy palette import ~/Downloads/gruvbox-dark-hard.yaml --name gruvbox-hard
 gpy palette use gruvbox-hard
 ```
 
-If the derived name would be unsafe (e.g. contains path separators), the import fails with an error rather than writing outside the palettes directory.
-
----
-
-### 3. Quick swaps via CLI
-
-Use `theme use --force` when you want to adopt a built-in theme's recommended segment layout, directory display, and palette in one step. If you already know which built-in theme or palette you want, set it directly. Both commands update `config.toml` and reload the running agent.
-
-```bash
-# Themes
-gpy theme list             # see what's installed, active one marked with *
-gpy theme use starship     # switch structure/layout
-gpy theme show             # print the active theme name
-
-# Palettes
-gpy palette list            # see what's installed, active one marked with *
-gpy palette use nord        # swap colors only, theme structure unchanged
-gpy palette show             # print the active palette name
-```
-
-Only three themes ship in the box: `default`, `starship`, `text`. `text` is a plain-ASCII/Unicode fallback for terminals without a patched font — see [Configuration Examples: Switch to Nerd Font icons](configuration-examples.md#goal-switch-to-nerd-font-icons).
-
-`gpy theme use <name>` also accepts `--force`: it applies every *recommended* setting of that theme (segment layout, directory display, language detection mode, palette) on top of your current config, overwriting your values, and prints each change as `old → new` (for example `ui.palette: nord → starship`). To undo a change, set the old value back with `gpy config set` (or `gpy enable`/`gpy disable` for the segment list). `--force` never changes `ui.show_icons`, which `gpy setup` detects. Without `--force`, switching themes leaves everything else as-is.
-
-Before writing changes, `gpy theme use` validates the candidate theme's segment format templates against the prospective active palette. If any format template fails validation (unsupported syntax or an unknown color role not present in the prospective palette), activation fails and your current `config.toml` is preserved untouched.
-
-```bash
-gpy theme use starship --force   # adopt starship's recommended layout + palette too
-```
-
----
+The palette is written to `~/.config/gpy/palettes/<name>.toml`. [Importing a scheme](palettes.md#importing-a-scheme) covers the accepted file layouts, the default name and `--force`.
 
 ### Already using Starship?
 
-Use `theme import` when migrating from Starship to convert an existing `starship.toml` into a matching GPY theme and palette. If you're migrating from [Starship](https://starship.rs/) and want to start from your existing look rather than the GPY default theme, `gpy theme import` converts a `starship.toml` into a matching GPY palette + theme pair in one step:
+`gpy theme import` converts a `starship.toml` into a matching theme and palette:
 
 ```bash
 gpy theme import ~/.config/starship.toml --name my-prompt --apply-layout
@@ -262,69 +275,70 @@ gpy palette use my-prompt
 gpy theme use my-prompt
 ```
 
-See [Migrating from Starship](migrating-from-starship.md) for the full walkthrough — config layout differences, common pitfalls, and uninstalling Starship afterward — or [Starship Importer](../dev/starship-import.md) for the flag list, module-by-module mapping table, and known lossy conversions.
-
----
+[Migrating from Starship](migrating-from-starship.md) walks through the move. [Starship Importer](../dev/starship-import.md) lists the flags and how each module is translated.
 
 ### Your copy of a builtin theme after an upgrade
 
-Use a full copy (`--full`) when you want a completely independent, frozen theme that will not receive upstream updates when GPY is upgraded:
+If a theme named `default`, `text` or `starship` stops loading or misses fixes after an upgrade, you may have a full copy of it in `~/.config/gpy/themes/`. A full file (one without `extends`) replaces the built-in theme of the same name and keeps its old keys. GPY 0.14 and earlier wrote such copies.
+
+```bash
+gpy theme diff starship             # '-' = only in the built-in, '+' = only in your copy
+gpy theme migrate starship          # fix keys that GPY no longer reads
+gpy theme rebase starship           # preview an overlay with only your changes
+gpy theme rebase starship --write   # replace the copy with that overlay
+gpy theme reset starship            # or drop the copy and use the built-in again
+```
+
+- Run `migrate` first if the copy does not load. It moves `show_always` and `trim_at` of `username` and `hostname` into `config.toml` (`[plugin.username]`, `[plugin.hostname]`), keeps values already set there, removes the `format` keys of those two segments, and checks that the result loads.
+- `rebase` writes nothing without `--write`.
+- `reset` moves the file to `starship.toml.bak`. Use it when you have no changes worth keeping.
+
+`migrate`, `rebase --write` and `reset` all keep the original as a `.bak` file.
+
+#### Make a full copy on purpose
+
+Use `--full` for a theme that no longer follows its base and stays the same when you upgrade GPY:
 
 ```bash
 gpy theme new mytheme --from starship --full
-# or to freeze an active theme:
-gpy theme save mytheme --full
+gpy theme save mytheme --full        # the same, from the active theme
 ```
 
-`--full` writes the whole theme: the base's file verbatim when the base is a full theme, or the merged result when it is an overlay.
-
-A **full** file `~/.config/gpy/themes/<name>.toml` (one without `extends`) with the name of a builtin theme (`default`, `text`, `starship`) completely replaces the builtin, so it keeps its old keys while the builtin moves on. GPY 0.14 and earlier wrote such copies from `gpy config wizard` (since removed), `gpy theme new` and `gpy theme save`; today these write overlays (above), which hold only your changes and pick up the builtin's updates. A stale copy can fail to load after an upgrade (the 0.7 release moved `show_always`/`trim_at` and the `format` keys of `username` and `hostname` out of the theme). These commands deal with it, none of which overwrites a copy without a backup:
-
-```bash
-gpy theme diff starship     # '-' = only in the builtin, '+' = only in your copy
-gpy theme migrate starship  # rewrite keys removed by breaking changes, backing up first
-gpy theme rebase starship   # turn a modified copy into an overlay that keeps only your changes
-gpy theme reset starship    # or drop the copy: moved to starship.toml.bak
-```
-
-`migrate` moves the removed settings into `config.toml` (`[plugin.username]`, `[plugin.hostname]`) without replacing values already there, and checks that the result loads. `rebase` shows the overlay first and writes it only with `--write`. Use `reset` when you have no customizations worth keeping; use `diff` to see what you would lose.
-
----
+The file is the base theme verbatim, or the merged result when the base is an overlay.
 
 ## Theme `[ui]` keys
 
-Every key a theme accepts under `[ui]`. These are theme keys, not `config.toml` keys.
+These keys go in a theme file. `config.toml` has its own [`[ui]` table](configuration-reference.md#ui) with different keys.
 
-| Key | Type | Effect |
-|---|---|---|
-| `two_line` | bool | Puts the prompt character on its own line below the other segments. |
-| `add_newline` | bool | Prints a blank line before each prompt. |
-| `nerd_font_defaults` | bool | Default `true`. `false` leaves out the icons GPY draws from a Nerd Font on its own: the branch glyph and the built-in language icons (a language then shows its name). Icons set in the theme, `[git.icons]` or `[language.icons]` are drawn either way. `text` sets it to `false`. |
-| `root_prompt_icon` | string | Prompt symbol shown when running as root. |
-| `root_prompt_color` | color | Color of the root prompt symbol. |
-| `prompt_open`, `prompt_close` | glyph table | Delimiters drawn at the start and end of the whole prompt; each takes `fg`/`bg` colors (`[ui.prompt_open]`, `[ui.prompt_close]`). |
-| `segment_open`, `segment_close` | glyph table | Default delimiters drawn around each segment, with `fg`/`bg` colors (`[ui.segment_open]`, `[ui.segment_close]`). |
-| `recommended` | table | `[ui.recommended]`: settings the theme suggests (`enabled_segments`, `directory`, `language_detection`, `palette`), applied to `config.toml` only by `gpy theme use <name> --force`. |
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `two_line` | bool | `false` | Puts the prompt character on its own line below the other segments. |
+| `add_newline` | bool | `true` | Prints a blank line before each prompt. |
+| `nerd_font_defaults` | bool | `true` | `false` leaves out the Nerd Font icons GPY adds on its own. |
+| `root_prompt_icon` | string | `"!❯!"` | Prompt symbol shown when running as root. |
+| `root_prompt_color` | color | `"red"` | Color of the root prompt symbol. |
+| `prompt_open`, `prompt_close` | glyph table | none | Delimiters at the start and end of the whole prompt. |
+| `segment_open`, `segment_close` | glyph table | none | Default delimiters around each segment. |
+| `recommended` | table | none | Settings applied to `config.toml` only by `gpy theme use <name> --force`. |
 
-`default` and `starship` set `two_line`, and every bundled theme sets the root prompt keys: [`config/themes/`](../../config/themes/).
+The default is what a full theme gets when it leaves the key out. An overlay gets its base's value. `default` and `starship` set `two_line = true`, and `text` sets `nerd_font_defaults = false`; see [`config/themes/`](../../config/themes/).
 
----
+`nerd_font_defaults = false` drops the branch glyph and the built-in language icons, so a language shows its name. Icons set in the theme, `[git.icons]` or `[language.icons]` are still drawn.
 
-## 4. Going further
+A glyph table such as `[ui.segment_open]` holds `icon` (required), `icon_color` (default `"white"`) and `bg_color` (default `"transparent"`).
 
-To design a theme from scratch, style every git state bucket, or theme a plugin segment, use these:
+`[ui.recommended]` accepts `enabled_segments`, `language_detection`, `palette` and a `directory` table with `display`, `truncation_length`, `truncation_symbol` and `truncate_to_repo`.
 
-- **[Create a Theme](../dev/create-theme.md)** — the complete theme-file schema: every `[ui]` field, the full `[segments.<id>]` table, the git segment's 6-bucket color-state model (`Conflicts > InProgress > Modified > UntrackedOnly > AheadBehind > Clean`, where `Modified` is the dirty state: `dirty_*` colours and `git_style.modified`), per-state `git_style` attributes, and how plugin segments are styled the same way as built-in ones.
-- **[Configuration Examples](configuration-examples.md)** — copy-paste recipes: a full powerline-style prompt, per-language segment colors, Nerd Font icon swaps, and more.
+## Terms
 
-For what every `config.toml` key does (as opposed to theme-file fields), see [Configuration Reference](configuration-reference.md).
+- A **theme** is the prompt's structure: segment icons, separators and format templates (`~/.config/gpy/themes/<name>.toml`). `ui.theme` in `config.toml` is the file name without `.toml`.
+- A **palette** is the set of named colors a theme uses (`~/.config/gpy/palettes/<name>.toml`). `ui.palette` is the file name without `.toml`.
+- A **segment** is one piece of the prompt. The agent draws `clock`, `directory`, `duration`, `git`, `language` and `status`; `hostname` and `username` are bundled plugins, and you can add more. The prompt character is styled by `[segments.character]`.
+- An **overlay** is a theme file that starts with `extends = "<base>"` and sets only the keys it changes.
+- **Starship** names three things in GPY: the built-in `starship` theme, the built-in `starship` palette, and the importer (`gpy theme import`) that converts a Starship configuration file.
 
----
+## Going further
 
-## See Also
+[Create a Theme](../dev/create-theme.md) has the theme-file schema, including plugin segments and per-state `git_style` attributes. The git segment picks its colors from the first state that applies: `Conflicts > InProgress > Modified > UntrackedOnly > AheadBehind > Clean`. `Modified` uses the `dirty_*` colors and `git_style.modified`.
 
-- [Migrating from Starship](migrating-from-starship.md) — switching from Starship: what carries over, config layout differences, and common pitfalls.
-- [Configuration Reference](configuration-reference.md) — every `config.toml` key, type, default, and range.
-- [Configuration Examples](configuration-examples.md) — task-oriented cookbook of copy-paste config/theme snippets.
-- [CLI Reference](cli-reference.md) — complete `gpy` command reference, including `gpy theme`/`gpy palette` subcommands.
-- [Create a Theme](../dev/create-theme.md) — the full theme-file schema for authoring a theme from scratch.
+[Configuration Examples](configuration-examples.md) has recipes to copy, such as a powerline-style prompt and per-language colors. [Configuration Reference](configuration-reference.md) lists every `config.toml` key.
