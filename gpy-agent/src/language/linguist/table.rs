@@ -2,7 +2,8 @@
 //!
 //! Source: gengo-language 0.15.1 (gengo commit 10bebda9eea9b547748ab033311ecdceecc1810d),
 //! `languages.yaml` (sha256 10ad32248078a812d2220c5d87c3bc27fa9fb40e0989bd1791c9012733d91aae).
-//! The data is gengo's, derived from Linguist (MIT OR Apache-2.0).
+//! The data is gengo's, derived from Linguist (MIT OR Apache-2.0), plus the
+//! script's `SUPPLEMENT`.
 
 use super::Language;
 
@@ -166,7 +167,7 @@ pub(super) static FILENAMES: [(&str, &[Language]); 24] = [
 ];
 
 /// Extension (without the dot) → languages, sorted by key for binary search.
-pub(super) static EXTENSIONS: [(&str, &[Language]); 203] = [
+pub(super) static EXTENSIONS: [(&str, &[Language]); 207] = [
     ("4th", &[FORTH]),
     ("P", &[PROLOG]),
     ("R", &[R]),
@@ -186,8 +187,10 @@ pub(super) static EXTENSIONS: [(&str, &[Language]); 203] = [
     ("c", &[C]),
     ("c++", &[CPLUSPLUS]),
     ("cake", &[CSHARP]),
+    ("cc", &[CPLUSPLUS]),
     ("ceylon", &[CEYLON]),
     ("cfm", &[COLDFUSION]),
+    ("cjs", &[JAVASCRIPT]),
     ("cl", &[COMMON_LISP]),
     ("clj", &[CLOJURE]),
     ("cljc", &[CLOJURE]),
@@ -203,6 +206,7 @@ pub(super) static EXTENSIONS: [(&str, &[Language]); 203] = [
     ("css", &[CSS]),
     ("csv", &[CSV]),
     ("csx", &[CSHARP]),
+    ("cxx", &[CPLUSPLUS]),
     ("d", &[D]),
     ("dart", &[DART]),
     ("dats", &[ATS]),
@@ -275,6 +279,7 @@ pub(super) static EXTENSIONS: [(&str, &[Language]); 203] = [
     ("md", &[MARKDOWN]),
     ("mermaid", &[MERMAID]),
     ("mesh", &[GLSL]),
+    ("mjs", &[JAVASCRIPT]),
     ("ml", &[OCAML]),
     ("mli", &[OCAML]),
     ("mmd", &[MERMAID]),

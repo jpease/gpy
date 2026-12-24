@@ -298,6 +298,33 @@ mod tests {
         }
     }
 
+    /// The content scan must recognise every source extension that marker
+    /// detection does. `csproj` and `sln` name project files, not sources.
+    #[test]
+    fn every_marker_extension_names_its_language() {
+        use crate::language::detector::normalize_language_name;
+        use crate::language::metadata::LANGUAGES;
+
+        let missing: Vec<&str> = LANGUAGES
+            .iter()
+            .flat_map(|language| {
+                language
+                    .marker_extensions
+                    .iter()
+                    .filter(|extension| !["csproj", "sln"].contains(*extension))
+                    .filter(|extension| {
+                        !Language::from_path(Path::new(&format!("x.{extension}")))
+                            .iter()
+                            .any(|found| {
+                                normalize_language_name(found.name()) == language.canonical
+                            })
+                    })
+            })
+            .copied()
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
+    }
+
     #[test]
     fn pick_prefers_shebang_then_heuristics_then_priority() {
         let header = Language::from_path(Path::new("x.h"));
