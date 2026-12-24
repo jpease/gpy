@@ -104,7 +104,8 @@ fn read_pyvenv_cfg_version(venv_dir: &Path) -> Option<String> {
 }
 
 /// Parse `pyvenv.cfg` for the interpreter version. stdlib `venv` writes
-/// `version`; uv/virtualenv write `version_info` (`3.11.4.final.0` → `3.11.4`).
+/// `version`; virtualenv and uv write `version_info`, virtualenv as
+/// `3.11.4.final.0` (→ `3.11.4`) and uv as `3.14.0rc2` (kept whole).
 #[must_use]
 fn parse_pyvenv_cfg_version(contents: &str) -> Option<String> {
     let find_value = |wanted: &str| {
@@ -118,7 +119,7 @@ fn parse_pyvenv_cfg_version(contents: &str) -> Option<String> {
     }
     let components: Vec<&str> = find_value("version_info")?
         .split('.')
-        .take_while(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        .take_while(|part| part.starts_with(|first: char| first.is_ascii_digit()))
         .take(3)
         .collect();
     (!components.is_empty()).then(|| components.join("."))
@@ -232,6 +233,10 @@ mod tests {
                 Some("3.10.1"),
             ),
             ("version_info = final\n", None),
+            ("version_info = 3.14\n", Some("3.14")),
+            ("version_info = 3.14.0rc2\n", Some("3.14.0rc2")),
+            ("version_info = 3.15.0a3\n", Some("3.15.0a3")),
+            ("version_info = 3.14.0.candidate.2\n", Some("3.14.0")),
         ];
         for (input, expected) in cases {
             assert_eq!(
