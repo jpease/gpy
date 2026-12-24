@@ -393,8 +393,23 @@ impl WatchRegistry {
         external.into_iter().chain(common).min_by_key(depth)
     }
 
+    /// Link the repository at `child`, watched or not, to every watched root
+    /// above it; returns the lookups to start. The roots stay locked meanwhile,
+    /// as in [`Self::remove_roots`], so a root on its way out gets no new link.
+    pub(crate) fn link_to_roots_above(&self, child: &Path) -> Vec<filesystem::Lookup> {
+        let guard = self.roots.lock_or_recover();
+        let above = child
+            .ancestors()
+            .skip(1)
+            .filter(|ancestor| guard.contains(*ancestor));
+        self.submodule_links
+            .link_to(child, above, guard.contains(child))
+    }
+
     /// Parent repository roots whose gitlink status can change because
-    /// submodule metadata at `path` changed; empty outside submodule gitdirs.
+    /// submodule metadata at `path` changed; empty outside submodule gitdirs
+    /// kept in the parent's (for one that keeps its own `.git`, see
+    /// [`own_git_dir_root`]).
     /// Includes registered intermediate parents for nested submodules. External
     /// admin ownership is resolved at registration, replaced on re-arm, and
     /// removed at teardown; no git or filesystem lookup runs on this path.
@@ -565,6 +580,19 @@ fn owning_submodule_gitdir<'path>(path: &'path Path, modules_root: &Path) -> Opt
         }
     }
     None
+}
+
+/// The root of the repository whose own `.git` directory holds the
+/// git-significant metadata at `path`. `None` elsewhere, so also below the
+/// `modules` and `worktrees` of a `.git`, which belong to other roots.
+pub(super) fn own_git_dir_root(path: &Path) -> Option<&Path> {
+    let git_dir = path
+        .ancestors()
+        .find(|ancestor| ancestor.file_name() == Some(std::ffi::OsStr::new(".git")))?;
+    let relative = path.strip_prefix(git_dir).ok()?;
+    is_git_significant_relative(relative)
+        .then(|| git_dir.parent())
+        .flatten()
 }
 
 #[cfg(test)]
