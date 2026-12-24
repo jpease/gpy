@@ -787,7 +787,7 @@ mod tests {
             ("__color_username_bg", "yellow"),
             ("__color_username_fg", "black"),
             ("__color_username_root_bg", "red"),
-            ("__color_username_root_fg", "white"),
+            ("__color_username_root_fg", "black"),
         ] {
             assert_eq!(
                 values.get(name).map(String::as_str),

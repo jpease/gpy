@@ -2,7 +2,8 @@ name = "catppuccin-latte"
 description = "Imported base scheme: Catppuccin Latte (light)"
 
 [colors]
-black = "#5c5f77"
+# Text on the accent colors. Latte has no color dark enough, so this is Mocha's crust.
+black = "#11111b"
 blue = "#1e66f5"
 bright_black = "#6c6f85"
 bright_blue = "#209fb5"

@@ -108,7 +108,7 @@ conflicts_text_color = "black"
 untracked_only_bg_color = "cyan"    # distinct from dirty_* by default
 untracked_only_text_color = "black"
 in_progress_bg_color = "magenta"    # distinct from conflicts_* by default
-in_progress_text_color = "white"
+in_progress_text_color = "black"
 ```
 
 `$state` renders an in-progress merge/rebase/cherry-pick/etc. indicator (with

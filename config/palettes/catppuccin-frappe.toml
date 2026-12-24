@@ -2,7 +2,7 @@ name = "catppuccin-frappe"
 description = "Imported base scheme: Catppuccin Frappe (dark)"
 
 [colors]
-black = "#51576d"
+black = "#414559"
 blue = "#8caaee"
 bright_black = "#626880"
 bright_blue = "#85c1dc"

@@ -112,7 +112,7 @@ conflicts_bg_color = "red"
 # visually distinguishable out of the box, not just via fallback.
 untracked_only_text_color = "black"
 untracked_only_bg_color = "cyan"
-in_progress_text_color = "white"
+in_progress_text_color = "black"
 in_progress_bg_color = "magenta"
 
 # Hostname: a script segment (the bundled `hostname` plugin), drawn as a pill
@@ -132,7 +132,7 @@ text_color = "white"
 bg_color = "yellow"
 text_color = "black"
 root_bg_color = "red"
-root_text_color = "white"
+root_text_color = "black"
 
 [segments.language]
 format = "([$sep_open](fg:$bg bg:default))[ $symbol]($style)([ $version]($style))([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
