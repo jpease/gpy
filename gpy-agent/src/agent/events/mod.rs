@@ -562,11 +562,15 @@ fn refresh_repo_status_with<B: GitBackend>(
     // later (an IPC-side job) and discards this one if the entry was
     // invalidated after it started.
     let started = Instant::now();
+    // Read after `started`: a reload adopts its config before it notes the
+    // change that discards the scans begun under the old one.
+    let adopted = ctx.instant_cache.adopted_config();
+    let git = &adopted.as_deref().unwrap_or(config).git;
     match backend.complete_status(
         git_root,
-        config.git.max_ahead_behind,
-        config.git.stash_enabled,
-        Duration::from_secs(config.git.timeout_seconds.get()),
+        git.max_ahead_behind,
+        git.stash_enabled,
+        Duration::from_secs(git.timeout_seconds.get()),
     ) {
         Ok(Some(scan)) => {
             let board = ctx.instant_cache.ci();

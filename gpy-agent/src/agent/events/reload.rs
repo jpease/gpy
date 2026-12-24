@@ -3,7 +3,7 @@
 use super::{
     AgentContext, LanguagePaths, LanguageRefreshMode, SharedWatcherSlot, config_refresh_required,
     git_event_lacks_subscriber, git_segment_bg, handle_file_event, note_reported_change,
-    note_worktree_change, refresh, refresh_language_for,
+    note_worktree_change, refresh, refresh_and_notify_coalesced, refresh_language_for,
 };
 use crate::cache::instant_prompt::CachedStatus;
 use crate::config::Config;
@@ -356,6 +356,9 @@ pub(in crate::agent) fn handle_config_reload(
                 schedule_language_cache_regen(ctx, &project, new_config, languages);
             }
         }
+        if refresh::git_rescan_required(&old_config.git, &new_config.git) {
+            rescan_shell_repositories(ctx, new_config);
+        }
         refresh_required
     };
     if disable_watcher {
@@ -462,6 +465,29 @@ fn shell_projects(ctx: &AgentContext) -> Vec<ShellProject> {
                 })
         })
         .collect()
+}
+
+/// After a reload changed a setting git scans apply: scan the repositories
+/// shells are in again, off this thread. Their entries keep the old status
+/// until the scan publishes. Call after the reload adopted `config`, where
+/// every scan reads those settings: a scan that read the old ones then began
+/// before the change noted here, so the status cache refuses it. Repositories
+/// no shell is in need nothing: the reload deletes their entries, and their
+/// next request scans.
+fn rescan_shell_repositories(ctx: &AgentContext, config: &Config) {
+    for project in shell_projects(ctx) {
+        let root = project.lang_root;
+        if !project.in_git || !config.git_enabled_for(&root) {
+            continue;
+        }
+        let key = std::fs::canonicalize(&root).unwrap_or(root);
+        ctx.cache.note_change_canonical(&key);
+        let job_ctx = ctx.clone();
+        let job_config = config.clone();
+        crate::ipc::handlers::spawn_detached(move || {
+            refresh_and_notify_coalesced(&job_ctx, &key, &job_config, None);
+        });
+    }
 }
 
 /// After a reload changed `language.detection_mode`: drop the detections of

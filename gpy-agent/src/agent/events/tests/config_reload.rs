@@ -565,3 +565,156 @@ fn a_confidence_threshold_reload_rerenders_language_entries() {
         "control: the two selections render differently"
     );
 }
+
+/// Apply a config reload with a shell in `repo` and wait for the jobs it
+/// spawned: they run on this runtime's blocking pool, and dropping the
+/// runtime waits for them. The shell's PID is one no process can have, so a
+/// real doorbell signals nothing and forgets the shell; hence one per reload.
+fn reload_and_settle(ctx: &AgentContext, repo: &Path, old: &Config, new: &Config) {
+    ctx.registry.register(u32::MAX, Some(repo.to_path_buf()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let entered = runtime.enter();
+    handle_config_reload(
+        ctx,
+        &Arc::new(Mutex::new(None)),
+        WatcherConfig::default(),
+        true,
+        old,
+        new,
+    )
+    .expect("config reload should succeed");
+    drop(entered);
+    drop(runtime);
+}
+
+/// The default config without the language segment, so a reload spawns no
+/// language job.
+fn config_without_language() -> Config {
+    let mut config = Config::default();
+    config.ui.enabled_segments.retain(|name| name != "language");
+    config
+}
+
+/// A repository with one stash.
+fn repo_with_stash() -> (tempfile::TempDir, PathBuf) {
+    let (tmp, repo) = create_temp_repo();
+    fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
+    commit_all(&repo);
+    fs::write(repo.join("a.txt"), "two\n").expect("modify a.txt");
+    assert!(git_in(&repo, &["stash", "-q"]));
+    (tmp, repo)
+}
+
+/// `git.stash_enabled` is applied while git is scanned, so re-rendering the
+/// cached status cannot apply a change of it: the reload must scan again,
+/// with live updates off too.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(global_ttl)]
+fn a_stash_enabled_reload_rescans() {
+    for live_updates in [true, false] {
+        let (_tmp, repo) = repo_with_stash();
+        let cache_tmp = tempdir().expect("cache dir");
+        let mut ctx = make_hermetic_ctx(cache_tmp.path());
+        let rings = count_rings(&mut ctx);
+        let mut on = config_without_language();
+        on.agent.live_updates = live_updates;
+        let mut off = on.clone();
+        off.git.stash_enabled = false;
+        let stashes = || ctx.cache.get_any(&repo).expect("cached").stash_count;
+        refresh_and_notify_if_changed(&ctx, &repo, &on, None);
+        assert_eq!(stashes(), 1, "control: the stash is counted");
+
+        let before = rung(&rings);
+        reload_and_settle(&ctx, &repo, &on, &off);
+        assert_eq!(stashes(), 0, "live_updates={live_updates}");
+        let after_off = rung(&rings);
+        assert!(after_off > before);
+
+        reload_and_settle(&ctx, &repo, &off, &on);
+        assert_eq!(stashes(), 1, "live_updates={live_updates}");
+        assert!(rung(&rings) > after_off);
+    }
+}
+
+/// The scan clamps the counts to `git.max_ahead_behind`, so lowering or
+/// raising it needs one too.
+#[test]
+#[serial_test::serial(global_ttl)]
+fn a_max_ahead_behind_reload_rescans() {
+    let (_tmp, upstream) = create_temp_repo();
+    fs::write(upstream.join("a.txt"), "one\n").expect("write a.txt");
+    commit_all(&upstream);
+    let clone_tmp = tempdir().expect("clone dir");
+    let clone = clone_tmp.path().join("clone");
+    let destination = clone.to_str().expect("utf-8 path");
+    assert!(git_in(&upstream, &["clone", "-q", ".", destination]));
+    let repo = fs::canonicalize(&clone).expect("canonical clone");
+    assert!(git_in(&repo, &["config", "core.fsmonitor", "false"]));
+    for step in 0_u32..5 {
+        fs::write(repo.join("a.txt"), format!("{step}\n")).expect("edit");
+        commit_all(&repo);
+    }
+    let ctx = make_agent_context();
+    let mut wide = config_without_language();
+    wide.git.max_ahead_behind = 100;
+    let mut narrow = wide.clone();
+    narrow.git.max_ahead_behind = 3;
+    let ahead = || {
+        let cached = ctx.cache.get_any(&repo).expect("cached");
+        (cached.ahead, cached.ahead_capped)
+    };
+    refresh_and_notify_if_changed(&ctx, &repo, &wide, None);
+    assert_eq!(ahead(), (5, false), "control: the commits are counted");
+
+    reload_and_settle(&ctx, &repo, &wide, &narrow);
+    assert_eq!(ahead(), (3, true));
+    reload_and_settle(&ctx, &repo, &narrow, &wide);
+    assert_eq!(ahead(), (5, false));
+}
+
+/// Only the settings a scan applies cost one; the rest of a config edit is
+/// drawn from the cached status, and an excluded repository is not scanned.
+#[test]
+#[serial_test::serial(global_ttl)]
+fn a_reload_scans_only_for_a_scan_setting_of_an_enabled_repo() {
+    let (_tmp, repo) = repo_with_stash();
+    let ctx = make_agent_context();
+    let original = config_without_language();
+    refresh_and_notify_if_changed(&ctx, &repo, &original, None);
+    let age = Duration::from_secs(20);
+    ctx.cache.age_entry_for_test(&repo, age, age);
+
+    let mut upstream_hidden = original.clone();
+    upstream_hidden.git.show_upstream = !original.git.show_upstream;
+    reload_and_settle(&ctx, &repo, &original, &upstream_hidden);
+    let (_status, scanned_ago) = ctx
+        .cache
+        .get_any_with_age_canonical(&repo)
+        .expect("still cached");
+    assert!(scanned_ago >= age, "scanned {scanned_ago:?} ago");
+
+    let mut excluded = upstream_hidden.clone();
+    excluded.git.stash_enabled = !upstream_hidden.git.stash_enabled;
+    excluded.git.skip_paths = vec![repo.to_string_lossy().into_owned()];
+    reload_and_settle(&ctx, &repo, &upstream_hidden, &excluded);
+    assert_eq!(ctx.cache.get_any(&repo), None);
+}
+
+/// A refresh holds the config it started with, across follow-up passes too;
+/// each scan must read its settings from the latest accepted reload.
+#[test]
+fn a_scan_uses_the_settings_of_the_latest_reload() {
+    let (_tmp, repo) = repo_with_stash();
+    let ctx = make_agent_context();
+    let held = config_without_language();
+    let mut reloaded = held.clone();
+    reloaded.git.stash_enabled = false;
+    ctx.instant_cache.adopt_render_config(&reloaded);
+
+    let refreshed = refresh_repo_status_with(&NativeGitBackend, &ctx, &repo, &held, None);
+
+    assert_eq!(refreshed.status.expect("status").stash_count, 0);
+}

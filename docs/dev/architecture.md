@@ -738,7 +738,7 @@ Every key is in the [Configuration Reference](../user/configuration-reference.md
 
 **Applied by a running agent** (no restart required):
 - Theme changes (colors, glyphs, segment styling) and palette changes
-- Config changes: `ui.enabled_segments`, `git.timeout_seconds` (read on each scan), `language.cache_ttl_hours` (applied by `handle_config_reload`), watch settings
+- Config changes: `ui.enabled_segments`, `git.timeout_seconds` (read on each scan), `git.stash_enabled` and `git.max_ahead_behind` (applied by a scan, so a change scans the repositories shells are in again), `language.cache_ttl_hours` (applied by `handle_config_reload`), watch settings
 - Git status updates (cross-terminal via file watcher)
 - Clock updates (every minute, or every second with `show_seconds`)
 

@@ -241,7 +241,13 @@ impl InstantPromptCache {
     /// config reload adopted, else `fallback`.
     #[must_use]
     pub fn render_config(&self, fallback: Arc<Config>) -> Arc<Config> {
-        self.render_epoch().config.unwrap_or(fallback)
+        self.adopted_config().unwrap_or(fallback)
+    }
+
+    /// The config of the latest accepted config reload; `None` before the
+    /// first. For work holding an older config that must follow the reload.
+    pub(crate) fn adopted_config(&self) -> Option<Arc<Config>> {
+        self.render_epoch().config
     }
 
     /// The CI results drawn into the git entries.
