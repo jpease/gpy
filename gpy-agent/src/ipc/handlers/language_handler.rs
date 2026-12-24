@@ -56,6 +56,10 @@ struct VersionScope {
     forwarded: Option<String>,
 }
 
+/// How many version probes one request waits for: a second one when a version
+/// file was edited during the first.
+const PROBE_ROUNDS: u32 = 2;
+
 type LanguageJob = SharedJob<Detection>;
 type LanguageJobGuard = JobGuard<PathBuf, Detection>;
 
@@ -154,7 +158,7 @@ impl LanguageHandler {
 
         // Versions come from the caches; a cold one is probed by a background
         // job, waited on only for what is left of the budget.
-        let scope = VersionScope {
+        let mut scope = VersionScope {
             pins: config
                 .language
                 .show_versions
@@ -162,14 +166,16 @@ impl LanguageHandler {
             venv: python_venv,
             forwarded: virtual_env.map(str::to_owned),
         };
-        let request = DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
-            .with_cwd(Some(&repo_root))
-            .with_pins(scope.pins.as_ref())
-            .with_venv(scope.venv.as_ref());
-        let (languages, published) = if let Ok(languages) = display_info(&request, Versions::Cached)
-        {
-            (languages, false)
-        } else {
+        let mut probe_rounds = PROBE_ROUNDS;
+        let (languages, publish) = loop {
+            let request =
+                DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
+                    .with_cwd(Some(&repo_root))
+                    .with_pins(scope.pins.as_ref())
+                    .with_venv(scope.venv.as_ref());
+            if let Ok(languages) = display_info(&request, Versions::Cached) {
+                break (languages, true);
+            }
             let (probe, started_here) = self.version_probe_job(
                 cache_path,
                 &repo_root,
@@ -178,20 +184,34 @@ impl LanguageHandler {
                 prev_bg,
             );
             // Error rather than a version-less render, for the same reason as
-            // a slow detection. The job publishes when it finishes, and has
-            // cached every result, so a version still cold afterwards (its
+            // a slow detection.
+            probe
+                .wait_timeout(remaining(deadline))
+                .ok_or(HandlerError::TimedOut("Language version probe"))?;
+            // The wait can outlast an edit of a version file. The job then
+            // cached and published for the files as they are now, and what
+            // is cached for `scope` is the previous version, or nothing once
+            // a change event cleared it.
+            let current = scope.pins.as_ref().map(|_| VersionPins::read(&repo_root));
+            let edited = current.as_ref().map(VersionPins::stamp)
+                != scope.pins.as_ref().map(VersionPins::stamp);
+            probe_rounds = probe_rounds.saturating_sub(1);
+            if edited && probe_rounds > 0 {
+                scope.pins = current;
+                continue;
+            }
+            // The job has cached every result, so a version still cold (its
             // entry already expired, or the wall clock stepped back) shows
             // as none rather than failing a request that is in budget.
-            let languages = probe
-                .wait_timeout(remaining(deadline))
-                .map(|()| display_info(&request, Versions::Settled).unwrap_or_default())
-                .ok_or(HandlerError::TimedOut("Language version probe"))?;
-            // A job this request started already published its inputs.
-            (languages, started_here)
+            let languages = display_info(&request, Versions::Settled).unwrap_or_default();
+            // A job this request started already published its inputs. After
+            // yet another edit these entries describe files that are gone;
+            // the next request probes and publishes for the new ones.
+            break (languages, !started_here && !edited);
         };
 
         // Refresh the instant cache and repaint other live shells on change.
-        if !published {
+        if publish {
             self.publish_request_languages(
                 cache_path,
                 prev_bg,
@@ -813,6 +833,110 @@ mod tests {
                 .wait_timeout(Duration::from_secs(30))
                 .expect("the probe finishes");
         }
+    }
+
+    /// Stands in for node's version command: prints its last word.
+    #[cfg(unix)]
+    struct FixedNode(&'static [&'static str]);
+
+    #[cfg(unix)]
+    impl crate::language::version::VersionSource for FixedNode {
+        fn language_name(&self) -> &'static str {
+            "node"
+        }
+
+        fn version_command(&self) -> &[&str] {
+            self.0
+        }
+
+        fn parse_version(&self, output: &str) -> Option<String> {
+            Some(output.trim().to_owned())
+        }
+    }
+
+    /// Cache `command`'s output as node's version under the version files
+    /// `root` has now, as a probe run with them does.
+    #[cfg(unix)]
+    fn cache_node_version(root: &Path, command: &'static [&'static str]) {
+        let pins = VersionPins::read(root);
+        let cached = crate::language::version::lookup_version_at(
+            &FixedNode(command),
+            Some(&pins),
+            crate::language::version::ProbePolicy::Spawn,
+        );
+        assert!(matches!(cached, Ok(Some(_))), "{cached:?}");
+    }
+
+    /// A request waits on another request's slow probe while a version file
+    /// is edited. The job publishes the new version; the request must not
+    /// then publish the one cached for the files it read when it arrived.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_that_waited_through_a_version_file_edit_publishes_the_new_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            Config::default(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonical root");
+        // Python comes from a forwarded interpreter that answers only once
+        // `release` exists, which holds the probe job open.
+        let forwarded = temp_dir.path().join("activated");
+        let python = crate::language::venv::venv_python_binary(&forwarded);
+        let release = temp_dir.path().join("release");
+        std::fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
+        std::fs::write(
+            &python,
+            format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho 'Python 3.7.4'\n",
+                release.display()
+            ),
+        )
+        .expect("python");
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod python");
+        std::fs::write(root.join(".nvmrc"), "1\n").expect("pin");
+        cache_node_version(&root, &["echo", "1.0.0"]);
+        handler
+            .language_cache
+            .detect_and_store(&root, None, || languages(&["python", "node"]));
+        let node_version = |response: &Response| {
+            let Response::Language { languages } = response else {
+                return None;
+            };
+            languages
+                .iter()
+                .find(|lang| lang.name == "node")
+                .and_then(|lang| lang.version.clone())
+        };
+
+        let (starter, joiner) = std::thread::scope(|scope| {
+            let request = || detect(&handler, &root, Some(&forwarded)).expect("in budget");
+            let starter = scope.spawn(request);
+            let joiner = scope.spawn(request);
+            // Both requests have read the version files and wait on the probe.
+            std::thread::sleep(Duration::from_millis(500));
+            std::fs::write(root.join(".nvmrc"), "2.0.0\n").expect("edit the pin");
+            cache_node_version(&root, &["echo", "2.0.0"]);
+            std::fs::write(&release, "").expect("release the probe");
+            (
+                starter.join().expect("starter"),
+                joiner.join().expect("joiner"),
+            )
+        });
+
+        assert!(
+            !entry_holds(cache_dir.path(), Some(&forwarded), "1.0.0"),
+            "the version cached for the old files must not be published over the new one"
+        );
+        assert!(entry_holds(cache_dir.path(), Some(&forwarded), "2.0.0"));
+        assert_eq!(node_version(&starter).as_deref(), Some("2.0.0"));
+        assert_eq!(node_version(&joiner).as_deref(), Some("2.0.0"));
     }
 
     /// A version probe that outlasts the request budget does not hold the
