@@ -146,6 +146,11 @@ const LANGUAGE_MODULES: &[(&str, &str)] = &[
     ("erlang", "erlang"),
 ];
 
+/// The names of the Starship language modules GPY maps.
+pub fn language_modules() -> impl Iterator<Item = &'static str> {
+    LANGUAGE_MODULES.iter().map(|(starship, _)| *starship)
+}
+
 /// Map a Starship language module name to GPY's canonical language name.
 #[must_use]
 pub fn canonical_language(module_name: &str) -> Option<&'static str> {
@@ -405,27 +410,72 @@ pub fn translate_character<S: BuildHasher>(
     theme
 }
 
-/// Translate Starship's `time` module into a GPY clock theme (best-effort).
+/// The strftime strings GPY's clock reproduces, `%-H` and `%-I` aside.
+const EXACT_TIME_FORMATS: [&str; 7_usize] = [
+    "%T",
+    "%R",
+    "%r",
+    "%H:%M",
+    "%H:%M:%S",
+    "%I:%M %p",
+    "%I:%M:%S %p",
+];
+
+/// Translate Starship's `time` module onto `base`, the preset's clock.
+///
+/// The hour style, seconds and leading zero come from the strftime directives;
+/// text a GPY clock cannot reproduce warns as lossy.
 #[must_use]
-pub fn translate_time(table: &toml::value::Table, warnings: &mut Warnings) -> ClockTheme {
-    let mut theme = ClockTheme::default();
-    let Some(format) = table.get("time_format").and_then(toml::Value::as_str) else {
-        return theme;
-    };
-    let twelve_hour = format.contains("%I") || format.contains("%p");
-    theme.time_format = Some(if twelve_hour {
-        "12".to_owned()
-    } else {
-        "24".to_owned()
-    });
-    theme.show_seconds = Some(format.contains("%S"));
-    if !format.contains("%H") && !format.contains("%I") {
+pub fn translate_time(
+    table: &toml::value::Table,
+    base: ClockTheme,
+    warnings: &mut Warnings,
+) -> ClockTheme {
+    let raw = table
+        .get("format")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("at [$time]($style) ");
+    let inlined = inline_style_vars(raw, &with_default_style(table, "style", "bold yellow"));
+    let format = retain_known_vars(&inlined, &["time", "style"], "time", warnings);
+
+    let use_12hr = table.get("use_12hr").and_then(toml::Value::as_bool) == Some(true);
+    let time_format = table
+        .get("time_format")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(if use_12hr { "%r" } else { "%T" });
+    let (mut twelve_hour, mut seconds, mut leading_zero) = (false, false, true);
+    let mut chars = time_format.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            continue;
+        }
+        let mut directive = chars.next();
+        let modifier = directive.filter(|next| matches!(next, '-' | '_' | '0'));
+        if modifier.is_some() {
+            directive = chars.next();
+        }
+        let Some(letter) = directive else { break };
+        twelve_hour |= matches!(letter, 'I' | 'l' | 'p' | 'P' | 'r');
+        seconds |= matches!(letter, 'S' | 'T' | 'r' | 'X');
+        if matches!(letter, 'k' | 'l') || (modifier == Some('-') && matches!(letter, 'H' | 'I')) {
+            leading_zero = false;
+        }
+    }
+    let padded = time_format.replace("%-H", "%H").replace("%-I", "%I");
+    if !EXACT_TIME_FORMATS.contains(&padded.as_str()) {
         warnings.push(
             WarningKind::LossyMapping,
-            format!("time: time_format '{format}' mapped only to coarse 12/24-hour clock"),
+            format!("time: time_format '{time_format}' mapped only to coarse 12/24-hour clock"),
         );
     }
-    theme
+
+    ClockTheme {
+        format: Some(format),
+        time_format: Some(if twelve_hour { "12" } else { "24" }.to_owned()),
+        show_seconds: Some(seconds),
+        show_leading_zero: Some(leading_zero),
+        ..base
+    }
 }
 
 /// Starship's default `ssh_symbol` for the `hostname` module.

@@ -152,6 +152,48 @@ fn worktree_config_like_filename_edit_also_emits_git_refresh() {
     });
 }
 
+/// A language marker below a registered config directory still refreshes the
+/// language of a shell working there, besides reloading the config; other
+/// files there, themes and ignored markers are no language change.
+#[test]
+fn language_markers_in_a_config_directory_also_refresh_the_language() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonical repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+    std::fs::write(repo.join(".gitignore"), "ignored/\n").expect("write .gitignore");
+    let config = repo.join("gpy");
+    let registry = test_registry(true, HashSet::from([repo]));
+    let _ = registry.register_reload_path(&config, crate::watcher::ReloadKind::Config);
+    let kinds = |relative: &str| {
+        let file = config.join(relative);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("parent dirs");
+        std::fs::write(&file, "data").expect("write file");
+        let mut kinds: Vec<&str> = events_for(
+            &registry,
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            vec![file],
+        )
+        .iter()
+        .map(|pending| match pending.event {
+            FileEvent::Git { .. } => "git",
+            FileEvent::Language { .. } => "language",
+            FileEvent::Config { .. } => "config",
+            FileEvent::Theme { .. } => "theme",
+        })
+        .collect();
+        kinds.sort_unstable();
+        kinds
+    };
+
+    assert_eq!(
+        kinds("plugins/demo/package.json"),
+        ["config", "git", "language"]
+    );
+    assert_eq!(kinds("palettes/p.toml"), ["config", "git"]);
+    assert_eq!(kinds("ignored/package.json"), ["config"]);
+    assert_eq!(kinds("themes/package.json"), ["git", "theme"]);
+}
+
 /// A tracked gpy theme in a dotfiles repo emits a Git refresh and a `Theme` signal.
 #[test]
 fn tracked_theme_file_in_repo_also_emits_git() {
@@ -516,4 +558,72 @@ fn worktree_access_time_event_does_not_trigger_git_refresh() {
         "a read-only access-time touch must not wake the git refresh \
          pipeline, got: {events:?}"
     );
+}
+
+/// Git events for a data edit of `path` with `roots` watched.
+fn git_events_for_edit(roots: &[&str], path: &str) -> Vec<PendingEvent> {
+    let registry = test_registry(true, roots.iter().map(PathBuf::from).collect());
+    let mut events = events_for(
+        &registry,
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+        vec![PathBuf::from(path)],
+    );
+    events.retain(|pending| matches!(pending.event, FileEvent::Git { .. }));
+    events
+}
+
+/// A linked worktree checked out inside the main repository's `.git` is a
+/// working tree like any other once it is watched.
+#[test]
+fn edit_in_a_watched_worktree_inside_git_dir_refreshes_that_worktree() {
+    let events = git_events_for_edit(
+        &[
+            "/gpy-inner-worktree/main",
+            "/gpy-inner-worktree/main/.git/inner",
+        ],
+        "/gpy-inner-worktree/main/.git/inner/a.txt",
+    );
+
+    assert_matches!(
+        events.as_slice(),
+        [pending] if pending.repo == Path::new("/gpy-inner-worktree/main/.git/inner")
+    );
+}
+
+/// With only the main checkout watched, everything under its `.git` stays
+/// metadata: git never reports those files in the main checkout's status.
+#[test]
+fn edit_in_an_unwatched_worktree_inside_git_dir_emits_nothing() {
+    let events = git_events_for_edit(
+        &["/gpy-inner-worktree/main"],
+        "/gpy-inner-worktree/main/.git/inner/a.txt",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
+}
+
+/// A watched inner worktree does not turn the rest of the main `.git` into
+/// working-tree files.
+#[test]
+fn git_objects_beside_a_watched_inner_worktree_emit_nothing() {
+    let events = git_events_for_edit(
+        &[
+            "/gpy-inner-worktree/main",
+            "/gpy-inner-worktree/main/.git/inner",
+        ],
+        "/gpy-inner-worktree/main/.git/objects/ab/cd",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
+}
+
+/// The inner worktree's own `.git` pointer is metadata, not a tracked file.
+#[test]
+fn git_pointer_of_a_watched_inner_worktree_emits_nothing() {
+    let events = git_events_for_edit(
+        &["/gpy-inner-worktree/main/.git/inner"],
+        "/gpy-inner-worktree/main/.git/inner/.git",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
 }

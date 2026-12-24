@@ -5,12 +5,14 @@
 //! file. The `gpy-init` marker lines (see `rc_block`) are the contract
 //! `gpy uninstall` removes by. Every step is idempotent.
 
-use super::rc_block::{BlockChange, BlockState, block_state, ensure_block, has_block};
+use super::rc_block::{BlockChange, ensure_block, has_block};
 use super::setup_bash::wire_bash;
-use super::setup_fish::{leftover_trees, link_fish_prompt, report_leftovers, retire_fish_loader};
+use super::setup_fish::{link_fish_prompt, retire_fish_loader};
 use super::setup_install::{
-    InstallMode, install_bundled_plugins, install_files, install_root, lock_install, preflight,
+    Destination, install_bundled_plugins, install_files, lock_install, unshare_data_root,
 };
+use super::setup_leftovers::{Leftover, leftover_trees, report_leftovers};
+use super::setup_wiring::{rc_body, repointable_bodies, report_configured};
 use crate::commands::exit_codes::SETUP_INCOMPLETE;
 use crate::commands::init::{self, InitOptions};
 use crate::paths::{self, Os};
@@ -21,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub use super::setup_refresh::{refresh_stale, tree_is_stale};
+pub use super::setup_wiring::{InstalledIntegration, installed_integrations};
 
 /// Comment on the line after the block's start marker that says what the block is for.
 pub(super) const RC_BLOCK_HEADER: &str = "GPY shell integration";
@@ -130,7 +133,7 @@ struct Outcome {
     /// Where the bundled plugins went; `None` for a source without them.
     plugins_dir: Option<PathBuf>,
     /// Directories of the pre-0.9 layout still on disk.
-    leftovers: Vec<PathBuf>,
+    leftovers: Vec<Leftover>,
 }
 
 /// Run `gpy setup`. `completions` renders the structural completion script,
@@ -162,12 +165,11 @@ pub fn run(
     )?;
     let source_root = find_source_root(options.from.as_deref(), &env, shell)?;
     if options.check {
-        let shell_dir = shell_dir_for(&install_root(&env)?, shell);
-        check_sourceable(&shell_dir)?;
+        let destination = Destination::check(&env, &source_root, shell)?;
         crate::commands::output::plain(format_args!(
             "ok: {shell} files in {} can be installed to {}",
             source_root.display(),
-            shell_dir.display()
+            destination.shell_dir.display()
         ));
         return Ok(ExitCode::SUCCESS);
     }
@@ -196,10 +198,7 @@ pub fn run(
         // The warning for an incomplete block was already printed.
         BlockChange::Incomplete => {}
         BlockChange::Unchanged | BlockChange::Upgraded | BlockChange::KeptEdited => {
-            crate::commands::output::plain(format_args!(
-                "GPY already configured in {}",
-                outcome.rc_file.display()
-            ));
+            report_configured(&env, shell, &outcome.rc_file);
         }
     }
     super::setup_themes::retire_unmodified_themes();
@@ -217,100 +216,6 @@ pub fn run(
         return Ok(ExitCode::from(SETUP_INCOMPLETE));
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// One installed shell integration, as `gpy doctor` reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledIntegration {
-    /// The shell.
-    pub shell: Shell,
-    /// Where its scripts are installed: the tree the rc block sources, or the
-    /// current data root's when the block names none.
-    pub dir: PathBuf,
-    /// The `gpy` version that installed them; `None` for a tree written
-    /// before setup stamped versions.
-    pub version: Option<String>,
-    /// The rc file holding the GPY block.
-    pub rc: PathBuf,
-    /// The file the rc block sources; `None` when the block is incomplete or
-    /// names no file GPY can resolve without the shell.
-    pub entry: Option<PathBuf>,
-    /// The rc file has a start marker but no complete block, so the shell is
-    /// not wired.
-    pub incomplete: bool,
-}
-
-/// The shell integrations `gpy setup` has wired for the current user: the
-/// shells whose rc file holds the GPY block.
-#[must_use]
-pub fn installed_integrations() -> Vec<InstalledIntegration> {
-    installed_integrations_in(&Environment::from_process())
-}
-
-/// [`installed_integrations`] under an explicit environment.
-pub(super) fn installed_integrations_in(env: &Environment) -> Vec<InstalledIntegration> {
-    let Ok(root) = env.data_root() else {
-        return Vec::new();
-    };
-    SHELLS
-        .into_iter()
-        .filter_map(|shell| {
-            let rc = rc_file_for(env, shell).ok()?;
-            let mut incomplete = false;
-            let entry = match block_state(&rc) {
-                BlockState::Missing => return None,
-                BlockState::Incomplete => {
-                    incomplete = true;
-                    None
-                }
-                BlockState::Present(body) => sourced_entry(&body, env.home.as_deref()),
-            };
-            let dir = entry.as_deref().map_or_else(
-                || shell_dir_for(&root, shell),
-                |sourced| tree_dir_of(shell, sourced),
-            );
-            let version = super::setup_refresh::stamped_version(&dir);
-            Some(InstalledIntegration {
-                shell,
-                dir,
-                version,
-                rc,
-                entry,
-                incomplete,
-            })
-        })
-        .collect()
-}
-
-/// The file an rc block body sources: the first `source "<path>"`, with a
-/// leading `$HOME/` or `${HOME}/` expanded to `home` as the shell would.
-/// `None` when the path holds any other expansion, which only the shell can
-/// resolve.
-fn sourced_entry(body: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let (_, after) = body.split_once("source \"")?;
-    let (path, _) = after.split_once('"')?;
-    let in_home = ["$HOME/", "${HOME}/"]
-        .into_iter()
-        .find_map(|prefix| path.strip_prefix(prefix));
-    let literal = in_home.unwrap_or(path);
-    if literal.contains(['$', '`']) {
-        return None;
-    }
-    in_home.map_or_else(
-        || Some(PathBuf::from(path)),
-        |rest| home.map(|dir| dir.join(rest)),
-    )
-}
-
-/// The shell tree a sourced `entry` file belongs to: Fish's entry sits in
-/// `conf.d/`, Zsh's and Bash's at the top.
-fn tree_dir_of(shell: Shell, entry: &Path) -> PathBuf {
-    let parent = entry.parent().unwrap_or(entry);
-    if shell == Shell::Fish {
-        parent.parent().unwrap_or(parent).to_path_buf()
-    } else {
-        parent.to_path_buf()
-    }
 }
 
 /// Choose the shell: the flag wins, then `GPY_SHELL`, then `$SHELL`.
@@ -463,34 +368,22 @@ fn install(
     env: &Environment,
     completions: &impl Fn(Shell) -> Result<Vec<u8>>,
 ) -> Result<Outcome> {
-    let config_home = env.config_home()?;
-    let root = install_root(env)?;
-    let mode = if is_in_place(source_root, &root) {
-        InstallMode::InPlace
-    } else {
-        InstallMode::Copy
-    };
+    let Destination {
+        root,
+        config_home,
+        mode,
+        ..
+    } = Destination::check(env, source_root, shell)?;
     let wired =
         |other: Shell| other == shell || rc_file_for(env, other).is_ok_and(|rc| has_block(&rc));
     let others: Vec<Shell> = SHELLS
         .into_iter()
         .filter(|&other| other != shell && source_root.join(other.as_str()).is_dir())
         .collect();
-    // Only the chosen shell's locations gate setup; the others are guarded as
-    // each is installed, and a refusal there is a warning.
-    if mode == InstallMode::Copy {
-        preflight(
-            &[shell],
-            shell == Shell::Fish,
-            source_root,
-            &root,
-            &config_home,
-        )?;
-    }
     // Held until the trees and plugins are in place; a concurrent post-upgrade
     // refresh skips meanwhile, and a second setup waits.
-    fs::create_dir_all(&root.0)
-        .map_err(|err| Error::io_context(format!("creating {}", root.0.display()), &err))?;
+    super::plugin_install::ensure_dir_chain(&root.0)?;
+    unshare_data_root(&root);
     let _lock = lock_install(&root, INSTALL_LOCK_WAIT)
         .map_err(|err| Error::io_context("waiting for another gpy setup to finish", &err))?;
     let shell_dir = install_files(
@@ -530,7 +423,7 @@ fn install(
         rc_file,
         rc_change,
         plugins_dir,
-        leftovers: leftover_trees(&config_home, &root.0),
+        leftovers: leftover_trees(env, &config_home, &root.0, shell),
     })
 }
 
@@ -557,31 +450,6 @@ pub(super) fn rc_file_for(env: &Environment, shell: Shell) -> Result<PathBuf> {
     })
 }
 
-/// The Fish rc block body sourcing the tree at `shell_dir`.
-pub(super) fn fish_rc_body(shell_dir: &Path) -> String {
-    format!(
-        "if status is-interactive\n    source \"{}\"\nend",
-        shell_dir.join("conf.d/gpy_init.fish").display()
-    )
-}
-
-/// `config.fish` block bodies releases before 0.9 wrote, which source the tree
-/// in `~/.config/fish/gpy` that `gpy setup` no longer keeps. Some carried a
-/// `# GPY Prompt Enhancement` comment as their first body line.
-pub(super) fn legacy_fish_rc_bodies(config_home: &Path) -> Vec<String> {
-    let old_init = config_home.join("fish/gpy/conf.d/gpy_init.fish");
-    let body = format!(
-        "if status is-interactive\n    source \"{}\"\nend",
-        old_init.display()
-    );
-    vec![format!("# GPY Prompt Enhancement\n{body}"), body]
-}
-
-/// The Zsh rc block body sourcing the tree at `shell_dir`.
-pub(super) fn zsh_rc_body(shell_dir: &Path) -> String {
-    format!("source \"{}\"", shell_dir.join("gpy.zsh").display())
-}
-
 /// Wire Fish: rc block in `config.fish`, the `fish_prompt` symlink, and
 /// retire the autoloaded loader of the pre-0.9 layout.
 fn wire_fish(
@@ -593,8 +461,8 @@ fn wire_fish(
     let change = ensure_and_report(
         &config,
         RC_BLOCK_HEADER,
-        &fish_rc_body(shell_dir),
-        &legacy_fish_rc_bodies(config_home),
+        &rc_body(Shell::Fish, shell_dir),
+        &repointable_bodies(Shell::Fish, &config, shell_dir, env, config_home),
         "so it loads the files in the data directory",
     )?;
     let fish_dir = config_home.join("fish");
@@ -608,9 +476,7 @@ fn wire_fish(
     Ok((config, change))
 }
 
-/// Wire Zsh: rc block in `$ZDOTDIR/.zshrc` or `~/.zshrc`. The block releases
-/// before 0.9 wrote, sourcing the tree in `~/.config/gpy/zsh` that `gpy setup`
-/// no longer keeps, is repointed.
+/// Wire Zsh: rc block in `$ZDOTDIR/.zshrc` or `~/.zshrc`.
 fn wire_zsh(
     env: &Environment,
     config_home: &Path,
@@ -620,15 +486,15 @@ fn wire_zsh(
     let change = ensure_and_report(
         &rc,
         RC_BLOCK_HEADER,
-        &zsh_rc_body(shell_dir),
-        &[zsh_rc_body(&config_home.join("gpy/zsh"))],
+        &rc_body(Shell::Zsh, shell_dir),
+        &repointable_bodies(Shell::Zsh, &rc, shell_dir, env, config_home),
         "so it loads the files in the data directory",
     )?;
     Ok((rc, change))
 }
 
 /// Run [`ensure_block`] on an rc file and report the outcome. Failing to
-/// rewrite an existing block is a warning, since the old block keeps working;
+/// rewrite an existing block is a warning, since everything else is installed;
 /// an incomplete block is a warning too, since the shell is not wired.
 pub(super) fn ensure_and_report(
     rc: &Path,
@@ -642,7 +508,7 @@ pub(super) fn ensure_and_report(
         Ok(change) => change,
         Err(err) if had_block => {
             eprintln!(
-                "warn: could not update the GPY block in {}: {err}; it still works with the old behaviour",
+                "warn: could not update the GPY block in {}: {err}; it was left as it is",
                 rc.display()
             );
             return Ok(BlockChange::Unchanged);
@@ -767,90 +633,5 @@ mod tests {
         assert!(check_sourceable(Path::new("/opt/a b/.config")).is_ok());
         assert!(check_sourceable(Path::new("/opt/$USER/.config")).is_err());
         assert!(check_sourceable(Path::new("/opt/a\"b")).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn installed_integrations_follow_the_path_the_rc_block_sources() {
-        let home = tempfile::tempdir().unwrap();
-        let elsewhere = home.path().join("elsewhere/zsh");
-        fs::write(
-            home.path().join(".zshrc"),
-            format!(
-                "# >>> gpy-init >>>\n# {RC_BLOCK_HEADER}\n{}\n# <<< gpy-init <<<\n",
-                zsh_rc_body(&elsewhere)
-            ),
-        )
-        .unwrap();
-        fs::write(
-            home.path().join(".bashrc"),
-            "# >>> gpy-init >>>\n# GPY shell integration\n",
-        )
-        .unwrap();
-        let env = Environment {
-            home: Some(home.path().to_path_buf()),
-            ..Environment::default()
-        };
-
-        let found = installed_integrations_in(&env);
-
-        let zsh = found.iter().find(|item| item.shell == Shell::Zsh).unwrap();
-        assert_eq!(
-            zsh.entry.as_deref(),
-            Some(elsewhere.join("gpy.zsh").as_path())
-        );
-        assert_eq!(zsh.dir, elsewhere);
-        assert!(!zsh.incomplete);
-        let bash = found.iter().find(|item| item.shell == Shell::Bash).unwrap();
-        assert!(bash.incomplete && bash.entry.is_none());
-        assert!(found.iter().all(|item| item.shell != Shell::Fish));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn installed_integrations_expand_home_in_the_sourced_path() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join(".local/share/gpy");
-        for (rc, body) in [
-            (".zshrc", "source \"$HOME/.local/share/gpy/zsh/gpy.zsh\""),
-            (
-                ".bashrc",
-                "source \"${HOME}/.local/share/gpy/bash/gpy.bash\"",
-            ),
-        ] {
-            fs::write(
-                home.path().join(rc),
-                format!("# >>> gpy-init >>>\n# {RC_BLOCK_HEADER}\n{body}\n# <<< gpy-init <<<\n"),
-            )
-            .unwrap();
-        }
-        let env = Environment {
-            home: Some(home.path().to_path_buf()),
-            ..Environment::default()
-        };
-
-        let found = installed_integrations_in(&env);
-
-        for (shell, entry) in [(Shell::Zsh, "zsh/gpy.zsh"), (Shell::Bash, "bash/gpy.bash")] {
-            let item = found.iter().find(|item| item.shell == shell).unwrap();
-            assert_eq!(item.entry, Some(root.join(entry)), "{shell}");
-            assert_eq!(item.dir, shell_dir_for(&DataRoot(root.clone()), shell));
-        }
-    }
-
-    #[test]
-    fn a_sourced_path_only_the_shell_can_expand_names_no_entry() {
-        let home = Path::new("/home/u");
-        for body in [
-            "source \"$XDG_DATA_HOME/gpy/zsh/gpy.zsh\"",
-            "source \"$HOMEDIR/gpy.zsh\"",
-            "source \"$HOME/$(whoami)/gpy.zsh\"",
-        ] {
-            assert_eq!(sourced_entry(body, Some(home)), None, "{body}");
-        }
-        assert_eq!(
-            sourced_entry("source \"/opt/gpy/zsh/gpy.zsh\"", Some(home)),
-            Some(PathBuf::from("/opt/gpy/zsh/gpy.zsh"))
-        );
     }
 }

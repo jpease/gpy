@@ -56,6 +56,9 @@ fi
 root="$HOME/.local/share/gpy-dev"
 export XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
 export XDG_RUNTIME_DIR="/tmp/gpy-dev-$USER"
+# Each of these outranks the XDG_* roots above: an inherited one would replace
+# the installed agent or edit the real config.
+unset GPY_AGENT_SOCKET_PATH GPY_CONFIG_PATH GPY_BUNDLED_PLUGIN_DIR
 if [ "$reset" = 1 ]; then
     rm -rf "$root" "$XDG_RUNTIME_DIR"
     # The worktrees went with $root; drop their registrations or a later --ref/--pr fails.

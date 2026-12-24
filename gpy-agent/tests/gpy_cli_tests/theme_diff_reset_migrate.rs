@@ -682,3 +682,45 @@ fn test_theme_migrate_removes_an_unset_list_it_emptied() {
     assert!(!migrated.contains("unset"), "{migrated}");
     assert!(migrated.contains("extends = \"starship\""), "{migrated}");
 }
+
+#[test]
+fn test_theme_migrate_leaves_a_current_crlf_theme_alone() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    let theme = "extends = \"default\"\r\n[segments.clock]\r\nshow_seconds = true\r\n";
+    let path = write_theme_file(&env, "win", theme);
+
+    let output = env
+        .run_gpy(&["theme", "migrate", "win"])
+        .expect("Failed to run gpy theme migrate");
+
+    output.assert_success("gpy theme migrate win");
+    assert!(
+        output.stdout.contains("Nothing to migrate"),
+        "{}",
+        output.stdout
+    );
+    assert_eq!(fs::read_to_string(&path).expect("read theme"), theme);
+    assert!(!env.themes_dir().join("win.toml.bak").exists());
+}
+
+#[test]
+fn test_theme_migrate_keeps_crlf_line_endings() {
+    let env = CliTestEnv::new().expect("Failed to create isolated CLI test environment");
+    let path = write_theme_file(
+        &env,
+        "win",
+        "extends = \"default\"\r\n[segments.hostname]\r\nformat = \"x\"\r\n",
+    );
+
+    env.run_gpy(&["theme", "migrate", "win"])
+        .expect("Failed to run gpy theme migrate")
+        .assert_success("gpy theme migrate win");
+
+    let written = fs::read_to_string(&path).expect("read theme");
+    assert!(!written.contains("format"), "{written:?}");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count(),
+        "{written:?}"
+    );
+}

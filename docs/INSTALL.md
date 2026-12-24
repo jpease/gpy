@@ -139,7 +139,7 @@ The installer:
    and configures your shell by adding a marked block to:
    - Fish: `~/.config/fish/config.fish`
    - Zsh: `${ZDOTDIR:-~}/.zshrc`
-   - Bash: `~/.bashrc` (created if missing). If your login file (the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile`) does not already load `~/.bashrc` with an uncommented `.` or `source` line, a small loader block is added to it; if none exists, `~/.profile` is created
+   - Bash: `~/.bashrc` (created if missing). If your login file (the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile`) does not already load `~/.bashrc` with an uncommented `.` or `source` line, a small loader block is added to it (it does nothing while `~/.bashrc` is already being read, so a `~/.bashrc` that sources the login file is safe); if none exists, `~/.profile` is created
 5. **Starts the agent** (if not already running)
 
 The one-line installer fetches over HTTPS only (TLS 1.2 or newer, pinned in
@@ -331,7 +331,10 @@ It:
    `~/.local/share/gpy`; only an absolute `XDG_DATA_HOME` counts), the location
    the curl installer uses, so the two installers are interchangeable and
    `gpy uninstall` removes either. Your `config.toml`, themes, palettes and
-   plugins stay in `$XDG_CONFIG_HOME/gpy`.
+   plugins stay in `$XDG_CONFIG_HOME/gpy`. Whatever your umask, the data root,
+   `plugins/` and any parent directory setup creates are not writable by your
+   group or others, since GPY refuses a plugin that another user could replace;
+   parents that already exist keep their modes.
 2. Writes the `gpy` tab completions, generated from the binary you run, for the
    shell you chose and for every other shell whose rc file already has the GPY
    block.
@@ -340,9 +343,12 @@ It:
    it is not already there. For Fish it also links `fish_prompt`, moving any
    existing one aside, and retires an older `conf.d/gpy_init.fish` (a link is
    removed; any other file moves to `gpy_init.fish.backup.<stamp>`). Setup
-   prints `rm -rf '<dir>'` lines for old trees it no longer uses
-   (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`), and
-   `gpy uninstall` removes them too. A start marker with no matching end (an
+   prints `rm -rf '<dir>'` lines for old trees that no shell's GPY startup
+   wiring loads any more (`~/.config/fish/gpy`,
+   `~/.config/gpy/{bash,zsh,bundled-plugins}`). It lists a tree another shell
+   still loads, or may load through an edited, incomplete or unreadable startup
+   file, apart as one to keep, with what to do next: usually
+   `gpy setup --shell <shell>`. `gpy uninstall` removes them all. A start marker with no matching end (an
    incomplete block) is left alone and reported on stderr; setup still
    finishes every other step, then exits `5` because the shell does not load
    GPY. Delete the lines from `# >>> gpy-init >>>` that GPY added and run
@@ -350,8 +356,11 @@ It:
    the install, start the agent, and end with a line saying GPY is not active
    in the rc file. The Bash block loads GPY only in interactive shells. Setup
    rewrites an unedited block or Bash loader from an earlier release to the
-   current text, including a block that sources one of the old trees above; a
-   block whose text differs is left as it is.
+   current text. That repoints a block that sources one of the old trees above,
+   a tree that no longer exists (the home directory moved), or a tree another
+   `gpy setup` installed (`XDG_DATA_HOME` changed). A block whose text differs,
+   or that sources any other tree, such as a checkout, is left as it is; when
+   the file it sources is missing, setup warns on stderr.
 4. Moves a theme file in `~/.config/gpy/themes/` that is an unedited copy of a
    builtin theme as released up to 0.7.1 (`default.toml`, `text.toml`,
    `starship.toml`, byte for byte) to `<name>.toml.bak`, so the builtin and its
@@ -606,6 +615,8 @@ Zsh, Bash), cleans the `gpy-init` block from all supported startup files
 (`~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `${ZDOTDIR:-~}/.zshrc`, `~/.zshrc`, and `~/.config/fish/config.fish`), and
 removes the cache and runtime directories. Startup files are restored
 byte-for-byte (a startup file `gpy setup` created is removed once it is empty).
+A startup file that is a symlink keeps its link: the file it points to is
+cleaned, or removed when setup created it.
 Your configuration directory (`~/.config/gpy`: `config.toml`, themes, palettes,
 plugins) is kept unless you pass `--purge-config`; without it, the directory is removed
 only when nothing is left in it. `gpy uninstall` stops the agent first; if it does not

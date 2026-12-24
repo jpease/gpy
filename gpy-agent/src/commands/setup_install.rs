@@ -9,7 +9,9 @@
 //! the source, so setup can never delete the files it installs from.
 
 use super::output;
-use super::setup::{DataRoot, Environment, VERSION_STAMP, check_sourceable, shell_dir_for};
+use super::setup::{
+    DataRoot, Environment, VERSION_STAMP, check_sourceable, is_in_place, shell_dir_for,
+};
 use crate::shell::Shell;
 use crate::{Error, Result};
 use std::ffi::OsString;
@@ -195,28 +197,65 @@ fn resolve_existing_prefix(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Validate every location a copying `setup` will write against
-/// `source_root`, before any of them is touched: the data-root tree of each
-/// shell in `shells`, the bundled plugins, and Fish's merged completion file
-/// when `fish_completions` is set.
+/// Where a setup of one shell writes, and how: decided and checked by
+/// [`Destination::check`] before anything is touched.
+pub(super) struct Destination {
+    pub(super) root: DataRoot,
+    pub(super) config_home: PathBuf,
+    pub(super) mode: InstallMode,
+    /// Where `shell`'s tree goes.
+    pub(super) shell_dir: PathBuf,
+}
+
+impl Destination {
+    /// Resolve where setting up `shell` from `source_root` installs and check
+    /// every location it cannot do without. `gpy setup --check` stops after
+    /// this, so it only reads.
+    ///
+    /// Only the chosen shell's locations count; the other shells' are guarded
+    /// as each is installed, where a refusal is a warning.
+    ///
+    /// # Errors
+    /// Fails without a home directory, when the data and config roots overlap,
+    /// when an rc file cannot safely source `shell`'s tree, or when a copy
+    /// would be refused (see [`preflight`]).
+    pub(super) fn check(env: &Environment, source_root: &Path, shell: Shell) -> Result<Self> {
+        let config_home = env.config_home()?;
+        let root = install_root(env)?;
+        let shell_dir = shell_dir_for(&root, shell);
+        check_sourceable(&shell_dir)?;
+        let mode = if is_in_place(source_root, &root) {
+            InstallMode::InPlace
+        } else {
+            preflight(shell, source_root, &root, &config_home)?;
+            InstallMode::Copy
+        };
+        Ok(Self {
+            root,
+            config_home,
+            mode,
+            shell_dir,
+        })
+    }
+}
+
+/// Validate every location a copying setup of `shell` must write against
+/// `source_root`: the shell's data-root tree, the bundled plugins, and for
+/// Fish the merged completion file.
 ///
 /// # Errors
-/// Fails when an install location aliases or overlaps the source.
-pub(super) fn preflight(
-    shells: &[Shell],
-    fish_completions: bool,
-    source_root: &Path,
-    root: &DataRoot,
-    config_home: &Path,
-) -> Result<()> {
-    for &shell in shells {
-        guard(source_root, &shell_dir_for(root, shell))?;
-    }
-    if fish_completions {
-        guard(source_root, &fish_completions_dir(config_home))?;
+/// Fails when an install location aliases or overlaps the source or exists as
+/// something other than a directory, or the bundled plugin root is a symlink.
+fn preflight(shell: Shell, source_root: &Path, root: &DataRoot, config_home: &Path) -> Result<()> {
+    let mut targets = vec![guard(source_root, &shell_dir_for(root, shell))?];
+    if shell == Shell::Fish {
+        targets.push(guard(source_root, &fish_completions_dir(config_home))?);
     }
     if source_root.join(BUNDLED_PLUGINS_SOURCE).is_dir() {
-        guard_replace(source_root, &plugins_target(root))?;
+        targets.push(guard_replace(source_root, &plugins_target(root))?);
+    }
+    for target in &targets {
+        is_existing_dir(target)?;
     }
     Ok(())
 }
@@ -410,21 +449,27 @@ enum Swap {
     Whole,
 }
 
+/// Whether the resolved install location `live` exists.
+///
+/// # Errors
+/// Fails when it is not a directory, or cannot be inspected.
+fn is_existing_dir(live: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(live) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(io_at("inspect", live)(err)),
+        Ok(meta) if !meta.is_dir() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} exists and is not a directory", live.display()),
+        )),
+        Ok(_) => Ok(true),
+    }
+}
+
 /// Move the stage into `live`. The version stamp goes in last, so an
 /// interrupted swap is not stamped current.
 fn swap(mode: Swap, stage: &Path, live: &Path, backup: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(live) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return fs::rename(stage, live).map_err(io_at("install", live));
-        }
-        Err(err) => return Err(io_at("inspect", live)(err)),
-        Ok(meta) if !meta.is_dir() => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{} exists and is not a directory", live.display()),
-            ));
-        }
-        Ok(_) => {}
+    if !is_existing_dir(live)? {
+        return fs::rename(stage, live).map_err(io_at("install", live));
     }
     let steps = match mode {
         Swap::Whole => vec![Step::new(
@@ -694,20 +739,24 @@ pub(super) fn install_bundled_plugins(
     Ok(Some(target))
 }
 
+/// Clear the group and world write bits of the data root itself: GPY refuses a
+/// plugin below a directory others can write to. Its parents keep their modes;
+/// `gpy doctor` names one that is the problem. A failure is a warning, as the
+/// shells work without the bundled plugins.
+pub(super) fn unshare_data_root(root: &DataRoot) {
+    let cleared = fs::canonicalize(&root.0)
+        .map_err(io_at("resolve", &root.0))
+        .and_then(|real| clear_shared_write_of(&real));
+    if let Err(err) = cleared {
+        output::warn(format_args!(
+            "{err}; bundled plugins may not load while others can write to it"
+        ));
+    }
+}
+
 /// Clear the group and world write bits of `path` and everything below it.
-#[cfg(unix)]
 fn clear_shared_write(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::symlink_metadata(path).map_err(io_at("inspect", path))?;
-    if metadata.file_type().is_symlink() {
-        return Ok(());
-    }
-    let mode = metadata.permissions().mode();
-    if mode & 0o022 != 0 {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))
-            .map_err(io_at("change permissions of", path))?;
-    }
-    if metadata.is_dir() {
+    if clear_shared_write_of(path)?.is_dir() {
         for entry in fs::read_dir(path).map_err(io_at("list", path))? {
             clear_shared_write(&entry.map_err(io_at("list", path))?.path())?;
         }
@@ -715,7 +764,22 @@ fn clear_shared_write(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Clear the group and world write bits of `path` alone, unless it is a
+/// symlink, and return its metadata from before.
+#[cfg(unix)]
+fn clear_shared_write_of(path: &Path) -> io::Result<fs::Metadata> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::symlink_metadata(path).map_err(io_at("inspect", path))?;
+    let mode = metadata.permissions().mode();
+    if !metadata.file_type().is_symlink() && mode & 0o022 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))
+            .map_err(io_at("change permissions of", path))?;
+    }
+    Ok(metadata)
+}
+
+/// Only Unix has these mode bits.
 #[cfg(not(unix))]
-fn clear_shared_write(_path: &Path) -> io::Result<()> {
-    Ok(())
+fn clear_shared_write_of(path: &Path) -> io::Result<fs::Metadata> {
+    fs::symlink_metadata(path).map_err(io_at("inspect", path))
 }

@@ -70,7 +70,7 @@ fn typed_failure(prefix: &[&str], name: &str, value: &toml::Value) -> Option<Fai
         let failure = deserialize_typed(name, toml::Value::Table(single))?;
         let key_path = child(&path, key);
         if name == "language"
-            && let Some(map) = language_map(key)
+            && let Some(map) = LanguageMap::from_key(key)
             && let Some(entries) = item.as_table()
             && let Some(entry) = entries.iter().find_map(|(entry_key, entry_value)| {
                 map_entry_failure(map, entry_value)
@@ -97,17 +97,6 @@ fn deserialize_typed(name: &str, value: toml::Value) -> Option<toml::de::Error> 
         "ui" => value.try_into::<UiTheme>().err(),
         _ => None,
     }
-}
-
-/// The language map a `[segments.language]` key names, if it names one.
-fn language_map(key: &str) -> Option<LanguageMap> {
-    [
-        LanguageMap::Overrides,
-        LanguageMap::Symbols,
-        LanguageMap::Styles,
-    ]
-    .into_iter()
-    .find(|map| map.key() == key)
 }
 
 /// Why `value` fails as an entry of the language map `map`.

@@ -298,6 +298,33 @@ mod tests {
         }
     }
 
+    /// The content scan must recognise every source extension that marker
+    /// detection does. `csproj` and `sln` name project files, not sources.
+    #[test]
+    fn every_marker_extension_names_its_language() {
+        use crate::language::detector::normalize_language_name;
+        use crate::language::metadata::LANGUAGES;
+
+        let missing: Vec<&str> = LANGUAGES
+            .iter()
+            .flat_map(|language| {
+                language
+                    .marker_extensions
+                    .iter()
+                    .filter(|extension| !["csproj", "sln"].contains(*extension))
+                    .filter(|extension| {
+                        !Language::from_path(Path::new(&format!("x.{extension}")))
+                            .iter()
+                            .any(|found| {
+                                normalize_language_name(found.name()) == language.canonical
+                            })
+                    })
+            })
+            .copied()
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
+    }
+
     #[test]
     fn pick_prefers_shebang_then_heuristics_then_priority() {
         let header = Language::from_path(Path::new("x.h"));
@@ -307,6 +334,23 @@ mod tests {
         assert_eq!(pick("#include <vector>\n"), Some("C++"));
         assert_eq!(pick("int x;\n"), Some("C"), "priority 75 breaks the tie");
         assert_eq!(pick("#!/usr/bin/env python3\n"), Some("Python"));
+    }
+
+    #[test]
+    fn content_tells_objective_c_and_fsharp_from_languages_sharing_their_extensions() {
+        for (file, contents, language) in [
+            ("x.m", "@implementation A\n", "Objective-C"),
+            ("x.m", "#import <Foundation/Foundation.h>\n", "Objective-C"),
+            ("x.m", "f[x_] := x^2\n", "Wolfram"),
+            ("x.fs", "module Program\nlet add x y = x + y\n", "F#"),
+            ("x.fs", ": square dup * ;\n", "Forth"),
+            ("x.h", "@interface A\n@end\n", "Objective-C"),
+            ("x.h", "/**\n @class Foo\n */\nint x;\n", "C"),
+        ] {
+            let candidates = Language::from_path(Path::new(file));
+            let picked = Language::pick(&candidates, contents.as_bytes()).map(Language::name);
+            assert_eq!(picked, Some(language), "{file}: {contents:?}");
+        }
     }
 
     #[test]

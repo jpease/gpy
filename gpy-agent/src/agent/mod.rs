@@ -120,8 +120,9 @@ async fn run_reconcile_scan<R, F>(
 
 /// Prune dead clients from `registry` and unregister them from the watcher,
 /// then release repos left without clients for longer than the watcher's
-/// teardown grace; returns the pruned PIDs. The watcher `Arc` is cloned out of
-/// the slot so the slot lock is not held across watcher calls.
+/// teardown grace and, off this thread, re-arm repos whose directories were
+/// replaced; returns the pruned PIDs. The watcher `Arc` is cloned out of the
+/// slot so the slot lock is not held across watcher calls.
 fn prune_dead_clients(registry: &ClientDirectory, watcher_slot: &SharedWatcherSlot) -> Vec<u32> {
     let mut pruned_pids = registry.prune_dead_clients();
 
@@ -141,6 +142,8 @@ fn prune_dead_clients(registry: &ClientDirectory, watcher_slot: &SharedWatcherSl
             }
         }
         watcher.release_idle_repos();
+        // Arming walks the tree, and this runs on the event loop.
+        crate::ipc::handlers::spawn_detached(move || watcher.rearm_replaced_repos());
     }
 
     if !pruned_pids.is_empty() {

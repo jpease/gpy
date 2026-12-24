@@ -25,10 +25,12 @@ Use `gpy plugin new` to scaffold the directory structure and starter files:
 gpy plugin new acme-tools --segment acme-status
 ```
 
-This creates:
+This creates the plugin in your plugins directory,
+`$XDG_CONFIG_HOME/gpy/plugins/` (default `~/.config/gpy/plugins/`), where GPY
+discovers it at once. Edit the files there:
 
 ```text
-acme-tools/
+~/.config/gpy/plugins/acme-tools/
 ├── plugin.toml
 ├── segments/
 │   └── acme-status.toml
@@ -105,11 +107,10 @@ Script segments run under strict ownership and permissions requirements to ensur
 
 See [Trust](plugins.md#trust) for the full trust model.
 
-Use `gpy plugin install` to copy the plugin to `$XDG_CONFIG_HOME/gpy/plugins/` with the appropriate file modes and permissions:
-
-```bash
-gpy plugin install acme-tools/
-```
+A scaffolded plugin is already in place, so there is nothing to install. For a
+plugin kept elsewhere, such as a repository cloned to `~/src/acme-tools`,
+`gpy plugin install ~/src/acme-tools` copies it into your plugins directory with
+file modes that pass these checks.
 
 ## Validation and Discovery
 
@@ -142,7 +143,15 @@ gpy config get ui.enabled_segments
 
 ## Styling in Themes
 
-Define styling for your segment in your theme file (`~/.config/gpy/themes/<theme>.toml`):
+Style your segment in a theme of your own. Create one that extends the default
+theme, and switch to it:
+
+```bash
+gpy theme new acme
+gpy theme use acme
+```
+
+Then add a section for the segment to `~/.config/gpy/themes/acme.toml`:
 
 ```toml
 [segments.acme-status]
@@ -151,7 +160,8 @@ bg_color = "#1d3557"
 text_color = "#f1faee"
 ```
 
-For variants emitted on line 2 (e.g. `active`), define variant styles:
+For variants emitted on line 2 (e.g. `active`), add variant styles to that
+section:
 
 ```toml
 [segments.acme-status]
@@ -162,11 +172,10 @@ active_bg_color = "#457b9d"
 active_text_color = "#ffffff"
 ```
 
-Validate and apply the theme:
+Validate the theme; the next prompt draws with it:
 
 ```bash
 gpy theme validate
-gpy theme use <theme>
 ```
 
 For full theme documentation, see [Create a Theme](create-theme.md).

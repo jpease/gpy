@@ -79,6 +79,8 @@ icon = "󰑧"
 icon = "⏱"
 ```
 
+A duration `format` has two variables of its own: `$symbol`, this icon, and `$duration`, the elapsed time.
+
 **Recolor a segment's background:**
 
 ```toml
@@ -130,7 +132,7 @@ Like `clock`, `directory`, `duration`, `git` and `language`, `status` is drawn b
 format = "([$sep_open](fg:$bg bg:default))[ $symbol]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
 ```
 
-`$symbol` is the segment's icon (for `status`, its `ok_icon`/`fail_icon`, or `✔`/`✖` when unset). It is written as-is, so give an icon its own trailing space (`icon = "🌐 "`) and a missing icon leaves no gap; the same holds for a `<variant>_icon` such as `ssh_icon`. `$style` and `$bg` come from the segment's `text_color` and `bg_color` (for `status`, from `ok_*` or `fail_*` according to the previous command's exit status), and `$sep_open` is left out on the first pill in the prompt. A theme without a `format` for `status` still renders: the shell draws a plain pill, with the same single leading space. The shell draws that pill too whenever the agent gives no reply (down, disabled, or an older agent answering with an error), so the pill never disappears. The plain pill always puts a space between the icon and the text, so an icon without a trailing space looks different there.
+`$symbol` is the segment's icon (for `status`, its `ok_icon`/`fail_icon`, or `✔`/`✖` when unset). It is written as-is, so give an icon its own trailing space (`icon = "🌐 "`) and a missing icon leaves no gap; the same holds for a `<variant>_icon` such as `ssh_icon`. The shipped `duration` and `git` formats add that space themselves (`($symbol )`), so a duration `icon` needs none. `$style` and `$bg` come from the segment's `text_color` and `bg_color` (for `status`, from `ok_*` or `fail_*` according to the previous command's exit status), and `$sep_open` is left out on the first pill in the prompt. A theme without a `format` for `status` still renders: the shell draws a plain pill, with the same single leading space. The plain pill is drawn too when the `format` fails to render (a warning names the error), so a broken template never hides the exit status. A `format` that renders to nothing hides the segment, and its neighbours close up: `format = "([ $symbol]($style))"` with `ok_icon = ""` draws no pill after a successful command and the failure pill after a failed one. The same holds for `clock`. The plain pill always puts a space between the icon and the text, so an icon without a trailing space looks different there.
 
 > A related trap: `config.toml` has no `ui.delimiter_style`/`ui.delimiters` keys. Segment separators are theme-only — edit the theme file's `[ui.segment_open]` / `[ui.segment_close]` tables or a segment's own `format` string instead — see [Configuration Examples: Build a powerline-style prompt](configuration-examples.md#goal-build-a-powerline-style-prompt) for a worked example.
 
@@ -148,9 +150,10 @@ gpy theme use mytheme
 - a `[segments.<id>]` section that no built-in segment, bundled plugin (`username`, `hostname`) or installed plugin provides (usually a typo such as `[segments.gitt]`);
 - a `[segments.language]` colour key that is not `<lang>_bg_color` or `<lang>_text_color` (`rust_bgcolor` is ignored);
 - an enabled `directory`, `duration`, `git` or `language` segment with no `format`, which renders nothing (for example after `unset = ["segments.git.format"]`);
+- a segment color key naming a color the active palette lacks, such as `bg_color = "orange"` with a palette that has no `orange`: the segment cannot be drawn with it (for a Git state or language color, only in that state or for that language);
 - a control character in a git icon override (`staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon`, `stash_icon`), which is removed when the segment is drawn.
 
-`gpy palette use` checks the active theme's segment templates against the new palette and warns about each segment that would render empty, then switches anyway.
+`gpy palette use` checks the active theme's segment templates and color keys against the new palette and warns about each segment it cannot draw, then switches anyway.
 
 ---
 
@@ -207,7 +210,7 @@ gpy palette import <scheme.yaml> [--name <name>] [--force]
 ```
 
 - `<scheme.yaml>` — a base16 or base24 scheme file. GPY's parser accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `palette:` block of `baseNN: "hex"` entries) and the legacy flat layout (`scheme:`/`name:` plus top-level `baseNN:` keys). `base00`–`base0F` cover base16; base24 adds `base10`–`base17`.
-- `--name <name>` — overrides the palette name. If omitted, GPY uses the scheme's `slug` field when present, else its `name`/`scheme` field (falling back to `imported` if the scheme declares none). The result is lowercased and runs of characters that are not letters or digits become a single `-`; non-ASCII letters are kept (`Rosé Pine` without a slug becomes `rosé-pine`).
+- `--name <name>` — overrides the palette name. If omitted, GPY uses the scheme's `slug` field when present, else its `name`/`scheme` field (falling back to `imported` if the scheme declares none). The result is lowercased: accented Latin letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every other run of characters outside ASCII letters and digits becomes one `-`, and a name with nothing left needs `--name`.
 - `--force` — overwrite an existing palette of the same name; without it, the import errors if the destination already exists.
 
 The imported palette is written to `~/.config/gpy/palettes/<name>.toml`. Activate it the same way as any built-in palette:
@@ -296,6 +299,7 @@ Every key a theme accepts under `[ui]`. These are theme keys, not `config.toml` 
 |---|---|---|
 | `two_line` | bool | Puts the prompt character on its own line below the other segments. |
 | `add_newline` | bool | Prints a blank line before each prompt. |
+| `nerd_font_defaults` | bool | Default `true`. `false` leaves out the icons GPY draws from a Nerd Font on its own: the branch glyph and the built-in language icons (a language then shows its name). Icons set in the theme, `[git.icons]` or `[language.icons]` are drawn either way. `text` sets it to `false`. |
 | `root_prompt_icon` | string | Prompt symbol shown when running as root. |
 | `root_prompt_color` | color | Color of the root prompt symbol. |
 | `prompt_open`, `prompt_close` | glyph table | Delimiters drawn at the start and end of the whole prompt; each takes `fg`/`bg` colors (`[ui.prompt_open]`, `[ui.prompt_close]`). |

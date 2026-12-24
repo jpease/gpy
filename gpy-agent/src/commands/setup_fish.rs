@@ -1,9 +1,6 @@
-//! Fish-specific wiring for `gpy setup`: the `fish_prompt` link, the loader
-//! an older layout left in `conf.d`, and the old directories to report.
-//!
-//! Releases before 0.9 kept the Fish tree in `~/.config/fish/gpy` and the Bash,
-//! Zsh and bundled-plugin trees in `~/.config/gpy`; they autoloaded Fish through
-//! `~/.config/fish/conf.d/gpy_init.fish`.
+//! Fish-specific wiring for `gpy setup`: the `fish_prompt` link, and the
+//! `~/.config/fish/conf.d/gpy_init.fish` loader through which releases before
+//! 0.9 autoloaded the tree in `~/.config/fish/gpy`.
 
 use crate::commands::output;
 use crate::{Error, Result};
@@ -17,44 +14,6 @@ const LOADER: &str = "gpy_init.fish";
 fn io_error(action: &str, path: &Path) -> impl Fn(std::io::Error) -> Error {
     let context = format!("{action} {}", path.display());
     move |err| Error::io_context(&context, &err)
-}
-
-/// Directories a release before 0.9 installed that `gpy setup` no longer
-/// uses, minus anything inside the current data root.
-pub(super) fn legacy_trees(config_home: &Path, data_root: &Path) -> Vec<PathBuf> {
-    let config_gpy = config_home.join("gpy");
-    [
-        config_home.join("fish").join("gpy"),
-        config_gpy.join("bash"),
-        config_gpy.join("zsh"),
-        config_gpy.join("bundled-plugins"),
-    ]
-    .into_iter()
-    .filter(|dir| !dir.starts_with(data_root) && !data_root.starts_with(dir))
-    .collect()
-}
-
-/// The [`legacy_trees`] that exist on disk.
-pub(super) fn leftover_trees(config_home: &Path, data_root: &Path) -> Vec<PathBuf> {
-    legacy_trees(config_home, data_root)
-        .into_iter()
-        .filter(|dir| dir.symlink_metadata().is_ok())
-        .collect()
-}
-
-/// Tell the user which old directories are left and how to delete them.
-pub(super) fn report_leftovers(leftovers: &[PathBuf]) {
-    if leftovers.is_empty() {
-        return;
-    }
-    output::blank();
-    output::plain(
-        "These directories belong to an older GPY layout and are no longer used. \
-         After restarting your shells, remove them:",
-    );
-    for dir in leftovers {
-        output::plain(format_args!("  rm -rf {}", super::utils::shell_quote(dir)));
-    }
 }
 
 /// Move `path` to `<path>.backup.<stamp>` and return the new name.
@@ -72,12 +31,17 @@ fn move_aside(path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
+/// The `conf.d` file through which releases before 0.9 autoloaded Fish.
+pub(super) fn old_loader(config_home: &Path) -> PathBuf {
+    config_home.join("fish").join("conf.d").join(LOADER)
+}
+
 /// Retire the autoloaded `conf.d/gpy_init.fish` of the old layout. Fish runs
 /// `conf.d` before `config.fish`, so it would keep loading the old tree next
 /// to the new rc block, and stop GPY once that tree is deleted. A link to a
 /// `gpy_init.fish` is GPY's and is removed; anything else is moved aside.
 pub(super) fn retire_fish_loader(config_home: &Path) -> Result<()> {
-    let loader = config_home.join("fish").join("conf.d").join(LOADER);
+    let loader = old_loader(config_home);
     if loader.symlink_metadata().is_err() {
         return Ok(());
     }
@@ -357,23 +321,5 @@ mod tests {
         retire_fish_loader(dir.path()).unwrap();
         assert!(loader.symlink_metadata().is_err());
         assert!(old_tree.join(LOADER).exists());
-    }
-
-    #[test]
-    fn leftover_trees_lists_only_existing_old_directories_outside_the_data_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_home = dir.path().join("config");
-        let data_root = dir.path().join("data/gpy");
-        fs::create_dir_all(config_home.join("fish/gpy")).unwrap();
-        fs::create_dir_all(config_home.join("gpy/zsh")).unwrap();
-        assert_eq!(
-            leftover_trees(&config_home, &data_root),
-            vec![config_home.join("fish/gpy"), config_home.join("gpy/zsh")]
-        );
-        // A data root that is the old config directory owns those trees.
-        assert_eq!(
-            leftover_trees(&config_home, &config_home.join("gpy")),
-            vec![config_home.join("fish/gpy")]
-        );
     }
 }

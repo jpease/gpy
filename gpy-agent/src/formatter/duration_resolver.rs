@@ -36,6 +36,19 @@ impl<'a> DurationResolver<'a> {
         }
     }
 
+    /// `$symbol`: the theme's `icon` as written; `None` when it is unset or
+    /// empty, or private-use text with `ui.show_icons = false`.
+    fn symbol(&self) -> Option<String> {
+        self.theme
+            .segments
+            .duration
+            .icon
+            .as_deref()
+            .and_then(|icon| self.chrome.glyphs().icon(icon))
+            .filter(|icon| !icon.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Format milliseconds, e.g. `3_661_500` → `"1h 1m 1.500s"` (humanized: `"1h 1m 1s"`).
     fn format_duration(&self) -> String {
         let total = self.duration_ms;
@@ -66,6 +79,7 @@ impl VariableResolver for DurationResolver<'_> {
     fn resolve(&self, name: &str) -> Option<String> {
         match name {
             "duration" => Some(self.format_duration()),
+            "symbol" => self.symbol(),
             _ => self.chrome.resolve(name),
         }
     }
@@ -76,6 +90,7 @@ mod tests {
 
     use super::DurationResolver;
     use crate::config::Config;
+    use crate::config::types::Icon;
     use crate::formatter::{IsFirst, IsLast, SegmentPosition};
     use crate::template::VariableResolver;
     use crate::theme::ThemeConfig;
@@ -180,6 +195,32 @@ mod tests {
         let style = res.resolve("style").expect("style present");
         assert!(style.starts_with("fg:"), "got {style}");
         assert!(style.contains("bg:"), "got {style}");
+    }
+
+    /// `$symbol` for the theme icon `icon`, with `ui.show_icons = show_icons`.
+    fn symbol(icon: Option<&str>, show_icons: bool) -> Option<String> {
+        let mut thr = theme();
+        thr.segments.duration.icon = icon.map(|text| Icon::new(text).unwrap());
+        let mut config = Config::default();
+        config.ui.show_icons = show_icons;
+        DurationResolver::new(1000_u64, &config, &thr, SegmentPosition::MIDDLE).resolve("symbol")
+    }
+
+    #[test]
+    fn symbol_is_the_theme_icon_as_written() {
+        assert_eq!(symbol(Some("ICON "), true).as_deref(), Some("ICON "));
+        assert_eq!(
+            symbol(Some("\u{f0467}"), true).as_deref(),
+            Some("\u{f0467}")
+        );
+        assert_eq!(symbol(None, true), None);
+        assert_eq!(symbol(Some(""), true), None);
+    }
+
+    #[test]
+    fn symbol_with_icons_off_drops_only_private_use_text() {
+        assert_eq!(symbol(Some("\u{f0467}"), false), None);
+        assert_eq!(symbol(Some("⏱"), false).as_deref(), Some("⏱"));
     }
 
     #[test]

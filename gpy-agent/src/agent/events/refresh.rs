@@ -166,6 +166,15 @@ pub(super) fn git_refresh_required(
         || old_ci_hosts != new_ci_hosts
 }
 
+/// Whether a `[git]` change alters what a scan stores, so that only a new scan
+/// applies it: the counts are clamped, and the stash read, while scanning.
+pub(super) const fn git_rescan_required(
+    old: &crate::config::GitSettings,
+    new: &crate::config::GitSettings,
+) -> bool {
+    old.max_ahead_behind != new.max_ahead_behind || old.stash_enabled != new.stash_enabled
+}
+
 /// Detection-time fields (`cache_ttl_hours`, `detection_mode`) are excluded:
 /// they render nothing themselves. A `detection_mode` change re-detects
 /// instead (`handle_config_reload`), and rings only for entries that change.

@@ -1,6 +1,6 @@
 //! Best-effort removal of cache files: the age sweep (at startup and hourly in
 //! the agent), the restart clear of unrefreshable entries, one repository's
-//! git caches, and every repository's but a kept set.
+//! git caches, and every entry but a kept set.
 
 use super::key::{CACHE_KEY_CHUNK_BYTES, cache_key_path, split_key_path};
 use super::name::parse_cache_file_name;
@@ -138,23 +138,16 @@ pub(super) fn remove_git_files(cache_dir: &Path, key: &str) {
     }
 }
 
-/// Delete every git cache file under `cache_dir` except the files at `keep`.
-pub(super) fn remove_git_files_except(cache_dir: &Path, keep: &HashSet<PathBuf>) {
+/// Delete every cache file under `cache_dir` except the files at `keep`.
+pub(super) fn remove_entries_except(cache_dir: &Path, keep: &HashSet<PathBuf>) {
     walk(cache_dir, &mut |entry| {
         let file_name = entry.file_name();
         let path = entry.path();
-        if file_name
-            .to_str()
-            .and_then(parse_cache_file_name)
-            .is_some_and(|name| name.kind.is_git())
+        if file_name.to_str().and_then(parse_cache_file_name).is_some()
             && !keep.contains(&path)
             && let Err(e) = std::fs::remove_file(&path)
         {
-            debug_log!(
-                "cache",
-                "Could not remove git cache {}: {e}",
-                path.display()
-            );
+            debug_log!("cache", "Could not remove cache {}: {e}", path.display());
         }
     });
 }
@@ -190,10 +183,10 @@ mod tests {
         );
     }
 
-    /// Git files are kept or deleted file by file, in chunk directories too,
-    /// and language entries are left alone.
+    /// Entries are kept or deleted file by file, whatever their kind, in chunk
+    /// directories too.
     #[test]
-    fn remove_git_files_except_keeps_only_the_kept_files() {
+    fn remove_entries_except_keeps_only_the_kept_files() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let long = |tail: &str| format!("{}{tail}", "k".repeat(CACHE_KEY_CHUNK_BYTES * 2));
         let entry = |key: &str, variant: &str| {
@@ -204,19 +197,25 @@ mod tests {
             std::fs::write(&path, "x").expect("write entry");
             path
         };
-        let kept = [entry("short", "git"), entry(&long("a"), "git_bg")];
+        let kept = [
+            entry("short", "git"),
+            entry("short", "lang"),
+            entry(&long("a"), "git_bg"),
+            entry(&long("a"), "lang"),
+        ];
         let deleted = [
             entry("short", "git_last"),
             entry("other", "git_last"),
+            entry("other", "lang"),
+            entry(&long("b"), "lang"),
             entry(&long("a"), "git"),
             entry(&long("b"), "git"),
         ];
-        let language = entry("other", "lang");
 
         let keep = kept.iter().cloned().collect();
-        super::remove_git_files_except(dir.path(), &keep);
+        super::remove_entries_except(dir.path(), &keep);
 
-        for path in kept.iter().chain([&language]) {
+        for path in &kept {
             assert!(path.exists(), "{} must survive", path.display());
         }
         for path in &deleted {

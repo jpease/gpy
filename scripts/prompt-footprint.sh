@@ -17,7 +17,7 @@ done
 bench_load_budgets SIZE_MAX=.budgets.prompt_binary_size.max_bytes INSTRUCTIONS_MAX=.budgets.prompt_instructions.max_instructions
 if [[ -z "$binary" ]]; then
   (cd "$PROJECT_ROOT/gpy-agent" && cargo build --release --locked --bin gpy)
-  binary="$PROJECT_ROOT/gpy-agent/target/release/gpy"
+  binary="$(bench_target_dir "$PROJECT_ROOT/gpy-agent")/release/gpy"
 fi
 [[ -x "$binary" ]] || bench_die "Not an executable: $binary"
 binary="$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")"

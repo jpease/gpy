@@ -86,6 +86,37 @@ fn rescan_overflow_with_path_attributes_to_owning_root_only() {
     assert!(first_is_git_event);
 }
 
+/// An overflow is a config change where it may have dropped a config edit:
+/// anywhere, when it names no path, else at, above or below a config path.
+#[test]
+fn rescan_overflow_near_a_config_path_is_a_config_change() {
+    let base = std::env::temp_dir().join("gpy-agent-rescan-does-not-exist");
+    let config = base.join(".config/gpy");
+    let registry = test_registry(true, HashSet::new());
+    let _ = registry.register_reload_path(&config, crate::watcher::ReloadKind::Config);
+    let is_config_change = |scope: Option<PathBuf>| {
+        let mut event = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        event.paths.extend(scope);
+        let (callback, events) = recording_callback();
+        FileSystemWatcher::process_event(
+            &event,
+            &Arc::new(callback),
+            &registry,
+            TEST_FOLLOWUP_DELAY,
+            &no_op_scheduler(),
+        );
+        let recorded = events.lock().unwrap();
+        recorded
+            .iter()
+            .any(|pending| matches!(pending.event, FileEvent::Config { .. }))
+    };
+
+    assert!(is_config_change(None));
+    assert!(is_config_change(Some(base.join(".config"))));
+    assert!(is_config_change(Some(config.join("palettes"))));
+    assert!(!is_config_change(Some(base.join("project/src"))));
+}
+
 /// A normal event is unaffected by the overflow branch.
 #[test]
 fn non_rescan_event_is_unaffected_by_overflow_handling() {
@@ -198,16 +229,17 @@ fn queue_overflow_triggers_whole_repo_rescan() {
         build_native_watcher(&backend_tx).expect("native watcher"),
         BackendKind::Native,
     );
-    let poll_active = Arc::clone(&backend_state.poll_active);
+    let shared_callback = Arc::new(callback);
+    let state = EventThreadState::new(
+        &registry,
+        &Arc::new(Mutex::new(backend_state)),
+        &shared_callback,
+    );
     let handle = FileSystemWatcher::spawn_event_thread(
         event_rx,
-        callback,
+        shared_callback,
         &Arc::new(AtomicBool::new(false)),
-        EventThreadState {
-            registry: Arc::clone(&registry),
-            backend: Arc::new(Mutex::new(backend_state)),
-            poll_active,
-        },
+        state,
         FollowupHandoff {
             delay: TEST_FOLLOWUP_DELAY,
             schedule: no_op_scheduler(),

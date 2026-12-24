@@ -1,17 +1,19 @@
 //! Oneshot request handling without the background agent (CLI non-daemon mode).
 
 use crate::Result;
+use crate::config::types::DetectionMode;
 use crate::config::{Config, loader::load_config};
 use crate::formatter::{
     DirectoryEnv, Format, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
 };
-use crate::ipc::Response;
+use crate::ipc::{LanguageInfo, Response};
+use crate::language::DetectedLanguage;
 use crate::language::detector::Detector;
-use crate::language::display::{DisplayRequest, Versions, display_info};
-use crate::template::Palette;
+use crate::language::display::background_display_info;
+use crate::template::{Color, Palette};
 use crate::theme::{ThemeConfig, load::load_theme};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The kind of oneshot request; serializes as `snake_case` (`"git_status"`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,26 +75,41 @@ pub fn handle_oneshot_request(request: &OneshotRequest) -> Result<String> {
         return Ok(empty_language_output(request.format));
     };
     let palette = crate::palette::active_palette(&config);
-    render_response(request, &response, &config, &theme, palette)
+    render_response(request, &response, &config, &theme, palette, None)
 }
 
-/// Render the git status at `request.path` for a caller that already loaded
-/// the config, the theme (see [`configured_theme`]) and the palette, so none
-/// is read again. Serves git status whatever `request.request_type` says, so
-/// a binary that calls only this links no other request kind's code.
+/// Render the git status at `request.path`, after a segment with background
+/// `prev_bg`, for a caller that already loaded the config, the theme (see
+/// [`configured_theme`]) and the palette, so none is read again. Returns
+/// the text and the background the pill is drawn with, for the segment
+/// after it: the colour of the status's state, `None` when there is no
+/// status to draw. Serves git status whatever `request.request_type` says,
+/// so a binary that calls only this links no other request kind's code.
 ///
 /// # Errors
 /// Returns an error if reading the repository or rendering fails.
 #[cfg(unix)]
-pub(crate) fn render_git(
+pub(crate) fn render_git<'a>(
     request: &OneshotRequest,
     config: &Config,
-    theme: &ThemeConfig,
+    theme: &'a ThemeConfig,
     palette: Palette,
-) -> Result<String> {
+    prev_bg: Option<Color>,
+) -> Result<(String, Option<&'a str>)> {
     let _timer = crate::profiling::Timer::new("git_total");
     let response = git_response(request, config)?;
-    render_response(request, &response, config, theme, palette)
+    // `git_response` already hid the upstream when configured.
+    let bg = match &response {
+        Response::RepositoryStatus(repo) => Some(
+            theme
+                .segments
+                .git
+                .get_bg_color(crate::theme::GitState::from_status(repo)),
+        ),
+        _ => None,
+    };
+    let text = render_response(request, &response, config, theme, palette, prev_bg)?;
+    Ok((text, bg))
 }
 
 /// The `git_total` profiling timer, for git requests only.
@@ -101,7 +118,8 @@ fn git_total_timer(request: &OneshotRequest) -> Option<crate::profiling::Timer> 
         .then(|| crate::profiling::Timer::new("git_total"))
 }
 
-/// Format `response` in the format and chain position `request` asks for.
+/// Format `response` in the format and chain position `request` asks for,
+/// after a segment with background `prev_bg`.
 /// Knows nothing of how the response was built, so it is shared by every
 /// entry point without tying one request kind's code to another's.
 fn render_response(
@@ -110,11 +128,13 @@ fn render_response(
     config: &Config,
     theme: &ThemeConfig,
     palette: Palette,
+    prev_bg: Option<Color>,
 ) -> Result<String> {
     let format = request.format;
     let directory = DirectoryEnv::for_response(response, format, &config.ui.directory);
     let ctx = RenderContext::new(config, theme, request_position(request))
         .with_palette(palette)
+        .with_prev_colors(None, prev_bg)
         .with_directory(&directory);
     create_formatter(format).render(response, &ctx)
 }
@@ -201,22 +221,45 @@ fn language_response(
     config: &Config,
     theme: &ThemeConfig,
 ) -> Option<Response> {
-    if !config.segment_enabled("language") {
-        return None;
-    }
-
-    // Resolve the project root like the agent's lang handler so answers match.
-    let root = crate::language::project_root(Path::new(&request.path)).into_path();
-    let detected_languages =
-        Detector::detect_directory_bounded(&root, config.language.detection_mode);
-    if detected_languages.is_empty() {
-        return None;
-    }
-
-    let display_request = DisplayRequest::new(&detected_languages, theme, &config.language)
-        .with_cwd(Some(root.as_path()));
-    let languages = display_info(&display_request, Versions::Probe).unwrap_or_default();
+    let languages = detect_languages(Path::new(&request.path), config, theme);
     (!languages.is_empty()).then_some(Response::Language { languages })
+}
+
+/// The display entries of the project holding `path`, detected and probed in
+/// this process as the agent's language handler would for a shell
+/// forwarding no virtualenv: a bounded detection, then one version probe
+/// per language shown when `language.show_versions` is on, each bounded by
+/// its own timeout. Empty when the language segment is off or nothing is
+/// detected.
+fn detect_languages(path: &Path, config: &Config, theme: &ThemeConfig) -> Vec<LanguageInfo> {
+    if !config.segment_enabled("language") {
+        return Vec::new();
+    }
+    let project = scan_project(path, config.language.detection_mode);
+    if project.detected.is_empty() {
+        return Vec::new();
+    }
+    background_display_info(
+        &project.detected,
+        theme,
+        &config.language,
+        &project.root,
+        None,
+    )
+}
+
+/// A project and the languages detected in it, without versions.
+pub(crate) struct ScannedProject {
+    pub(crate) root: PathBuf,
+    pub(crate) detected: Vec<DetectedLanguage>,
+}
+
+/// Scan the project holding `path`, whose root is resolved like the agent's
+/// language handler does, so the answers match. Starts no process.
+pub(crate) fn scan_project(path: &Path, mode: DetectionMode) -> ScannedProject {
+    let root = crate::language::project_root(path).into_path();
+    let detected = Detector::detect_directory_bounded(&root, mode);
+    ScannedProject { root, detected }
 }
 
 /// The output for a language request with nothing to show.

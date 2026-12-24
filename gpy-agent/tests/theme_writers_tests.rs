@@ -302,3 +302,54 @@ fn replacing_a_symlinked_theme_file_writes_through_the_link() {
         "extends = \"default\"\n"
     );
 }
+
+/// The `.toml` file names in the user themes directory.
+fn theme_files(env: &CliTestEnv) -> Vec<String> {
+    fs::read_dir(env.themes_dir())
+        .expect("read themes dir")
+        .map(|entry| entry.expect("themes dir entry").file_name())
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "toml"))
+        .collect()
+}
+
+#[test]
+#[serial]
+fn new_and_save_refuse_a_case_variant_of_a_builtin_theme() {
+    let env = env_with_theme("default");
+    // Without the seeded user copy, only the builtin holds the name.
+    fs::remove_file(env.themes_dir().join("default.toml")).expect("remove seeded theme");
+
+    for (args, shipped) in [
+        (["theme", "new", "Default"], "'default'"),
+        (["theme", "save", "STARSHIP"], "'starship'"),
+    ] {
+        let result = env.run_gpy(&args).expect("run gpy");
+
+        assert_eq!(result.exit_code, 1_i32, "{args:?}: {result:?}");
+        assert!(result.stderr.contains(shipped), "{args:?}: {result:?}");
+        assert!(theme_files(&env).is_empty(), "{args:?}: nothing written");
+    }
+}
+
+/// A user copy of `default` must not hide the builtin from the check, on
+/// either kind of filesystem.
+#[test]
+#[serial]
+fn new_refuses_a_case_variant_beside_a_user_copy_of_the_builtin() {
+    let env = env_with_theme("default");
+
+    let result = env.run_gpy(&["theme", "new", "Default"]).expect("run gpy");
+
+    assert_eq!(result.exit_code, 1_i32, "{result:?}");
+    assert_eq!(theme_files(&env), ["default.toml"]);
+}
+
+#[test]
+#[serial]
+fn new_accepts_a_builtin_name_and_an_unrelated_capitalised_one() {
+    let env = env_with_theme("default");
+
+    gpy(&env, &["theme", "new", "starship"]);
+    gpy(&env, &["theme", "new", "MyTheme"]);
+}

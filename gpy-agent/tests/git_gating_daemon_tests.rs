@@ -400,6 +400,59 @@ fn skip_root_created_or_retargeted_while_running_takes_effect() {
     );
 }
 
+/// `git init` in the directory a registered shell is already in: its next
+/// prompt reports the directory again, and the agent starts watching the
+/// repository without a `cd`.
+#[test]
+fn git_init_under_a_registered_shell_is_watched_at_its_next_prompt() {
+    let env = CliTestEnv::new().expect("cli env");
+    write_config(&env, "");
+    let plain = env.root().join("plain");
+    std::fs::create_dir_all(&plain).expect("create the directory");
+    let dir = std::fs::canonicalize(&plain).expect("canonical directory");
+    let shell = KillOnDrop::new(
+        Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn the stand-in shell"),
+    );
+    let prompt = |agent_enabled: &str| {
+        let output = env
+            .gpy_command()
+            .args(["prompt", "bash", "--status", "0", "--pid"])
+            .arg(shell.id().to_string())
+            .current_dir(&dir)
+            .env("PWD", &dir)
+            .env("GPY_AGENT_SOCKET_PATH", env.root().join("s"))
+            .env("GPY_AGENT_ENABLED", agent_enabled)
+            .env("GPY_AGENT_SUPERVISOR_ENABLED", "0")
+            .output()
+            .expect("run gpy prompt");
+        assert!(output.status.success(), "gpy prompt failed: {output:?}");
+    };
+    // A shell's first prompt starts an agent; this one must not.
+    prompt("0");
+    let daemon = Daemon::start(&env);
+    prompt("1");
+    assert_eq!(
+        daemon.watched_and_cached().0,
+        0,
+        "control: no repository yet"
+    );
+
+    git::git_init(&dir);
+    prompt("1");
+
+    assert!(
+        wait_until(WAIT_TIMEOUT, POLL_INTERVAL, || daemon
+            .watched_and_cached()
+            .0
+            == 1),
+        "the new repository must be watched after the shell's next prompt"
+    );
+}
+
 /// `skip_paths` is matched against the repository root: an entry at the root
 /// skips the repo for direct requests from a subdirectory and for background
 /// work alike, while an entry below the root skips neither.

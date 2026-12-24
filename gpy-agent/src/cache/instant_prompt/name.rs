@@ -35,6 +35,60 @@ pub(super) fn prev_bg_token(prev_bg: Option<&str>) -> String {
     }
 }
 
+/// Whose prompt a language file is rendered for. The virtualenv a shell
+/// forwards decides the Python version drawn, so each forwarded path has its
+/// own files, and a shell that forwards none reads the unscoped names an
+/// older agent wrote too. The scope is part of the token, never of the key,
+/// so everything that works per key (the reload cleanup, the age sweep, the
+/// restart clear) covers every scope of a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct LangScope {
+    /// `v` and the 64-bit FNV-1a hash of the forwarded path as 16 hex
+    /// digits: the same in the agent and in a `gpy prompt` built from
+    /// another toolchain. `None` when no virtualenv is forwarded.
+    suffix: Option<String>,
+}
+
+impl LangScope {
+    /// The scope of a shell forwarding `venv`, compared as the bytes it
+    /// forwards: the shell names its files without touching the filesystem.
+    #[must_use]
+    pub fn of(venv: Option<&str>) -> Self {
+        let suffix = venv.filter(|path| !path.is_empty()).map(|path| {
+            let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            format!("v{hash:016x}")
+        });
+        Self { suffix }
+    }
+
+    /// `base` (a [`prev_bg_token`], or [`PRESENCE_TOKEN`]) in this scope:
+    /// `{base}-{suffix}`. [`prev_bg_token`] maps `-` to `_`, and no suffix
+    /// is `entry`, so a scoped token never equals another scope's.
+    pub(super) fn token(&self, base: &str) -> String {
+        self.suffix
+            .as_ref()
+            .map_or_else(|| base.to_owned(), |suffix| format!("{base}-{suffix}"))
+    }
+
+    /// Whether `token` names a file of this scope.
+    pub(super) fn owns(&self, token: &str) -> bool {
+        let scoped = token
+            .rsplit_once('-')
+            .map(|(_base, suffix)| suffix)
+            .filter(|suffix| *suffix != "entry");
+        scoped == self.suffix.as_deref()
+    }
+
+    /// What tells this scope's refresh-throttle bucket from another's; empty
+    /// when no virtualenv is forwarded.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.suffix.as_deref().unwrap_or_default()
+    }
+}
+
 /// Segment a cache file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CacheKind {
@@ -42,23 +96,33 @@ pub(super) enum CacheKind {
     GitBg,
     /// The git status segment.
     Git,
+    /// The background colour the language segment's last pill leaves for
+    /// the next chevron.
+    LangBg,
     /// The language segment.
     Lang,
 }
 
 impl CacheKind {
     /// Every kind.
-    /// `GitBg` precedes `Git`: parsing takes the first kind whose name prefixes
-    /// the variant, and `git` would claim `git_bg`.
-    const ALL: [Self; 3] = [Self::GitBg, Self::Git, Self::Lang];
+    /// `GitBg` precedes `Git`, and `LangBg` `Lang`: parsing takes the first
+    /// kind whose name prefixes the variant, and `git` would claim `git_bg`.
+    const ALL: [Self; 4] = [Self::GitBg, Self::Git, Self::LangBg, Self::Lang];
 
     /// Leading part of the variant, e.g. `git`.
     const fn as_str(self) -> &'static str {
         match self {
             Self::GitBg => "git_bg",
             Self::Git => "git",
+            Self::LangBg => "lang_bg",
             Self::Lang => "lang",
         }
+    }
+
+    /// Whether the kind belongs to the language segment's cache (entry,
+    /// presence marker or colour).
+    pub(super) const fn is_language(self) -> bool {
+        matches!(self, Self::Lang | Self::LangBg)
     }
 
     /// Whether the kind belongs to the git segment's cache (entry or colour).
@@ -107,11 +171,12 @@ impl CacheFileName<'_> {
     }
 
     /// Whether a restarted agent, which tracks `prev_bg` contexts in memory
-    /// only, would never refresh this file: every language file, and any
+    /// only, would never refresh this file: every language file, the
+    /// language colour included, and any
     /// rendered for a specific `prev_bg` (a git presence marker an older
     /// agent left too).
     pub(super) fn is_unrefreshable(&self) -> bool {
-        self.kind == CacheKind::Lang || self.token != NO_PREV_BG_TOKEN
+        self.kind.is_language() || self.token != NO_PREV_BG_TOKEN
     }
 }
 

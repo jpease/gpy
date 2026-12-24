@@ -80,7 +80,9 @@ process_exe() {
     if [[ -e "/proc/$pid/exe" ]]; then
         readlink "/proc/$pid/exe" 2>/dev/null || true
     elif command -v lsof >/dev/null 2>&1; then
-        lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+        # A process gone since it was listed: `lsof` fails, which pipefail and
+        # `set -e` would turn into the end of the script.
+        lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true
     fi
 }
 

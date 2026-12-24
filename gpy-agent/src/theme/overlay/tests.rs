@@ -515,3 +515,29 @@ fn a_missing_file_with_a_builtin_stem_is_the_embedded_builtin() {
     assert_eq!(chain_text(&loaded), "default (builtin)");
     assert_eq!(loaded.fingerprint, None);
 }
+
+#[test]
+fn a_language_alias_overrides_and_unsets_the_base_key() {
+    let fixture = Fixture::new();
+    fixture.user(
+        "mine",
+        "extends = \"starship\"\n[segments.language]\njs_symbol = \"J\"\n",
+    );
+    fixture.user(
+        "bare",
+        "extends = \"starship\"\nunset = [\"segments.language.js_symbol\"]\n",
+    );
+    fixture.user(
+        "nested",
+        "extends = \"mine\"\nunset = [\"segments.language.symbols.TS_symbol\"]\n",
+    );
+    let symbol = |name| {
+        let loaded = fixture.load(name).expect("overlay loads");
+        let language = &loaded.theme.segments.language;
+        language.get_symbol("node").map(str::to_owned)
+    };
+
+    assert_eq!(symbol("mine").as_deref(), Some("J"));
+    assert_eq!(symbol("bare"), None);
+    assert_eq!(symbol("nested"), None);
+}

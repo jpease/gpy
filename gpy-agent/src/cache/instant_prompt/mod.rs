@@ -5,11 +5,14 @@
 //! directories when long, `{variant}` the segment and its position, `{token}`
 //! the [`prev_bg_token`] (the ANSI bakes in the `fg:prev_bg` chevron), `{ext}`
 //! the [`PromptDialect::cache_ext`]. The `git_bg` variant holds the colour the git
-//! pill leaves for the next chevron, in the dialect's shell spelling.
+//! pill leaves for the next chevron, in the dialect's shell spelling, and
+//! `lang_bg` the colour the last language pill leaves. Language files are
+//! rendered per reader ([`lang`]).
 
 mod epoch;
 pub(crate) mod files;
 mod key;
+mod lang;
 mod name;
 mod sweep;
 #[cfg(any(test, feature = "test-support"))]
@@ -34,9 +37,11 @@ pub use epoch::{CachedDetection, CachedStatus};
 use epoch::{GitRendering, RenderEpoch, WriteGate};
 use files::{create_private_dir, get_instant_cache_dir, write_atomic};
 use key::{NAME_MAX_BYTES, cache_file_parts, find_project_root, path_to_cache_key};
+pub use lang::{LANG_MARKER_EMPTY, LanguageReaders};
+pub use name::LangScope;
 use name::{
-    CacheFileName, CacheKind, NO_PREV_BG_TOKEN, PRESENCE_TOKEN, SEGMENT_POSITIONS,
-    parse_cache_file_name, prev_bg_token,
+    CacheFileName, CacheKind, NO_PREV_BG_TOKEN, SEGMENT_POSITIONS, parse_cache_file_name,
+    prev_bg_token,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +56,9 @@ const MAX_PREV_BG_CONTEXTS_PER_KEY: usize = 16;
 /// with the key's use-recency tick.
 struct Contexts {
     list: Vec<Option<String>>,
+    /// The virtualenvs the key's language readers forwarded (`None` = a
+    /// shell forwarding none), least recently seen first; see [`lang`].
+    venvs: Vec<Option<String>>,
     tick: u64,
 }
 
@@ -376,20 +384,26 @@ impl InstantPromptCache {
             languages: languages.to_vec(),
         };
         let key = path_to_cache_key(&find_project_root(path));
-        self.write_variants(
+        let scope = LangScope::default();
+        let bg_changed =
+            self.write_lang_bg(&key, &scope, languages, (config, theme, palette), None);
+        let variants_changed = self.write_variants(
             &key,
             CacheKind::Lang,
+            &scope,
             prev_bg,
             None,
             |position, prev_bg_color| {
                 let ctx = render_context(config, theme, palette, position, prev_bg_color);
                 render_all_dialects(&response, &ctx)
             },
-        )
+        )?;
+        Ok(bg_changed || variants_changed)
     }
 
     /// Write `kind`'s cache for the project keyed `key` in every position, as
-    /// `render` renders it, for each known `prev_bg` context: background
+    /// `render` renders it for the readers in `scope` (git has one scope, the
+    /// default), for each known `prev_bg` context: background
     /// writers pass `None` but must refresh them all. Each file, and the
     /// language presence marker, passes `gate` as in
     /// [`Self::write_cache_file`]. Returns `true` when any content changed.
@@ -400,15 +414,19 @@ impl InstantPromptCache {
         &self,
         key: &str,
         kind: CacheKind,
+        scope: &LangScope,
         prev_bg: Option<&str>,
         gate: Option<&WriteGate<'_>>,
         render: impl Fn(SegmentPosition, Option<Color>) -> Result<DialectPrompts>,
     ) -> Result<bool> {
         let mut wrote_any = false;
         let mut on_disk = false;
+        // By the prompts rendered, written or not: a selection that draws no
+        // pill (no language, or none with a version) renders to no text.
+        let mut drew_text = false;
         let mut first_err = None;
         for context in self.known_contexts(key, prev_bg) {
-            let token = prev_bg_token(context.as_deref());
+            let token = scope.token(&prev_bg_token(context.as_deref()));
             let color = context.as_deref().and_then(|s| match parse_color(s) {
                 Ok(c) => Some(c),
                 Err(e) => {
@@ -428,6 +446,7 @@ impl InstantPromptCache {
                     }
                 };
                 for (dialect, prompt) in prompts {
+                    drew_text |= !prompt.is_empty();
                     let name = CacheFileName {
                         key,
                         kind,
@@ -448,7 +467,7 @@ impl InstantPromptCache {
             }
         }
         if on_disk && kind == CacheKind::Lang {
-            self.write_lang_markers(key, gate);
+            self.write_lang_markers(key, scope, drew_text, gate);
         }
         match first_err {
             Some(e) if !wrote_any => Err(e),
@@ -460,25 +479,24 @@ impl InstantPromptCache {
         }
     }
 
-    /// Keep the language presence marker beside `key`'s entries in every
-    /// dialect, through `gate` like the entries; the marker never changes
-    /// content, so it never rings a shell. A failed write is logged: the
-    /// prompt then omits the segment until the next write.
-    fn write_lang_markers(&self, key: &str, gate: Option<&WriteGate<'_>>) {
-        for dialect in PromptDialect::ALL {
-            if let Err(e) = self.write_cache_file(&lang_marker(key, dialect), "", gate) {
-                debug_log!(
-                    "cache",
-                    "Could not write instant cache presence marker: {e}"
-                );
-            }
-        }
-    }
-
     /// Record `prev_bg` for `key` and return all known contexts. Past the caps
     /// the oldest context of the key, and the least recently used key, go first.
     fn known_contexts(&self, key: &str, prev_bg: Option<&str>) -> Vec<Option<String>> {
         let requested = prev_bg.map(str::to_owned);
+        self.with_contexts(key, |contexts| {
+            if !contexts.list.contains(&requested) {
+                if contexts.list.len() >= MAX_PREV_BG_CONTEXTS_PER_KEY {
+                    contexts.list.remove(0_usize);
+                }
+                contexts.list.push(requested);
+            }
+            contexts.list.clone()
+        })
+    }
+
+    /// Run `update` on `key`'s record, created if missing, as its most recent
+    /// use. Past the cap the least recently used key goes first.
+    fn with_contexts<T>(&self, key: &str, update: impl FnOnce(&mut Contexts) -> T) -> T {
         let mut guard = self.seen_contexts.write_or_recover();
         let seen = &mut *guard;
 
@@ -486,23 +504,18 @@ impl InstantPromptCache {
         let tick = seen.tick;
         let contexts = seen.entries.entry(key.to_owned()).or_insert(Contexts {
             list: Vec::new(),
+            venvs: Vec::new(),
             tick,
         });
         contexts.tick = tick;
-        if !contexts.list.contains(&requested) {
-            if contexts.list.len() >= MAX_PREV_BG_CONTEXTS_PER_KEY {
-                contexts.list.remove(0_usize);
-            }
-            contexts.list.push(requested);
-        }
-        let known = contexts.list.clone();
+        let result = update(contexts);
 
         // Bound the number of repositories tracked; `key` holds the newest tick.
         evict_to_capacity(&mut seen.entries, INSTANT_PROMPT_KEY_CAPACITY, |entry| {
             entry.tick
         });
         drop(guard);
-        known
+        result
     }
 
     /// Remove language and context-specific cache files, which a restarted agent
@@ -668,25 +681,7 @@ impl InstantPromptCache {
         prev_bg: Option<&str>,
         dialect: PromptDialect,
     ) -> Result<PathBuf> {
-        let cache_dir = get_instant_cache_dir()?;
-        let key = path_to_cache_key(dir);
-        let token = prev_bg_token(prev_bg);
-        let ext = dialect.cache_ext();
-        let (parent, file_name) =
-            cache_file_parts(&cache_dir, &key, &format!("{variant}.{token}.{ext}"));
-        Ok(parent.join(file_name))
-    }
-
-    /// The language presence marker of the project at `dir` in `dialect`:
-    /// what the prompt's omit check tests.
-    /// # Errors
-    /// Returns an error if the cache directory cannot be determined.
-    pub fn lang_marker_for_dir(dir: &Path, dialect: PromptDialect) -> Result<PathBuf> {
-        let cache_dir = get_instant_cache_dir()?;
-        let key = path_to_cache_key(dir);
-        let (parent, file_name) =
-            cache_file_parts(&cache_dir, &key, &lang_marker(&key, dialect).tail());
-        Ok(parent.join(file_name))
+        Self::scoped_file_for_dir(dir, variant, prev_bg, &LangScope::default(), dialect)
     }
 
     /// The flat cache key of `path` (no chunking), as `gpy prompt`'s refresh
@@ -701,17 +696,6 @@ impl InstantPromptCache {
     #[must_use]
     pub fn prev_bg_token(prev_bg: &str) -> String {
         prev_bg_token((!prev_bg.is_empty()).then_some(prev_bg))
-    }
-}
-
-/// The language presence marker for `key` in `dialect`.
-const fn lang_marker(key: &str, dialect: PromptDialect) -> CacheFileName<'_> {
-    CacheFileName {
-        key,
-        kind: CacheKind::Lang,
-        position: SEGMENT_POSITIONS[0],
-        token: PRESENCE_TOKEN,
-        dialect,
     }
 }
 
@@ -755,6 +739,10 @@ mod git_bg_tests;
 mod git_root_vectors_tests;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod lang_bg_tests;
+#[cfg(test)]
+mod lang_tests;
 #[cfg(test)]
 mod naming_vectors_tests;
 #[cfg(test)]

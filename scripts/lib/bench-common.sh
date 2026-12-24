@@ -79,6 +79,15 @@ bench_load_budgets() {
   done
 }
 
+# bench_target_dir AGENT_DIR: where `cargo build`, run in AGENT_DIR, writes.
+# That is CARGO_TARGET_DIR when set and non-empty, a relative one counting
+# from AGENT_DIR.
+bench_target_dir() {
+  local dir="${CARGO_TARGET_DIR:-target}"
+  [[ "$dir" == /* ]] || dir="$1/$dir"
+  printf '%s\n' "$dir"
+}
+
 # bench_build_release_agent AGENT_DIR: cargo no-ops an up-to-date build, so
 # a binary left behind by an older commit is never the one measured.
 bench_build_release_agent() {

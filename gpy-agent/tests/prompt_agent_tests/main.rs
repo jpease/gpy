@@ -13,10 +13,15 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod agentless;
 mod cache;
+mod chevrons;
+mod deleted;
 mod depth;
 mod harness;
 mod injection;
+mod language;
 mod late;
 mod registration;
+mod scripts;
 mod warnings;

@@ -88,9 +88,14 @@ plugins stay in `~/.config/gpy`. See
 [`gpy setup`](../INSTALL.md#gpy-setup) for the full list of steps.
 
 The Bash block loads GPY only in interactive shells. Setup rewrites an
-unedited Bash block or login loader from an earlier release to that form and
-prints `Updated the GPY block in <file>`; a block whose text differs is left
-as it is, and setup says so.
+unedited Bash block or login loader from an earlier release to the current
+form, and repoints an unedited block of any shell that sources a missing tree
+or another tree `gpy setup` installed (after a home directory move or an
+`XDG_DATA_HOME` change). Either way it prints `Updated the GPY block in <file>`.
+A block whose text differs, or that sources another existing tree such as a
+checkout, is left as it is, and setup says so. When the file such a block
+sources is missing, setup warns on stderr: delete the block and run
+`gpy setup` again.
 
 A theme file under `~/.config/gpy/themes/` named after a builtin theme replaces
 that builtin entirely. Setup moves one that is byte-identical to a version of
@@ -101,16 +106,27 @@ builtin applies again; an edited copy or a symlink is kept and listed. Set
 `--check` validates what setup would need and writes nothing: the source tree
 must hold every file the chosen shell needs (for Fish, `fish/conf.d/gpy_init.fish`,
 `fish/functions/fish_prompt.fish` and `fish/completions/gpy-dynamic.fish`; for Zsh,
-`zsh/gpy.zsh`; for Bash, `bash/gpy.bash`), and the install path must be safe to source from
-an rc file. It prints `ok: <shell> files in <source> can be installed to <dir>`
+`zsh/gpy.zsh`; for Bash, `bash/gpy.bash`), the install path must be safe to source from
+an rc file, and the places setup replaces must be ones it accepts: the chosen shell's
+directory (and Fish's completions directory) must not be, contain or lie inside the
+source, `plugins/` in the data root must not be a symlink, and none may be a file
+instead of a directory. It prints `ok: <shell> files in <source> can be installed to <dir>`
 and exits 0, or prints the error setup itself would give and exits 1. The
 installers run it with the downloaded `gpy` before replacing any binary.
 
 With `--shell fish`, setup retires `~/.config/fish/conf.d/gpy_init.fish` (a link is
-removed; any other file moves to `gpy_init.fish.backup.<stamp>`) and, after the
-run, prints one `rm -rf '<dir>'` line for each old-layout tree that is still
-there (`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`); run
-them after restarting your shells. `--from` follows symlinks (Nix, stow). An
+removed; any other file moves to `gpy_init.fish.backup.<stamp>`).
+
+For any shell, setup ends with the old-layout trees that are still there
+(`~/.config/fish/gpy`, `~/.config/gpy/{bash,zsh,bundled-plugins}`). It prints
+one `rm -rf '<dir>'` line for each that no shell's GPY startup wiring loads any
+more; run them after restarting your shells. A tree to keep is listed apart,
+with the reason and the next step: another shell still loads it (run
+`gpy setup --shell <shell>`), or a GPY block was edited, is incomplete or could
+not be read (review that file). Setup reads those files as text and changes
+only the chosen shell's.
+
+`--from` follows symlinks (Nix, stow). An
 incomplete rc block (a start marker without its end) makes setup warn on
 stderr, leave the block alone, finish every other step, and exit `5`: the
 files are installed but the shell does not load GPY. Delete the lines from
@@ -191,8 +207,9 @@ an agent already owns the socket, it leaves the socket alone and exits `1`.
 A socket `start` cannot connect to for a reason other than refusal (for example a
 permission error) is left alone and `start` fails with `could not verify whether
 the GPY agent … is running`.
-The daemon runs in `/`, so it never keeps the
-directory you started it from (or its volume) busy; a relative `--socket`,
+The daemon runs in `/` and closes the descriptors it was started with, so it
+never keeps the directory you started it from (or its volume) busy, and
+never holds a lock or pipe the starting script had open; a relative `--socket`,
 [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` or `GPY_DEBUG_LOG` still
 resolves against that directory.
 
@@ -232,6 +249,9 @@ PID prints `Stopped agent.`.
 Stopping is idempotent: with no agent running it prints `Agent not running.`
 and still exits `0`.
 
+Exit `0` means that the agent `stop` found has stopped. An agent that another
+shell starts meanwhile is left running.
+
 A socket file with nothing listening is a leftover, not a running agent: `stop`
 removes it, prints `Agent not running; removed stale socket <path>.` and exits
 `0`. If the socket's directory is being started into at the same moment
@@ -241,8 +261,8 @@ shutdown request, or still answers after the shutdown wait), `stop` prints one
 `Error:` line on stderr naming the socket (and `kill <pid>` when the agent
 reported its PID) and exits `1`.
 
-**Exit Codes:** `0` agent stopped afterwards (including not running), `1` the
-agent still answers or did not answer the shutdown, `2` usage error. `stop`
+**Exit Codes:** `0` the agent it found has stopped (including not running), `1`
+that agent still answers or did not answer the shutdown, `2` usage error. `stop`
 never exits `6`: a disabled agent that is still running must be stoppable.
 
 ---
@@ -415,7 +435,8 @@ The migration guide is in [Migrating from Starship](migrating-from-starship.md).
 - `--name <name>` - Base name for the emitted palette and theme (default:
   the file stem)
 - `--force` - Overwrite existing artifacts of the same name, or shadow a
-  builtin/plugin theme or palette of that name (without it, both are refused)
+  builtin/plugin theme or palette of that name (without it, both are refused,
+  including a name that differs from a builtin or plugin one only in case)
 - `--stdout` - Print both artifacts instead of writing files; cannot be combined
   with `--apply-layout`
 - `--apply-layout` - Also write the derived `enabled_segments` into the
@@ -450,6 +471,8 @@ Create a new theme as an overlay of an existing theme: a file that holds `extend
 
 Destination names may use only ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`, so the new file shows up in `gpy theme list` and completion. The same rule applies to `gpy theme save <name>`, `gpy theme import --name` and `gpy palette import --name`.
 An invalid destination name is rejected before creating files or directories.
+
+A new name may not differ only in case from a builtin or plugin theme or palette (`Default`, `Nord`): on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` refuse such a theme name; the two importers refuse it unless `--force` is given. The exact name stays allowed where it is documented, such as a self-named overlay.
 
 Creates `~/.config/gpy/themes/<name>.toml`. Without `--from`, the base is `default`, resolved like `gpy theme use default`, so a user `default.toml` is picked up if you have one. With `--from <base>`, the base is that theme (a builtin, user, or plugin theme name). The new file is loaded before it is written; if it would not load (an unknown base, an `extends` cycle), nothing is written. The output names the base it resolved to and, when the base is a plugin theme, the plugin the new theme depends on: removing or disabling that plugin leaves the theme unable to load.
 
@@ -556,8 +579,11 @@ Also warned about (the theme still validates): keys the theme sets that have no
 effect (`unknown key ... (ignored)`), `[segments.<id>]` sections that no built-in,
 bundled or installed plugin segment owns, `[segments.language]` colour keys that
 are not `<lang>_bg_color`/`<lang>_text_color`, an enabled `directory`, `duration`,
-`git` or `language` segment with no `format` (it renders nothing), and control
-characters in a git icon override. `gpy doctor` prints the same warnings.
+`git` or `language` segment with no `format` (it renders nothing), control
+characters in a git icon override, and a segment color key (such as
+`segments.directory.bg_color`) naming a color the active palette lacks. The last
+one is also printed by `gpy theme use` and `gpy config set ui.theme`. `gpy doctor`
+prints the same warnings.
 
 **Examples:**
 ```bash
@@ -726,7 +752,7 @@ The `*` marker indicates the currently active palette. `[builtin]`/`[user]`/`[pl
 
 Switch to a different palette.
 
-Updates the configuration and reloads the running agent to apply changes immediately. Only the named-color set changes — the active theme's structure (segments, templates, delimiters) is unaffected. It warns once per segment of the active theme whose `format` would render empty with the new palette (for example a color role the palette lacks) and still switches.
+Updates the configuration and reloads the running agent to apply changes immediately. Only the named-color set changes — the active theme's structure (segments, templates, delimiters) is unaffected. It warns once per segment of the active theme that the new palette cannot draw, because its `format` or one of its color keys (such as `bg_color`) names a color role the palette lacks, and still switches.
 
 **Arguments:**
 - `<name>` - Palette name (without `.toml` extension)
@@ -809,8 +835,8 @@ Accepts both the modern nested layout (`system:`, `name:`, `variant:`, then a `p
 - `<file>` - Path to a base16/base24 scheme YAML file
 
 **Flags:**
-- `--name <name>` - Override the palette name (defaults to the scheme's `slug` field, else its `name`/`scheme` field, falling back to `imported` if the scheme declares none; the name is lowercased, non-letter/digit runs become `-`, and non-ASCII letters are kept)
-- `--force` - Overwrite an existing palette of the same name, or shadow a builtin palette of that name; without it, import fails if the destination already exists or the name belongs to a builtin palette
+- `--name <name>` - Override the palette name (defaults to the scheme's `slug` field, else its `name`/`scheme` field, falling back to `imported` if the scheme declares none; the name is lowercased; accented Latin letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every other run of characters outside ASCII letters and digits becomes one `-`, and a name with nothing left needs `--name`)
+- `--force` - Overwrite an existing palette of the same name, or shadow a builtin palette of that name; without it, import fails if the destination already exists or the name belongs to a builtin palette, ignoring case
 
 **Example:**
 ```bash
@@ -1318,6 +1344,10 @@ refused (disable their segments with `gpy disable`). Like `install --force`, it 
 
 Validate a plugin manifest and filesystem layout.
 
+An id also finds a plugin that did not load, by its directory name, so every
+plugin that `gpy plugin list` reports under "Diagnostics" can be checked that
+way. The command then prints why the plugin does not load and exits 1.
+
 Checks:
 - `plugin.toml` parses successfully
 - the declared plugin API version is supported
@@ -1439,7 +1469,7 @@ commands.
 |---|---|---|---|---|---|---|---|
 | `gpy status`, `gpy-agent status` | the agent answered, or it is alive but shedding load (busy) | – | usage error | not running: no socket, or the socket refuses connections (stale file) | the socket accepts but the agent never replies (wedged), or the status could not be determined (an `Error:` line names it) | – | – |
 | `gpy start`, `gpy-agent start` | agent running afterwards: started, replaced an older agent, already running (including busy), or a newer agent left in place | error, including "could not verify whether an agent is running" | usage error | – | – | – | disabled by `agent.enabled = false` |
-| `gpy stop`, `gpy-agent stop` | agent stopped afterwards, including "was not running" and "removed a stale socket" | the agent is still answering or did not answer the shutdown | usage error | – | – | – | – |
+| `gpy stop`, `gpy-agent stop` | the agent it found has stopped, including "was not running" and "removed a stale socket"; an agent another shell starts meanwhile is left running | the agent it found is still answering or did not answer the shutdown | usage error | – | – | – | – |
 | `gpy restart`, `gpy-agent restart` | as `start` | as `start` | usage error | – | – | – | as `start` |
 | `gpy-agent config reload` | applied, or no agent running (unchanged) | rejected or not answered | usage error | – | – | – | – |
 | `gpy doctor` | no failed check (warnings allowed) | a check failed | usage error | – | – | – | – |

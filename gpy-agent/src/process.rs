@@ -71,6 +71,21 @@ pub fn wait_with_timeout_and_grace(
     timeout: Duration,
     grace: Duration,
 ) -> Result<Output, WaitError> {
+    wait_with_timeout_and_reap(child, timeout, grace, Duration::ZERO)
+}
+
+/// [`wait_with_timeout_and_grace`] that waits up to `reap` after `SIGKILL`
+/// for the child to be gone, for a caller about to exit: nothing would be
+/// left to collect it.
+///
+/// # Errors
+/// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
+pub fn wait_with_timeout_and_reap(
+    child: Child,
+    timeout: Duration,
+    grace: Duration,
+    reap: Duration,
+) -> Result<Output, WaitError> {
     let raw_pid = child.id();
 
     // If the child somehow survives SIGKILL this thread leaks, but never blocks the caller.
@@ -82,29 +97,34 @@ pub fn wait_with_timeout_and_grace(
     match result_rx.recv_timeout(timeout) {
         Ok(outcome) => outcome.map_err(WaitError::Io),
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            terminate_timed_out_child(raw_pid, &result_rx, grace);
+            terminate_timed_out_child(raw_pid, &result_rx, grace, reap);
             Err(WaitError::TimedOut(timeout))
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(WaitError::WorkerDisconnected),
     }
 }
 
-/// `SIGTERM`, wait up to `grace`, then `SIGKILL`. No-op off Unix.
+/// `SIGTERM`, wait up to `grace`, then `SIGKILL` and wait up to `reap`.
+/// No-op off Unix.
 fn terminate_timed_out_child(
     raw_pid: u32,
     result_rx: &mpsc::Receiver<std::io::Result<Output>>,
     grace: Duration,
+    reap: Duration,
 ) {
     #[cfg(unix)]
     {
         signal_process_group(raw_pid, nix::sys::signal::Signal::SIGTERM);
         if result_rx.recv_timeout(grace).is_err() {
             signal_process_group(raw_pid, nix::sys::signal::Signal::SIGKILL);
+            if !reap.is_zero() {
+                let _ = result_rx.recv_timeout(reap);
+            }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (raw_pid, result_rx, grace);
+        let _ = (raw_pid, result_rx, grace, reap);
     }
 }
 

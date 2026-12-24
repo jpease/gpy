@@ -16,7 +16,8 @@ commit 10bebda9eea9b547748ab033311ecdceecc1810d") and goes into the header.
 The output is rustfmt-formatted. It keeps gengo-language's semantics:
 languages in file order, every lookup list in that order (the priority
 tie-break picks the last of equals), and lookup keys sorted bytewise for
-binary search.
+binary search. `SUPPLEMENT` below adds what gengo's data lacks; the script
+fails once that data has it, and the entry is then removed.
 """
 
 import hashlib
@@ -30,6 +31,22 @@ import yaml
 OUT = Path(__file__).resolve().parent.parent / "gpy-agent/src/language/linguist/table.rs"
 DEFAULT_PRIORITY = 50
 GLOB_META = set("?[]{}!")
+
+# What gengo's data lacks, by language. Extensions: those `marker_extensions`
+# (language/metadata.rs) names, so both detection modes know the same files.
+# Heuristics: without one, the last language in file order wins a shared
+# extension (Forth has `.fs`, Wolfram has `.m`).
+SUPPLEMENT = {
+    "C++": {"extensions": ["cc", "cxx"]},
+    "F#": {"heuristics": [r"(?m)^\s*(#light|let|module|namespace|open|type)\b"]},
+    "JavaScript": {"extensions": ["cjs", "mjs"]},
+    "Objective-C": {
+        # Not `@interface` or `@class`: Doxygen comments in C headers use them.
+        "heuristics": [
+            r"""(?m)^\s*(@implementation\b|@end\s*$|@import\s+\w+(\.\w+)*;|#import\s+[<"].+\.h[>"])"""
+        ]
+    },
+}
 
 
 def const_name(name: str) -> str:
@@ -53,12 +70,26 @@ def lookup(languages: dict, key: str, consts: dict) -> list[tuple[str, list[str]
     return sorted(table.items(), key=lambda item: item[0].encode())
 
 
+def supplement(languages: dict) -> None:
+    """Merge SUPPLEMENT into `languages`; fail if the source data caught up."""
+    for name, extra in SUPPLEMENT.items():
+        attrs = languages[name]
+        extensions = extra.get("extensions", [])
+        both = set(extensions) & set(attrs["matchers"]["extensions"])
+        assert not both, f"{name}: upstream now lists {sorted(both)}"
+        attrs["matchers"]["extensions"].extend(extensions)
+        if "heuristics" in extra:
+            assert not attrs.get("heuristics"), f"{name}: upstream now has heuristics"
+            attrs["heuristics"] = extra["heuristics"]
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
     source = Path(sys.argv[1]).read_bytes()
     languages = yaml.safe_load(source)
+    supplement(languages)
     consts = {name: const_name(name) for name in languages}
     assert len(set(consts.values())) == len(consts), "constant names collide"
 
@@ -67,7 +98,8 @@ def main() -> int:
         "//!",
         f"//! Source: {sys.argv[2]},",
         f"//! `languages.yaml` (sha256 {hashlib.sha256(source).hexdigest()}).",
-        "//! The data is gengo's, derived from Linguist (MIT OR Apache-2.0).",
+        "//! The data is gengo's, derived from Linguist (MIT OR Apache-2.0), plus the",
+        "//! script's `SUPPLEMENT`.",
         "",
         "use super::Language;",
         "",

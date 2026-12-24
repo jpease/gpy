@@ -174,7 +174,7 @@ fn a_language_job_scheduled_before_a_config_reload_renders_with_the_reloaded_con
 
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
-    let languages = background_display_info(&detected, &theme, &reloaded.language, &repo);
+    let languages = background_display_info(&detected, &theme, &reloaded.language, &repo, None);
     let rewrite_with = |config: &Config| {
         ctx.instant_cache
             .write_language_variants(&repo, &languages, config, &theme, None, &palette)

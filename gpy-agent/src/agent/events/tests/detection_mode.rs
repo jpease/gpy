@@ -123,6 +123,7 @@ fn a_detection_mode_reload_redetects_a_project_a_shell_is_in() {
         &theme,
         &hybrid.language,
         &repo,
+        None,
     );
     assert!(
         !ctx.instant_cache
@@ -260,7 +261,7 @@ fn a_job_holding_a_detection_from_before_a_detection_mode_reload_leaves_the_new_
     let theme = ctx.theme_manager.get();
     let palette = ctx.palette_cache.get();
     let holds = |detected: &[DetectedLanguage]| {
-        let entries = background_display_info(detected, &theme, &hybrid.language, &repo);
+        let entries = background_display_info(detected, &theme, &hybrid.language, &repo, None);
         !ctx.instant_cache
             .write_language_variants(&repo, &entries, &hybrid, &theme, None, &palette)
             .expect("write language cache")

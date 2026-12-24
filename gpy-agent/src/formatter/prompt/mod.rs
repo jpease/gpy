@@ -1,5 +1,7 @@
 //! Template-rendered ANSI prompt formatter. Segments without a `format` (or
-//! whose template errors) emit nothing; [`PromptDialect`] selects text escaping.
+//! whose template errors) emit nothing, which [`PromptFormatter::try_render`]
+//! tells from a template that rendered to nothing; [`PromptDialect`] selects
+//! text escaping.
 
 use crate::Result;
 use crate::formatter::character_resolver::CharacterResolver;
@@ -7,7 +9,7 @@ use crate::formatter::clock_resolver::ClockResolver;
 use crate::formatter::directory_resolver::DirectoryResolver;
 use crate::formatter::duration_resolver::DurationResolver;
 use crate::formatter::git_resolver::GitResolver;
-use crate::formatter::language_resolver::{LanguageResolver, select_languages};
+use crate::formatter::language_resolver::{LanguageResolver, drawn_languages};
 use crate::formatter::status_resolver::StatusResolver;
 use crate::formatter::{Formatter, IsFirst, IsLast, PromptDialect, RenderContext, SegmentPosition};
 use crate::ipc::{LanguageInfo, Response};
@@ -25,14 +27,16 @@ impl PromptFormatter {
     pub const fn new(dialect: PromptDialect) -> Self {
         Self { dialect }
     }
-}
 
-impl Formatter for PromptFormatter {
-    fn render(&self, response: &Response, ctx: &RenderContext<'_>) -> Result<String> {
+    /// Render `response`'s segment: `Some(text)` when its template rendered,
+    /// to nothing included, and `None` when there is nothing to render it
+    /// with: no `format`, a template error (warned), or a response that is
+    /// no segment.
+    pub(crate) fn try_render(self, response: &Response, ctx: &RenderContext<'_>) -> Option<String> {
         let dialect = self.dialect;
         let segments = &ctx.theme.segments;
         let (config, theme, pos) = (ctx.config, ctx.theme, ctx.position);
-        let rendered = match response {
+        match response {
             Response::RepositoryStatus(repo) => render_resolved(
                 "git segment",
                 segments.git.format.as_deref(),
@@ -86,11 +90,16 @@ impl Formatter for PromptFormatter {
             // The reply is printed verbatim into the prompt, so protocol JSON must never reach it.
             Response::Error { message } => {
                 crate::debug_log!("formatter", "omitting segment after error: {message}");
-                String::new()
+                None
             }
-            Response::Ack | Response::AgentStatus(_) => String::new(),
-        };
-        Ok(rendered)
+            Response::Ack | Response::AgentStatus(_) => None,
+        }
+    }
+}
+
+impl Formatter for PromptFormatter {
+    fn render(&self, response: &Response, ctx: &RenderContext<'_>) -> Result<String> {
+        Ok(self.try_render(response, ctx).unwrap_or_default())
     }
 }
 
@@ -102,7 +111,7 @@ fn render_resolved<R: VariableResolver>(
     ctx: &RenderContext<'_>,
     dialect: PromptDialect,
     resolver: impl FnOnce() -> R,
-) -> String {
+) -> Option<String> {
     render_segment(component, format, |f| {
         render_via_template(&resolver(), ctx, dialect, f)
     })
@@ -135,43 +144,64 @@ fn render_with_prev_bg(
     Ok(dialect.encode(&spans))
 }
 
-/// Downgrade a template error to an empty segment (never break the live prompt),
+/// Downgrade a template error to no segment (never break the live prompt),
 /// surfacing it via [`crate::debug::warn_fallback`] for `gpy doctor`.
-fn render_or_warn(component: &str, result: crate::template::Result<String>) -> String {
+fn render_or_warn(component: &str, result: crate::template::Result<String>) -> Option<String> {
     match result {
-        Ok(rendered) => rendered,
+        Ok(rendered) => Some(rendered),
         Err(error) => {
             crate::debug::warn_fallback(component, "emitting empty segment", &error);
-            String::new()
+            None
         }
     }
 }
 
-/// No format → empty; template error → empty + `warn_fallback`.
+/// No format → `None`; template error → `None` + `warn_fallback`; a
+/// template that rendered, to nothing included → its text.
 fn render_segment(
     component: &str,
     format: Option<&str>,
     build: impl FnOnce(&str) -> crate::template::Result<String>,
-) -> String {
-    let Some(template) = format else {
-        return String::new();
-    };
-    render_or_warn(component, build(template))
+) -> Option<String> {
+    render_or_warn(component, build(format?))
 }
 
-/// Render each selected language independently and concatenate.
+/// Render the [`drawn_languages`], with a warning when one was left out.
+///
+/// # Errors
+/// Returns the first failure when no language renders.
 fn render_languages_via_template(
     languages: &[LanguageInfo],
     ctx: &RenderContext<'_>,
     dialect: PromptDialect,
     format: &str,
 ) -> crate::template::Result<String> {
-    let selected = select_languages(ctx.config, ctx.theme, languages);
+    let (drawn, failure) = drawn_languages(ctx.config, ctx.theme, &ctx.palette, languages);
+    if let Some(error) = failure {
+        if drawn.is_empty() {
+            return Err(error);
+        }
+        crate::debug::warn_fallback(
+            "language segment",
+            "leaving out the languages that failed",
+            &error,
+        );
+    }
+    render_language_pills(&drawn, ctx, dialect, format)
+}
+
+/// Render each language independently and concatenate.
+fn render_language_pills(
+    selected: &[&LanguageInfo],
+    ctx: &RenderContext<'_>,
+    dialect: PromptDialect,
+    format: &str,
+) -> crate::template::Result<String> {
     let last_index = selected.len().saturating_sub(1);
     let mut output = String::with_capacity(160);
     // Pill N's `prev_bg` is pill N-1's background (its language color).
     let mut prev_bg = ctx.prev_bg.clone();
-    for (index, lang) in selected.into_iter().enumerate() {
+    for (index, lang) in selected.iter().enumerate() {
         // Only the first pill inherits `is_first`, only the last `is_last`.
         let pill_position = SegmentPosition::new(
             if index == last_index {

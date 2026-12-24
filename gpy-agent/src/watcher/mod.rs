@@ -18,15 +18,18 @@
 
 mod coordinator;
 pub mod debouncer;
+pub(crate) mod dir_identity;
 pub mod filesystem;
 pub(crate) mod hot_reload;
 pub mod multi_repo;
 mod registry;
+#[cfg(all(test, unix))]
+mod reload_path_tests;
 mod watch_set;
 
 pub use coordinator::{DelayedEventScheduler, EventCallback, PendingCallback, WatchCoordinator};
-pub(crate) use registry::RepoFilter;
 pub use registry::WatchRegistry;
+pub(crate) use registry::{ReloadKind, RepoFilter};
 
 use crate::env_config::{DEBOUNCE_MS, DEFAULT_DEBOUNCE_MS};
 use registry::is_git_significant_relative;
@@ -128,6 +131,16 @@ impl PendingEvent {
         }
     }
 
+    /// A `Config` pending event for `path`.
+    #[must_use]
+    pub fn config(path: PathBuf) -> Self {
+        let repo = path.parent().unwrap_or(&path).to_path_buf();
+        Self {
+            event: FileEvent::Config { path },
+            repo,
+        }
+    }
+
     /// A `Git` pending event covering the whole repository (rescan).
     #[must_use]
     pub const fn git_whole_repo(repo: PathBuf) -> Self {
@@ -147,27 +160,6 @@ pub struct DebouncedEvent {
     pub event: FileEvent,
     /// Canonical repository root associated with the event.
     pub repo: PathBuf,
-}
-
-impl DebouncedEvent {
-    /// Whether every path behind this event lies in a `gpy/themes` tree, which
-    /// the theme watcher alone reloads.
-    #[must_use]
-    pub fn is_theme_only(&self) -> bool {
-        match &self.event {
-            FileEvent::Theme { .. } => true,
-            FileEvent::Git {
-                paths: GitPaths::Paths(paths),
-            } => paths
-                .iter()
-                .all(|path| !path_has_git_component(path) && is_in_gpy_themes(path)),
-            FileEvent::Git {
-                paths: GitPaths::WholeRepo,
-            }
-            | FileEvent::Language { .. }
-            | FileEvent::Config { .. } => false,
-        }
-    }
 }
 
 /// Determine if a file path should trigger prompt updates.
@@ -309,6 +301,14 @@ fn classify_event(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
         });
     }
 
+    if !is_in_git_dir && let Some(kind) = registry.reload_kind(path) {
+        let changed = path.to_path_buf();
+        return Some(match kind {
+            ReloadKind::Config => FileEvent::Config { path: changed },
+            ReloadKind::Theme => FileEvent::Theme { path: changed },
+        });
+    }
+
     // In-tree `.git/…` metadata; external gitdirs go through
     // `attribute_external_gitdir`.
     if is_in_git_dir
@@ -335,20 +335,26 @@ fn classify_event(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
     Some(event)
 }
 
-/// Lockfiles and version pins that invalidate the language cache but are not
-/// language-detection markers; mise's are
-/// [`TOOL_VERSION_CONFIG_FILES`](crate::language::version::TOOL_VERSION_CONFIG_FILES).
+/// The language change a language marker is as well as the config or theme
+/// change its registered directory makes of it: a shell may be working there.
+fn language_event_below_reload_path(path: &Path, registry: &WatchRegistry) -> Option<FileEvent> {
+    let file_name = path.file_name()?.to_str()?;
+    let is_marker = registry.reload_kind(path).is_some()
+        && !registry.is_registered_config_path(path)
+        && !is_in_gpy_themes(path)
+        && is_language_cache_trigger(path, file_name);
+    is_marker.then(|| FileEvent::Language {
+        path: path.to_path_buf(),
+    })
+}
+
+/// Lockfiles that invalidate the language cache but are neither
+/// language-detection markers nor version files (`crate::language::version`).
 const LANGUAGE_CACHE_LOCKFILES: &[&str] = &[
     "package-lock.json",
     "yarn.lock",
     "pnpm-lock.yaml",
     "Cargo.lock",
-    "rust-toolchain",
-    "rust-toolchain.toml",
-    "go.work",
-    ".python-version",
-    ".node-version",
-    ".nvmrc",
     "poetry.lock",
     "Gemfile.lock",
     "mix.lock",
@@ -357,11 +363,12 @@ const LANGUAGE_CACHE_LOCKFILES: &[&str] = &[
 ];
 
 /// Whether a change to `path` (named `file_name`) should invalidate the
-/// language cache: detection markers, [`LANGUAGE_CACHE_LOCKFILES`] and mise's
-/// version files. Case-sensitive.
+/// language cache: detection markers, [`LANGUAGE_CACHE_LOCKFILES`] and version
+/// files, mise's included. Case-sensitive.
 fn is_language_cache_trigger(path: &Path, file_name: &str) -> bool {
     crate::language::metadata::marker_file_names().contains(file_name)
         || LANGUAGE_CACHE_LOCKFILES.contains(&file_name)
+        || crate::language::version::VERSION_PIN_FILES.contains(&file_name)
         || crate::language::version::is_tool_version_config_path(path)
 }
 /// Watcher tuning parsed at startup.

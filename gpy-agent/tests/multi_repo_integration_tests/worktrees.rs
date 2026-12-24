@@ -32,6 +32,73 @@ fn common_remote_ref_change_outside_worktree_refreshes_linked_worktree() {
     );
 }
 
+/// Reftable's atomically replaced manifest must reach a linked-only subscriber.
+#[test]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn common_reftable_ref_change_refreshes_linked_worktree() {
+    let temp = tempdir().expect("create temp dir");
+    let base = fs::canonicalize(temp.path()).unwrap();
+    let main = base.join("main");
+    fs::create_dir_all(&main).unwrap();
+    let initialized = git_helpers::git_output(
+        &main,
+        &["init", "-q", "-b", "main", "--ref-format=reftable"],
+    );
+    if !initialized.status.success() {
+        let stderr = String::from_utf8_lossy(&initialized.stderr);
+        assert!(
+            stderr.contains("unknown option") || stderr.contains("unknown ref storage format"),
+            "reftable init failed unexpectedly: {stderr}"
+        );
+        eprintln!("SKIP: installed Git does not support reftable: {stderr}");
+        return;
+    }
+    git(&main, &["config", "core.fsmonitor", "false"]);
+    git(&main, &["commit", "--allow-empty", "-qm", "seed"]);
+    let seed = rev_parse(&main, "HEAD");
+    git(&main, &["update-ref", "refs/remotes/origin/main", &seed]);
+    git(&main, &["commit", "--allow-empty", "-qm", "advance"]);
+    let advanced = rev_parse(&main, "HEAD");
+    let linked = base.join("linked");
+    git(
+        &main,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    );
+    git(&linked, &["config", "branch.linked.remote", "."]);
+    git(
+        &linked,
+        &["config", "branch.linked.merge", "refs/remotes/origin/main"],
+    );
+    assert!(main.join(".git/reftable/tables.list").is_file());
+
+    let (watcher, events) = recording_watcher();
+    let linked_pid = std::process::id();
+    watcher.attach_client(linked_pid, &linked).unwrap();
+    arm_watch(&events, &[&linked]);
+    git(
+        &main,
+        &["update-ref", "refs/remotes/origin/main", &advanced],
+    );
+    assert!(
+        wait_for_repo(&events, &linked, Duration::from_secs(20)),
+        "shared reftable transaction must refresh a linked-only subscriber"
+    );
+
+    watcher.attach_client(linked_pid + 1, &main).unwrap();
+    arm_watch(&events, &[&linked, &main]);
+    git(&main, &["update-ref", "refs/remotes/origin/main", &seed]);
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
+    assert!(wait_for_repo(&events, &main, Duration::from_secs(20)));
+    watcher.unregister_client(linked_pid + 1);
+    arm_watch(&events, &[&linked]);
+    git(
+        &main,
+        &["update-ref", "refs/remotes/origin/main", &advanced],
+    );
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
+    assert_eq!(wake_count(&events, &main), 0);
+}
+
 /// An upstream config change in the main checkout refreshes the linked worktree.
 #[test]
 #[serial_test::file_serial(watcher_fsevents_bootstrap)]
@@ -61,6 +128,77 @@ fn common_config_upstream_change_outside_worktree_refreshes_linked_worktree() {
         wait_for_repo(&events, &linked, Duration::from_secs(20)),
         "a common-dir upstream config change must refresh the linked worktree"
     );
+}
+
+/// An editor replacement of the shared exclude file refreshes linked status.
+#[test]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn common_exclude_change_refreshes_linked_worktree() {
+    let temp = tempdir().expect("create temp dir");
+    let fixture = create_worktree_fixture(temp.path(), "wt_exclude", &["excluded"]);
+    let linked = fixture.linked.first().expect("one linked worktree");
+    let info = fixture.common.join("info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(linked.join("u.tmp"), "untracked").unwrap();
+    assert_eq!(
+        git_stdout(linked, &["status", "--porcelain", "--", "u.tmp"]),
+        "?? u.tmp\n"
+    );
+    let (watcher, events) = recording_watcher();
+    let pid = std::process::id();
+    watcher.attach_client(pid, linked).unwrap();
+    arm_watch(&events, &[linked]);
+    fs::write(info.join("exclude.new"), "*.tmp\n").unwrap();
+    fs::rename(info.join("exclude.new"), info.join("exclude")).unwrap();
+    assert!(
+        wait_for_repo(&events, linked, Duration::from_secs(20)),
+        "shared info/exclude replacement must refresh linked-only status"
+    );
+    assert_eq!(
+        git_stdout(linked, &["status", "--porcelain", "--", "u.tmp"]),
+        ""
+    );
+
+    let main = fs::canonicalize(&fixture.main).unwrap();
+    watcher.attach_client(pid + 1, &main).unwrap();
+    arm_watch(&events, &[linked, &main]);
+    fs::write(info.join("exclude"), "").unwrap();
+    assert!(wait_for_repo(&events, linked, Duration::from_secs(20)));
+    assert!(wait_for_repo(&events, &main, Duration::from_secs(20)));
+    thread::sleep(ABSENCE_WINDOW);
+    assert_eq!(wake_count(&events, linked), 1);
+    assert_eq!(wake_count(&events, &main), 1);
+}
+
+/// Bare common directories have no `.git` component to aid classification.
+#[test]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn bare_common_exclude_change_refreshes_linked_worktree() {
+    let temp = tempdir().unwrap();
+    let fixture = create_worktree_fixture(temp.path(), "source", &[]);
+    let bare = temp.path().join("bare.git");
+    git(
+        temp.path(),
+        &[
+            "clone",
+            "--bare",
+            fixture.main.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    let linked_dir = temp.path().join("linked");
+    git(
+        &bare,
+        &["worktree", "add", linked_dir.to_str().unwrap(), "main"],
+    );
+    let linked = fs::canonicalize(linked_dir).unwrap();
+    let info = bare.join("info");
+    fs::create_dir_all(&info).unwrap();
+    let (watcher, events) = recording_watcher();
+    watcher.attach_client(std::process::id(), &linked).unwrap();
+    arm_watch(&events, &[&linked]);
+    fs::write(info.join("exclude"), "*.tmp\n").unwrap();
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
 }
 
 /// A main-checkout `index` write is per-checkout state and must wake zero
@@ -211,6 +349,12 @@ fn common_dir_watch_survives_until_last_dependent_worktree_unregisters() {
     assert!(
         wait_for_repo(&events, &second, Duration::from_secs(20)),
         "the remaining dependent worktree must still receive shared metadata events"
+    );
+    arm_watch(&events, &[&second]);
+    fs::write(fixture.common.join("info/exclude"), "*.tmp\n").unwrap();
+    assert!(
+        wait_for_repo(&events, &second, Duration::from_secs(20)),
+        "the surviving worktree must retain its shared info watch"
     );
     assert_eq!(
         wake_count(&events, &first),

@@ -11,6 +11,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 shell_e2e_init "$ROOT"
 
+# The `text` theme draws no branch glyph; this overlay of it does.
+mkdir -p "$XDG_CONFIG_HOME/gpy/themes"
+printf 'extends = "text"\n[ui]\nnerd_font_defaults = true\n' >"$XDG_CONFIG_HOME/gpy/themes/text.toml"
 shell_e2e_text_config '"directory", "git"' true
 shell_e2e_start_agent || exit 1
 export GPY_AGENT_ENABLED=1

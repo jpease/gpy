@@ -245,8 +245,6 @@ function test_language_content
     # pyvenv.cfg rather than the daemon's global interpreter, so a fixture
     # version proves the venv path was taken without needing python at all.
     write_config '[language]' 'display = "text"' 'show_versions = true'
-    # pyproject.toml is one of the project markers segment_language_detect
-    # gates on; a bare .py file alone never reaches the agent.
     set -l py $__gpy_test_tmp_dir/lang-py
     mkdir -p $py/.venv/bin
     printf 'def main(): pass\n' >$py/main.py

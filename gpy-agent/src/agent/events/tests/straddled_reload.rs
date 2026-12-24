@@ -102,3 +102,48 @@ fn a_refresh_straddling_a_config_reload_publishes_with_the_reloaded_config() {
         "control: the two configs render differently"
     );
 }
+
+/// A scan that began before a reload changed a setting scans apply must not
+/// leave the old value in the status cache, whichever scan finishes last.
+#[test]
+#[serial_test::serial(global_ttl)]
+fn a_scan_straddling_a_stash_reload_does_not_bring_the_count_back() {
+    let (_tmp, repo) = create_temp_repo();
+    fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
+    commit_all(&repo);
+    fs::write(repo.join("a.txt"), "two\n").expect("modify a.txt");
+    assert!(git_in(&repo, &["stash", "-q"]));
+    let ctx = make_agent_context();
+    ctx.registry.register(u32::MAX, Some(repo.clone()));
+    let mut before = Config::default();
+    before.ui.enabled_segments.retain(|name| name != "language");
+    let mut after = before.clone();
+    after.git.stash_enabled = false;
+    let watcher_slot: SharedWatcherSlot = Arc::new(Mutex::new(None));
+    let reload = || {
+        handle_config_reload(
+            &ctx,
+            &watcher_slot,
+            WatcherConfig::default(),
+            true,
+            &before,
+            &after,
+        )
+        .expect("config reload should succeed");
+    };
+
+    // Dropping the runtime waits for the scan the reload spawned on it.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let entered = runtime.enter();
+    let backend = StraddlingBackend {
+        during_scan: &reload,
+    };
+    refresh_repo_status_with(&backend, &ctx, &repo, &before, None);
+    drop(entered);
+    drop(runtime);
+
+    let cached = ctx.cache.get_any(&repo).expect("the reload's scan landed");
+    assert_eq!(cached.stash_count, 0);
+}

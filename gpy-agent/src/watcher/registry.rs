@@ -3,7 +3,7 @@
 use super::filesystem;
 use crate::env_config::WATCH_WORKTREE;
 use crate::sync_ext::{MutexExt, RwLockExt};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -11,6 +11,15 @@ use std::sync::{Arc, Mutex, RwLock};
 /// Decides whether the repository rooted at the path may be watched. Built by
 /// the agent from configuration so the watcher does not depend on it.
 pub(crate) type RepoFilter = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// What a change at or below a registered reload path reloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReloadKind {
+    /// The configuration, and with it the palette and the active theme.
+    Config,
+    /// The active theme alone.
+    Theme,
+}
 
 /// All watcher state, shared by the coordinators and filesystem watcher of one
 /// process. Fields are independently locked: they are read on separate hot
@@ -29,12 +38,18 @@ pub struct WatchRegistry {
     common_gitdirs: RwLock<CommonGitDirs>,
     /// Config-file paths classified as [`FileEvent::Config`], canonical and absolute.
     config_paths: RwLock<HashSet<PathBuf>>,
+    /// Files and directories whose changes reload the config or the theme,
+    /// whatever git ignore rules and `git.watch_worktree` say.
+    reload_paths: RwLock<HashMap<PathBuf, ReloadKind>>,
     /// The effective `git.watch_worktree` setting.
     worktree_enabled: AtomicBool,
     /// Which repositories may be watched; `None` allows all.
     repo_filter: RwLock<Option<RepoFilter>>,
     /// Ignore caches consulted by the filesystem layer.
     ignore: filesystem::IgnoreCaches,
+    /// Which watched roots hold another as a submodule. Dropped with either
+    /// root, so [`Self::remove_roots`] and [`Self::clear_roots`] own that.
+    submodule_links: filesystem::SubmoduleLinks,
 }
 
 impl WatchRegistry {
@@ -46,15 +61,25 @@ impl WatchRegistry {
 
     /// [`Self::new`] over the given ignore caches.
     pub(crate) fn with_ignore(ignore: filesystem::IgnoreCaches) -> Self {
+        Self::with_sources(ignore, filesystem::SubmoduleLinks::default())
+    }
+
+    /// [`Self::new`] over the given ignore caches and submodule relations.
+    pub(crate) fn with_sources(
+        ignore: filesystem::IgnoreCaches,
+        submodule_links: filesystem::SubmoduleLinks,
+    ) -> Self {
         Self {
             roots: Mutex::new(HashSet::new()),
             worktree_roots: Mutex::new(HashSet::new()),
             external_gitdirs: RwLock::new(ExternalGitDirs::new()),
             common_gitdirs: RwLock::new(CommonGitDirs::new()),
             config_paths: RwLock::new(HashSet::new()),
+            reload_paths: RwLock::new(HashMap::new()),
             worktree_enabled: AtomicBool::new(env_watch_worktree_override().unwrap_or(true)),
             repo_filter: RwLock::new(None),
             ignore,
+            submodule_links,
         }
     }
 
@@ -86,6 +111,11 @@ impl WatchRegistry {
         &self.ignore
     }
 
+    /// The cached submodule relations among the watched roots.
+    pub(crate) const fn submodule_links(&self) -> &filesystem::SubmoduleLinks {
+        &self.submodule_links
+    }
+
     /// Record `root` as a watched git root.
     pub(crate) fn insert_root(&self, root: PathBuf) {
         self.roots.lock_or_recover().insert(root);
@@ -98,6 +128,7 @@ impl WatchRegistry {
         for root in roots {
             guard.remove(root);
             worktree_guard.remove(root);
+            self.submodule_links.forget_root(root);
         }
     }
 
@@ -105,6 +136,7 @@ impl WatchRegistry {
     pub(crate) fn clear_roots(&self) {
         self.roots.lock_or_recover().clear();
         self.worktree_roots.lock_or_recover().clear();
+        self.submodule_links.clear();
     }
 
     /// Record whether the working tree of `root` has a live recursive watch.
@@ -142,6 +174,17 @@ impl WatchRegistry {
             .map(Path::to_path_buf)
     }
 
+    /// `path` relative to the deepest watched root at or above it; empty for a
+    /// root itself, `None` outside every root.
+    pub(crate) fn path_below_longest_root<'path>(&self, path: &'path Path) -> Option<&'path Path> {
+        let guard = self.roots.lock_or_recover();
+        let root = path
+            .ancestors()
+            .find(|ancestor| guard.contains(*ancestor))?;
+        drop(guard);
+        path.strip_prefix(root).ok()
+    }
+
     /// The subset of `candidates` that are registered watched roots.
     pub(crate) fn filter_registered_roots(&self, candidates: Vec<PathBuf>) -> Vec<PathBuf> {
         let guard = self.roots.lock_or_recover();
@@ -153,18 +196,26 @@ impl WatchRegistry {
         registered
     }
 
-    pub(crate) fn register_config_path(&self, path: &Path) {
-        let mut guard = self.config_paths.write_or_recover();
-        for entry in normalize_config_paths(path) {
-            guard.insert(entry);
-        }
+    /// Classify changes to `path` as config changes. Returns the spellings
+    /// stored (canonical and absolute), for [`Self::unregister_config_path`].
+    pub(crate) fn register_config_path(&self, path: &Path) -> Vec<PathBuf> {
+        let spellings = normalize_config_paths(path);
+        self.config_paths
+            .write_or_recover()
+            .extend(spellings.iter().cloned());
+        spellings
     }
 
+    /// Drop one spelling [`Self::register_config_path`] returned.
     pub(crate) fn unregister_config_path(&self, path: &Path) {
-        let mut guard = self.config_paths.write_or_recover();
-        for entry in normalize_config_paths(path) {
-            guard.remove(&entry);
-        }
+        self.config_paths.write_or_recover().remove(path);
+    }
+
+    /// How many config and reload spellings are registered.
+    #[cfg(all(test, unix))]
+    pub(crate) fn registered_reload_count(&self) -> usize {
+        let config_paths = self.config_paths.read_or_recover().len();
+        config_paths.saturating_add(self.reload_paths.read_or_recover().len())
     }
 
     /// Whether `path` is a registered config path. Hot path, so no
@@ -172,6 +223,61 @@ impl WatchRegistry {
     /// canonical and absolute spellings.
     pub(crate) fn is_registered_config_path(&self, path: &Path) -> bool {
         self.config_paths.read_or_recover().contains(path)
+    }
+
+    /// Classify every change at or below `path` as `kind`. Returns the
+    /// spellings stored (canonical and absolute), for
+    /// [`Self::unregister_reload_path`]: once `path` moved, they can no longer
+    /// be derived from it.
+    #[must_use = "the spellings are needed to unregister"]
+    pub(crate) fn register_reload_path(&self, path: &Path, kind: ReloadKind) -> Vec<PathBuf> {
+        let spellings = normalize_config_paths(path);
+        self.reload_paths
+            .write_or_recover()
+            .extend(spellings.iter().map(|spelling| (spelling.clone(), kind)));
+        spellings
+    }
+
+    /// Drop one spelling [`Self::register_reload_path`] returned.
+    pub(crate) fn unregister_reload_path(&self, path: &Path) {
+        self.reload_paths.write_or_recover().remove(path);
+    }
+
+    /// What a change to `path` reloads: the kind of the nearest registered
+    /// path at or above it.
+    pub(crate) fn reload_kind(&self, path: &Path) -> Option<ReloadKind> {
+        let guard = self.reload_paths.read_or_recover();
+        if guard.is_empty() {
+            return None;
+        }
+        path.ancestors()
+            .find_map(|ancestor| guard.get(ancestor).copied())
+    }
+
+    /// A registered config path that a change somewhere in `scopes`, or
+    /// anywhere when empty, may have touched: one at, above or below a scope.
+    pub(crate) fn config_path_in_scopes(&self, scopes: &[PathBuf]) -> Option<PathBuf> {
+        let in_scope = |path: &&PathBuf| {
+            scopes.is_empty()
+                || scopes
+                    .iter()
+                    .any(|scope| path.starts_with(scope) || scope.starts_with(path))
+        };
+        let file = self
+            .config_paths
+            .read_or_recover()
+            .iter()
+            .find(in_scope)
+            .cloned();
+        file.or_else(|| {
+            self.reload_paths
+                .read_or_recover()
+                .iter()
+                .filter(|(_, kind)| **kind == ReloadKind::Config)
+                .map(|(path, _)| path)
+                .find(in_scope)
+                .cloned()
+        })
     }
 
     /// Record an external gitdir → working-root mapping; both paths canonical.
@@ -279,28 +385,25 @@ impl WatchRegistry {
 
     /// Parent repository roots whose gitlink status can change because
     /// submodule metadata at `path` changed; empty outside submodule gitdirs.
-    /// Includes registered intermediate parents for nested submodules.
+    /// Includes registered intermediate parents for nested submodules. External
+    /// admin ownership is resolved at registration, replaced on re-arm, and
+    /// removed at teardown; no git or filesystem lookup runs on this path.
+    /// The owner's recursive admin watch covers `modules/` even without a
+    /// registered child, including linked-worktree admin directories.
     pub(crate) fn attribute_submodule_parents(&self, path: &Path) -> Vec<PathBuf> {
-        let Some((super_root, modules_root)) = split_at_git_dir_modules(path) else {
-            return Vec::new();
-        };
+        let mut parents = Vec::new();
+        if let Some((super_root, modules_root)) = split_at_git_dir_modules(path)
+            && owning_submodule_gitdir(path, &modules_root).is_some()
+        {
+            parents.push(super_root);
+        }
 
-        let Some(owning_gitdir) = owning_submodule_gitdir(path, &modules_root) else {
-            return Vec::new();
-        };
-
-        let mut parents = vec![super_root];
         let guard = self.external_gitdirs.read_or_recover();
-        parents.extend(
-            guard
-                .iter()
-                .filter(|(git_dir, _)| {
-                    // Proper ancestor only: the owning gitdir is delivered by
-                    // `attribute_external_gitdir`.
-                    owning_gitdir.starts_with(git_dir) && git_dir.as_path() != owning_gitdir
-                })
-                .map(|(_, git_root)| git_root.clone()),
-        );
+        parents.extend(guard.iter().filter_map(|(git_dir, git_root)| {
+            let relative = path.strip_prefix(git_dir).ok()?;
+            owning_submodule_gitdir(relative, Path::new("modules"))?;
+            Some(git_root.clone())
+        }));
         drop(guard);
         parents
     }
@@ -402,13 +505,16 @@ pub(super) fn is_git_significant_relative(relative: &Path) -> bool {
 type CommonGitDirs = std::collections::HashMap<PathBuf, std::collections::HashSet<PathBuf>>;
 
 /// Whether `relative` (inside a common git directory) names state shared by all
-/// worktrees: branch/remote refs, `refs/stash`, `packed-refs`, `config`. `HEAD`
-/// and `index` are per-checkout and excluded, else every `git add` would wake
-/// every worktree.
+/// worktrees: branch/remote refs, `refs/stash`, `packed-refs`, `config`,
+/// `info/exclude`, and the reftable manifest. That manifest also stores
+/// main-checkout refs, so replacement conservatively refreshes siblings.
+/// Loose `HEAD` and `index` remain per-checkout and never fan out.
 pub(super) fn is_common_gitdir_significant_relative(relative: &Path) -> bool {
     if relative.starts_with("refs/heads")
         || relative.starts_with("refs/remotes")
         || relative == Path::new("refs/stash")
+        || relative == Path::new("reftable/tables.list")
+        || relative == Path::new("info/exclude")
     {
         return true;
     }
@@ -437,7 +543,7 @@ pub(super) fn split_at_git_dir_modules(path: &Path) -> Option<(PathBuf, PathBuf)
 /// for internal churn. Submodule names may contain `/`, so ancestors are
 /// scanned deepest-first for one whose remainder is git-significant. A
 /// `<gitdir>/logs` match is tolerated: reflog writes coalesce with the ref update.
-fn owning_submodule_gitdir(path: &Path, modules_root: &Path) -> Option<PathBuf> {
+fn owning_submodule_gitdir<'path>(path: &'path Path, modules_root: &Path) -> Option<&'path Path> {
     for ancestor in path.ancestors().skip(1) {
         if ancestor == modules_root || !ancestor.starts_with(modules_root) {
             return None;
@@ -445,8 +551,52 @@ fn owning_submodule_gitdir(path: &Path, modules_root: &Path) -> Option<PathBuf> 
         if let Ok(relative) = path.strip_prefix(ancestor)
             && is_git_significant_relative(relative)
         {
-            return Some(ancestor.to_path_buf());
+            return Some(ancestor);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod submodule_tests {
+    use super::*;
+
+    #[test]
+    fn external_admin_submodule_metadata_routes_only_to_its_owner() {
+        let registry = WatchRegistry::new();
+        let admin = Path::new("/common/worktrees/linked");
+        let owner = Path::new("/linked");
+        registry.register_external_gitdir(admin, owner);
+        registry.register_external_gitdir(
+            Path::new("/common/worktrees/sibling"),
+            Path::new("/sibling"),
+        );
+        for relative in [
+            "modules/sub/HEAD",
+            "modules/libs/sub/index",
+            "modules/sub/modules/nested/refs/heads/main",
+        ] {
+            assert_eq!(
+                registry.attribute_submodule_parents(&admin.join(relative)),
+                vec![owner.to_path_buf()]
+            );
+        }
+        for relative in [
+            "HEAD",
+            "index",
+            "modules/sub/objects/aa/bb",
+            "modules/sub/description",
+            "modules/sub/refs/tags/v1",
+        ] {
+            assert_eq!(
+                registry.attribute_submodule_parents(&admin.join(relative)),
+                Vec::<PathBuf>::new()
+            );
+        }
+        registry.unregister_external_gitdir(admin);
+        assert_eq!(
+            registry.attribute_submodule_parents(&admin.join("modules/sub/HEAD")),
+            Vec::<PathBuf>::new()
+        );
+    }
 }

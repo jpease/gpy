@@ -1,5 +1,7 @@
-use super::super::ignore::force_added::CachedForceAdded;
+use super::super::ignore::force_added::{CachedForceAdded, LISTING_ATTEMPTS};
 use super::*;
+use crate::watcher::filesystem::submodule_links;
+use std::assert_matches;
 use std::sync::atomic::AtomicUsize;
 
 /// How long the stand-in `git ls-files` takes.
@@ -421,7 +423,7 @@ fn force_added_set_picks_up_an_index_change_after_the_refresh() {
         .unwrap_or_else(Instant::now);
     let mut picked_up = false;
     while Instant::now() < deadline {
-        if is_force_added(&repo, &second, &registry, Lookup::Wait) {
+        if is_force_added(&repo, &second, &registry, Lookup::Wait, None) {
             picked_up = true;
             break;
         }
@@ -474,4 +476,266 @@ fn nested_unignore_is_honored_and_invalidates_on_edit() {
         path_is_gitignored(repo, &target, &registry),
         "dropping the nested negation must re-ignore the path without a restart"
     );
+}
+
+/// A watched repo ignoring `*.log` whose `git ls-files` parks until the
+/// returned gate opens, then answers `listed`.
+fn repo_with_gated_listing(
+    tmp: &tempfile::TempDir,
+    listed: &[&str],
+) -> (PathBuf, Arc<WatchRegistry>, TestGate) {
+    let repo = fake_repo_with_index(tmp);
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let listing: Vec<PathBuf> = listed.iter().map(|name| repo.join(name)).collect();
+    let release = new_gate();
+    let release_for_ls_files = Arc::clone(&release);
+    let registry = test_registry_with_ls_files(true, HashSet::from([repo.clone()]), move |_| {
+        wait_for_gate(&release_for_ls_files, GATE_BUDGET);
+        listing.clone()
+    });
+    (repo, registry, release)
+}
+
+/// [`recording_callback`], shared as the event thread shares its own.
+fn shared_recording_callback() -> (Arc<PendingCallback>, CapturedEvents) {
+    let (callback, events) = recording_callback();
+    (Arc::new(callback), events)
+}
+
+/// Process one data edit of `path`, delivering to `callback`.
+fn edit(registry: &Arc<WatchRegistry>, callback: &Arc<PendingCallback>, path: PathBuf) {
+    let event = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any))).add_path(path);
+    FileSystemWatcher::process_event(
+        &event,
+        callback,
+        registry,
+        TEST_FOLLOWUP_DELAY,
+        &no_op_scheduler(),
+    );
+}
+
+/// Open `release` and wait for the listing of `repo` to be stored, then for
+/// its deliveries, which follow outside the cache lock.
+fn land_listing(registry: &Arc<WatchRegistry>, repo: &Path, release: &TestGate) {
+    open_gate(release);
+    let landed = wait_until(GATE_BUDGET, || {
+        registry
+            .ignore()
+            .force_added
+            .lock()
+            .unwrap()
+            .get(repo)
+            .is_some_and(|cached| !cached.refreshing())
+    });
+    assert!(landed, "the gated listing should land");
+    std::thread::sleep(Duration::from_millis(100));
+}
+
+/// An edit judged ignored while the listing runs is delivered once the
+/// listing shows the file to be tracked.
+#[test]
+fn an_edit_suppressed_during_a_listing_is_delivered_when_it_turns_out_tracked() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let (repo, registry, release) = repo_with_gated_listing(&tmp, &["f.log"]);
+    let (callback, events) = shared_recording_callback();
+    let tracked = repo.join("f.log");
+
+    edit(&registry, &callback, tracked.clone());
+    let held_back = events.lock().unwrap().is_empty();
+    land_listing(&registry, &repo, &release);
+
+    assert!(
+        held_back,
+        "nothing is known about the file until the listing lands"
+    );
+    let delivered = std::mem::take(&mut *events.lock().unwrap());
+    assert_matches!(
+        delivered.as_slice(),
+        [PendingEvent { repo: attributed, event: FileEvent::Git { paths } }]
+            if *attributed == repo && paths.as_slice() == Some(std::slice::from_ref(&tracked))
+    );
+}
+
+/// Ignored churn the listing does not name causes no refresh.
+#[test]
+fn an_edit_suppressed_during_a_listing_stays_suppressed_when_untracked() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let (repo, registry, release) = repo_with_gated_listing(&tmp, &["other.log"]);
+    let (callback, events) = shared_recording_callback();
+
+    edit(&registry, &callback, repo.join("noise.log"));
+    land_listing(&registry, &repo, &release);
+
+    let delivered = events.lock().unwrap();
+    assert!(delivered.is_empty(), "no event expected, got {delivered:?}");
+}
+
+/// What `MAX_PATHS + 1` suppressed edits yield once a listing of `listed` lands.
+fn events_after_overflowing_the_waiting_list(listed: &[&str]) -> Vec<PendingEvent> {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let (repo, registry, release) = repo_with_gated_listing(&tmp, listed);
+    let (callback, events) = shared_recording_callback();
+
+    for index in 0..=GitPaths::MAX_PATHS {
+        edit(
+            &registry,
+            &callback,
+            repo.join(format!("noise-{index}.log")),
+        );
+    }
+    land_listing(&registry, &repo, &release);
+    std::mem::take(&mut *events.lock().unwrap())
+}
+
+/// More suppressed paths than are remembered become one whole-repository
+/// refresh, and only if the repository has tracked, ignored files at all.
+#[test]
+fn overflowing_suppressed_edits_refresh_the_whole_repo_only_if_files_are_tracked() {
+    let with_tracked = events_after_overflowing_the_waiting_list(&["tracked.log"]);
+    let without = events_after_overflowing_the_waiting_list(&[]);
+
+    assert_matches!(
+        with_tracked.as_slice(),
+        [PendingEvent {
+            event: FileEvent::Git {
+                paths: GitPaths::WholeRepo
+            },
+            ..
+        }]
+    );
+    assert!(without.is_empty(), "no event expected, got {without:?}");
+}
+
+/// Tell the watcher that an ignore file of a repository it does not watch
+/// changed, which moves the rules counter every repository shares.
+fn change_rules_elsewhere(registry: &Arc<WatchRegistry>) {
+    super::super::ignore::ignore_file_changed(Path::new("/gpy-elsewhere/.gitignore"), registry);
+}
+
+/// Another repository's rule change during a listing proves nothing about
+/// this one: the listing runs again, and ignored churn held meanwhile is
+/// judged against it, not reported.
+#[test]
+fn a_rule_change_elsewhere_during_a_listing_does_not_report_ignored_churn() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = fake_repo_with_index(&tmp);
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let listing = vec![repo.join("tracked.log")];
+    let runs = Arc::new(AtomicUsize::new(0));
+    let entered = new_gate();
+    let release = new_gate();
+    let (runs_for_ls_files, entered_for_ls_files, release_for_ls_files) = (
+        Arc::clone(&runs),
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    );
+    let registry = test_registry_with_ls_files(true, HashSet::from([repo.clone()]), move |_| {
+        if runs_for_ls_files.fetch_add(1, Ordering::SeqCst) == 0 {
+            open_gate(&entered_for_ls_files);
+            wait_for_gate(&release_for_ls_files, GATE_BUDGET);
+        }
+        listing.clone()
+    });
+    let (callback, events) = shared_recording_callback();
+
+    edit(&registry, &callback, repo.join("noise.log"));
+    edit(&registry, &callback, repo.join("tracked.log"));
+    assert!(wait_for_gate(&entered, GATE_BUDGET), "the listing starts");
+    change_rules_elsewhere(&registry);
+    land_listing(&registry, &repo, &release);
+
+    let delivered = std::mem::take(&mut *events.lock().unwrap());
+    assert_matches!(
+        delivered.as_slice(),
+        [PendingEvent { event: FileEvent::Git { paths }, .. }]
+            if paths.as_slice() == Some(&[repo.join("tracked.log")][..]),
+        "only the tracked file is reported"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2, "one listing more");
+}
+
+/// Rules that keep changing do not keep git listing: after
+/// [`LISTING_ATTEMPTS`] runs the held paths are reported unjudged.
+#[test]
+fn listings_racing_rule_changes_are_bounded() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = fake_repo_with_index(&tmp);
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let listing = vec![repo.join("tracked.log")];
+    let runs = Arc::new(AtomicUsize::new(0));
+    let runs_for_ls_files = Arc::clone(&runs);
+    let shared: Arc<Mutex<std::sync::Weak<WatchRegistry>>> = Arc::default();
+    let shared_for_ls_files = Arc::clone(&shared);
+    let registry = test_registry_with_ls_files(true, HashSet::from([repo.clone()]), move |_| {
+        runs_for_ls_files.fetch_add(1, Ordering::SeqCst);
+        let listed_for = shared_for_ls_files.lock().unwrap().upgrade();
+        if let Some(owner) = listed_for {
+            change_rules_elsewhere(&owner);
+        }
+        listing.clone()
+    });
+    *shared.lock().unwrap() = Arc::downgrade(&registry);
+    let (callback, events) = shared_recording_callback();
+    let noise = repo.join("noise.log");
+
+    edit(&registry, &callback, noise.clone());
+    land_listing(&registry, &repo, &new_gate());
+
+    assert_eq!(runs.load(Ordering::SeqCst), LISTING_ATTEMPTS);
+    assert!(
+        has_git_event_for(&events, &noise),
+        "a path no listing could judge is reported"
+    );
+}
+
+/// The roots of the Git events in `events`, sorted.
+fn git_roots(events: &CapturedEvents) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|pending| matches!(pending.event, FileEvent::Git { .. }))
+        .map(|pending| pending.repo.clone())
+        .collect();
+    roots.sort();
+    roots
+}
+
+/// A held edit changes the superproject's gitlink as a prompt one does.
+#[test]
+fn an_edit_held_in_a_submodule_also_refreshes_its_superproject_when_delivered() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let outer = std::fs::canonicalize(tmp.path()).expect("canonicalize outer");
+    let sub = outer.join("sub");
+    std::fs::create_dir_all(sub.join(".git")).expect("submodule git dir");
+    std::fs::write(sub.join(".git").join("index"), b"index").expect("write index");
+    std::fs::write(sub.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let tracked = sub.join("f.log");
+    let listing = vec![tracked.clone()];
+    let release = new_gate();
+    let release_for_ls_files = Arc::clone(&release);
+    let registry = Arc::new(WatchRegistry::with_sources(
+        IgnoreCaches::new(Arc::new(move |_: &Path| {
+            wait_for_gate(&release_for_ls_files, GATE_BUDGET);
+            Some(listing.clone())
+        })),
+        SubmoduleLinks::new(Arc::new(|_: &Path, _: &Path| Some(true))),
+    ));
+    registry.set_worktree_enabled(true);
+    for root in [&outer, &sub] {
+        registry.insert_root(root.clone());
+        registry.set_root_worktree_watched(root, true);
+    }
+    submodule_links::repo_armed(&sub, &registry);
+    assert!(wait_until(GATE_BUDGET, || registry
+        .submodule_links()
+        .settled()));
+    let (callback, events) = shared_recording_callback();
+
+    edit(&registry, &callback, tracked);
+    let held_back = events.lock().unwrap().is_empty();
+    land_listing(&registry, &sub, &release);
+
+    assert!(held_back, "the edit is held while the listing runs");
+    assert_eq!(git_roots(&events), vec![outer, sub]);
 }

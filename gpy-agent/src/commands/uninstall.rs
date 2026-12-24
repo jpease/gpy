@@ -7,10 +7,12 @@ use super::lifecycle;
 use super::output;
 use super::rc_block::{has_start, remove_blocks};
 use super::setup::{DataRoot, Environment, SHELLS, shell_dir_for};
-use super::setup_fish::{is_gpy_prompt_link, legacy_trees};
+use super::setup_fish::is_gpy_prompt_link;
 use super::setup_install::{
     fish_completions_dir, install_lock_file, plugins_target, roots_overlap,
 };
+use super::setup_leftovers::legacy_trees;
+use super::setup_wiring::startup_files;
 use crate::shell::Shell;
 use crate::{Error, Result, paths};
 use std::fs;
@@ -204,19 +206,11 @@ fn build_plan(env: &Environment) -> Result<Plan> {
         integration.push(plugins_target(&data_root));
     }
     integration.push(install_lock_file(&data_root));
-    integration.extend(legacy_trees(&config_home, &data_root.0));
+    integration.extend(legacy_trees(&config_home, &data_root.0).map(|(_, dir)| dir));
 
-    let mut candidates = vec![
-        home.join(".bashrc"),
-        home.join(".bash_profile"),
-        home.join(".bash_login"),
-        home.join(".profile"),
-    ];
-    if let Some(zdotdir) = env.zdotdir.as_deref().filter(|dir| *dir != home) {
-        candidates.push(zdotdir.join(".zshrc"));
-    }
-    candidates.push(home.join(".zshrc"));
-    candidates.push(fish_dir.join("config.fish"));
+    let candidates = [Shell::Bash, Shell::Zsh, Shell::Fish]
+        .into_iter()
+        .flat_map(|shell| startup_files(env, shell));
 
     let mut rc_files = Vec::new();
     let mut unreadable = Vec::new();
@@ -482,26 +476,29 @@ fn stop_if_supervisor(raw_pid: i32, pidfile: &Path) {
     output::plain(format_args!("Stopped supervisor process {raw_pid}"));
 }
 
-/// Take the GPY block out of every listed rc file. A file that can no longer
-/// be read is skipped; one that cannot be rewritten stops the run before any
-/// shell tree is removed.
+/// Take the GPY block out of every listed rc file. One that is gone was
+/// cleaned through another entry that is the same file on disk. One that can
+/// no longer be read is skipped; one that cannot be rewritten stops the run
+/// before any shell tree is removed.
 fn clean_rc_files(rc_files: &[PathBuf], tally: &mut Tally) -> Result<()> {
     for rc in rc_files {
         let outcome = match remove_blocks(rc) {
             Ok(outcome) => outcome,
             Err(err) => {
-                if let Err(read_err) = fs::read(rc) {
+                let Err(read_err) = fs::read(rc) else {
+                    return Err(err);
+                };
+                if read_err.kind() != ErrorKind::NotFound {
                     output::warn_stderr(format_args!("skipped {}: {read_err}", rc.display()));
                     tally.skipped_rc.push(rc.clone());
-                    continue;
                 }
-                return Err(err);
+                continue;
             }
         };
-        if outcome.deleted_file {
+        if let Some(file) = &outcome.deleted_file {
             output::plain(format_args!(
                 "Removed {} (created by GPY, now empty)",
-                rc.display()
+                file.display()
             ));
         } else if outcome.removed {
             output::plain(format_args!("Removed the GPY block from {}", rc.display()));

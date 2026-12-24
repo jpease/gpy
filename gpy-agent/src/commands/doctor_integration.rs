@@ -53,9 +53,16 @@ pub(super) fn check_shell_integrations(installed: &[InstalledIntegration]) -> bo
                 integration.rc.display(),
                 entry.display()
             ));
-            output::detail(format_args!(
-                "Remediation: run `gpy setup --shell {shell}` to install the scripts and update the block."
-            ));
+            if integration.edited {
+                output::detail(format_args!(
+                    "Remediation: `gpy setup` leaves an edited block alone, so delete the lines from '# >>> gpy-init >>>' to '# <<< gpy-init <<<' in {}, then run `gpy setup --shell {shell}`.",
+                    integration.rc.display()
+                ));
+            } else {
+                output::detail(format_args!(
+                    "Remediation: run `gpy setup --shell {shell}` to install the scripts and update the block."
+                ));
+            }
             healthy = false;
             continue;
         }

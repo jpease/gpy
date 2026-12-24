@@ -4,16 +4,23 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 
+#[cfg(unix)]
+#[path = "common/dir_change.rs"]
+mod dir_change;
 #[path = "common/env_guard.rs"]
 mod env_guard;
 #[path = "common/wait.rs"]
 mod wait;
 
 use env_guard::EnvGuard;
+use gpy_agent::config::Config;
+use gpy_agent::config::manager::ConfigManager;
 use gpy_agent::theme::ThemeManager;
+use gpy_agent::watcher::WatchRegistry;
 use serial_test::serial;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use wait::wait_until;
@@ -244,6 +251,58 @@ fn watcher_reloads_edits_to_an_overlay_and_its_plugin_base() {
     );
 }
 
+/// With worktree watching off, edits to a plugin base still reload: below the
+/// config root through the config manager's registration, elsewhere
+/// (`GPY_BUNDLED_PLUGIN_DIR`) through the theme manager's own.
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn plugin_base_edits_reload_without_worktree_watching() {
+    for bundled in [false, true] {
+        let temp_dir = TempDir::new().unwrap();
+        let config_home = temp_dir.path().join("config");
+        let mut env = EnvGuard::cleared(&["GPY_CONFIG_PATH"]);
+        env.set("HOME", temp_dir.path());
+        env.set("XDG_CONFIG_HOME", &config_home);
+        env.set("GPY_WATCH_WORKTREE", "0");
+        let plugin_home = if bundled {
+            let elsewhere = temp_dir.path().join("elsewhere");
+            env.set("GPY_BUNDLED_PLUGIN_DIR", elsewhere.join("gpy/plugins"));
+            elsewhere
+        } else {
+            config_home.clone()
+        };
+        let plugin_dir = install_acme_theme(&plugin_home, "community", &icon_theme("P"));
+        let base_path = plugin_dir.join("themes/community.toml");
+        let user_themes = config_home.join("gpy/themes");
+        fs::create_dir_all(&user_themes).unwrap();
+        fs::write(
+            user_themes.join("mine.toml"),
+            overlay_theme("community", "1"),
+        )
+        .unwrap();
+
+        let registry = Arc::new(WatchRegistry::new());
+        let config = ConfigManager::from_config(Config::default()).unwrap();
+        let manager = ThemeManager::new("mine").unwrap();
+        assert_eq!(prompt_symbol(&manager), "P");
+        config
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        manager
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+
+        let reloaded = wait_until(Duration::from_secs(10), Duration::from_millis(200), || {
+            fs::write(&base_path, icon_theme("Q")).unwrap();
+            prompt_symbol(&manager) == "Q"
+        });
+        manager.stop_watching();
+        config.stop_watching();
+        assert!(reloaded, "bundled={bundled}: the base edit must reload");
+    }
+}
+
 /// An overlay created over the active builtin switches the source to the
 /// chain `default (user) → default (builtin)`, inherits the builtin's other
 /// keys, and reloads on its own later edits.
@@ -441,4 +500,164 @@ fn a_reload_failing_the_check_keeps_the_current_theme() {
     fs::write(&mine, icon_theme("C")).unwrap();
     assert!(manager.reload().unwrap(), "a passing theme applies");
     assert_eq!(prompt_symbol(&manager), "C");
+}
+
+/// Theme edits keep reloading after the whole config directory is moved,
+/// relinked or replaced. The change reaches the theme manager through the
+/// config reload it causes, as in the agent.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn theme_edits_reload_after_the_config_directory_is_replaced() {
+    for change in &dir_change::DIR_CHANGES {
+        let temp_dir = TempDir::new().unwrap();
+        let base = fs::canonicalize(temp_dir.path()).unwrap();
+        let config_home = base.join("config");
+        let mut env = EnvGuard::cleared(&["GPY_CONFIG_PATH", "GPY_WATCH_WORKTREE"]);
+        env.set("HOME", &base);
+        env.set("XDG_CONFIG_HOME", &config_home);
+        let gpy_dir = config_home.join("gpy");
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(gpy_dir.join("themes")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let theme_path = gpy_dir.join("themes/mine.toml");
+        fs::write(&theme_path, icon_theme("A")).unwrap();
+        (change.prepare)(&gpy_dir, &elsewhere);
+
+        let registry = Arc::new(WatchRegistry::new());
+        let themes = Arc::new(ThemeManager::new("mine").unwrap());
+        let config = ConfigManager::from_config(Config::default()).unwrap();
+        let reloaded_by_config = Arc::clone(&themes);
+        config.set_reload_callback(Arc::new(move |_old, _new| {
+            reloaded_by_config.reload().map(drop)
+        }));
+        themes
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        config
+            .start_watching_with(Duration::from_millis(50), &registry)
+            .unwrap();
+        let edit = |icon: &str| {
+            wait_until(Duration::from_secs(10), Duration::from_millis(200), || {
+                fs::write(&theme_path, icon_theme(icon)).unwrap();
+                prompt_symbol(&themes) == icon
+            })
+        };
+        let live = edit("B");
+        (change.apply)(&gpy_dir, &elsewhere);
+        std::thread::sleep(Duration::from_millis(1500));
+        let followed = edit("C");
+        config.stop_watching();
+        themes.stop_watching();
+        assert!(live, "{}: live before the change", change.name);
+        assert!(followed, "{}: an edit after the change", change.name);
+    }
+}
+
+/// While the config directory is gone, switching themes must not recreate it:
+/// a user linking it back would get the link inside the new directory.
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn switching_themes_does_not_recreate_a_missing_config_directory() {
+    let temp_dir = TempDir::new().unwrap();
+    let _env = EnvGuard::set_one("XDG_CONFIG_HOME", temp_dir.path());
+    let manager = ThemeManager::new("default").unwrap();
+    manager.start_watching(Duration::from_millis(50)).unwrap();
+    let gpy_dir = temp_dir.path().join("gpy");
+    assert!(
+        gpy_dir.join("themes").is_dir(),
+        "created on the first start"
+    );
+
+    fs::remove_dir_all(&gpy_dir).unwrap();
+    manager.switch_theme("text").unwrap();
+    manager.reload().unwrap();
+    manager.stop_watching();
+    assert!(!gpy_dir.exists());
+}
+
+/// A theme linked into another directory: every save that replaces the target
+/// reloads, not just the first; after the link is switched, edits to the new
+/// target reload and edits to the old one run no reload; a target missing for
+/// a while is seen to return; and other files beside the target run none.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn a_linked_theme_follows_its_target() {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SETTLE: Duration = Duration::from_millis(1500);
+    let temp_dir = TempDir::new().unwrap();
+    let base = fs::canonicalize(temp_dir.path()).unwrap();
+    let _env = EnvGuard::set_one("XDG_CONFIG_HOME", &base);
+    let user_themes = base.join("gpy/themes");
+    fs::create_dir_all(&user_themes).unwrap();
+    let (first, second) = (base.join("one/t.toml"), base.join("two/u.toml"));
+    for target in [&first, &second] {
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, icon_theme("A")).unwrap();
+    }
+    let link = user_themes.join("mine.toml");
+    symlink(&first, &link).unwrap();
+
+    let manager = ThemeManager::new("mine").unwrap();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    manager.set_reload_callback(Arc::new(move |reload| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        reload();
+    }));
+    manager.start_watching(Duration::from_millis(50)).unwrap();
+    std::thread::sleep(SETTLE);
+    // Saved once: repeating it would hide a watch lost to an earlier save.
+    let save = |target: &Path, icon: &str| {
+        let staged = target.with_extension("tmp");
+        fs::write(&staged, icon_theme(icon)).unwrap();
+        fs::rename(&staged, target).unwrap();
+    };
+    let shows = |icon: &str| {
+        wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+            prompt_symbol(&manager) == icon
+        })
+    };
+    for icon in ["B", "C", "D"] {
+        save(&first, icon);
+        assert!(shows(icon), "save {icon}");
+        std::thread::sleep(SETTLE);
+    }
+
+    // To an identical file: only the target changes, not the theme.
+    save(&second, "D");
+    let staged = base.join("staged");
+    symlink(&second, &staged).unwrap();
+    fs::rename(&staged, &link).unwrap();
+    std::thread::sleep(SETTLE);
+    save(&second, "E");
+    assert!(shows("E"), "an edit to the new target");
+    std::thread::sleep(SETTLE);
+
+    let before = runs.load(Ordering::SeqCst);
+    save(&first, "X");
+    fs::write(second.with_file_name("other.txt"), "x").unwrap();
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        before,
+        "neither the old target nor a neighbour may reload"
+    );
+
+    fs::remove_file(&second).unwrap();
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        prompt_symbol(&manager),
+        "E",
+        "a dangling link keeps the theme"
+    );
+    save(&second, "F");
+    assert!(shows("F"), "the target returned");
+    manager.stop_watching();
 }

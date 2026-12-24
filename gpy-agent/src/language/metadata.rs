@@ -127,8 +127,7 @@ pub fn get_canonical_name(alias: &str) -> Option<&'static str> {
 pub(crate) const WEAK_MARKER_FILES: &[(&str, &str)] = &[("Makefile", "c")];
 
 /// All [`LanguageMeta::marker_files`] and the [`WEAK_MARKER_FILES`] names
-/// flattened, built once. Shared with the watcher's invalidation and the
-/// shells' pre-filter so there is one list. Raw case; callers fold case.
+/// flattened, built once, for the watcher's invalidation. Raw case.
 #[must_use]
 pub(crate) fn marker_file_names() -> &'static std::collections::HashSet<&'static str> {
     static MARKER_FILES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =

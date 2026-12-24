@@ -6,6 +6,9 @@ root_prompt_icon = "!❯!"
 root_prompt_color = "red"
 # One line: segments and prompt character together
 two_line = false
+# For terminals without a patched font: no branch glyph, and a language shows
+# its name unless `[language.icons]` or an overlay gives it an icon.
+nerd_font_defaults = false
 
 [ui.prompt_open]
 icon = "|"
@@ -13,7 +16,7 @@ icon_color = "white"
 bg_color = "transparent"
 
 [ui.prompt_close]
-icon = ")"
+icon = ") "
 icon_color = "white"
 bg_color = "transparent"
 
@@ -23,7 +26,7 @@ icon_color = "white"
 bg_color = "transparent"
 
 [ui.segment_close]
-icon = "]"
+icon = "] "
 icon_color = "white"
 bg_color = "transparent"
 
@@ -33,13 +36,13 @@ bg_color = "black"
 time_format = "12"
 
 [segments.duration]
-format = "[$duration]($style)"
+format = "[($symbol )$duration]($style) "
 text_color = "white"
 bg_color = "black"
 show_if_exceeds_ms = 100
 
 [segments.directory]
-format = "[$path]($style)"
+format = "[$path]($style) "
 text_color = "white"
 bg_color = "blue"
 
@@ -52,10 +55,10 @@ fail_text_color = "black"
 fail_bg_color = "red"
 
 [segments.character]
-format = "[$symbol]($style)"
+format = "[$symbol]($style) "
 
 [segments.git]
-format = "[$symbol $branch]($style)([ $ahead_behind]($style))([ $status]($style))([ $ci]($style))"
+format = "[($symbol )$branch]($style)([ $ahead_behind]($style))([ $status]($style))([ $ci]($style)) "
 text_color = "white"
 bg_color = "black"
 clean_text_color = "white"
@@ -79,7 +82,7 @@ root_text_color = "white"
 root_bg_color = "red"
 
 [segments.language]
-format = "[$symbol]($style)([ $version]($style))"
+format = "[$symbol]($style)([ $version]($style)) "
 text_color = "white"
 bg_color = "black"
 rust_text_color = "white"

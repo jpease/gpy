@@ -10,10 +10,25 @@ use crate::template::style::{Color, Palette, Style, parse_style};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+/// One part of a variable's value, with its own foreground when set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledPiece {
+    /// The text content.
+    pub text: String,
+    /// Replaces the enclosing group's foreground for this piece only.
+    pub fg: Option<Color>,
+}
+
 /// Resolves template variable names to their string values.
 pub trait VariableResolver {
     /// Return the value for `name`, or `None` if unset/empty.
     fn resolve(&self, name: &str) -> Option<String>;
+
+    /// The value of `name` in pieces, when a piece has its own color. The texts,
+    /// joined, equal `resolve(name)`. `None`: use `resolve`.
+    fn resolve_pieces(&self, _name: &str) -> Option<Vec<StyledPiece>> {
+        None
+    }
 
     /// Whether `name` resolves to a shell prompt-expansion token (e.g. clock `%D{…}`),
     /// emitted unescaped; all other values are escaped.
@@ -194,7 +209,9 @@ fn eval_nodes(
                 push_text(out, &sanitize_literal(text), inherited, SpanKind::Text);
             }
             Node::Var(name) => {
-                if let Some(value) = ctx.resolver.resolve(name) {
+                if let Some(pieces) = ctx.resolver.resolve_pieces(name) {
+                    any_nonempty |= push_pieces(&pieces, inherited, ctx, out)?;
+                } else if let Some(value) = ctx.resolver.resolve(name) {
                     let kind = if ctx.resolver.is_prompt_token(name) {
                         SpanKind::PromptToken
                     } else {
@@ -240,6 +257,34 @@ fn eval_nodes(
         previous_empty_group = empty_group;
     }
     Ok(any_nonempty)
+}
+
+/// Push each of a variable's `pieces` in the `inherited` style, a piece's own
+/// foreground replacing the inherited one. Returns whether any text was drawn.
+///
+/// # Errors
+/// Returns an error if a piece's color cannot be resolved.
+fn push_pieces(
+    pieces: &[StyledPiece],
+    inherited: &Style,
+    ctx: &EvalContext<'_>,
+    out: &mut Vec<Span>,
+) -> Result<bool> {
+    let start = out.len();
+    for piece in pieces {
+        let text = sanitize_control_chars(&piece.text);
+        if let Some(fg) = &piece.fg {
+            let style = Style {
+                fg: Some(ctx.resolve_color(fg)?),
+                bg: inherited.bg.clone(),
+                attrs: inherited.attrs.clone(),
+            };
+            push_text(out, &text, &style, SpanKind::Text);
+        } else {
+            push_text(out, &text, inherited, SpanKind::Text);
+        }
+    }
+    Ok(out.len() > start)
 }
 
 /// Strip every C0/C1 control character from a data-derived variable value.
@@ -347,7 +392,8 @@ mod tests {
     use std::assert_matches;
 
     use super::{
-        EvalContext, MapResolver, Span, VariableResolver, check_template_controls, render,
+        EvalContext, MapResolver, Span, StyledPiece, VariableResolver, check_template_controls,
+        render,
     };
     use crate::template::style::{Attr, Color, Style};
 
@@ -356,6 +402,33 @@ mod tests {
     impl VariableResolver for EmptyResolver {
         fn resolve(&self, _name: &str) -> Option<String> {
             Some(String::new())
+        }
+    }
+
+    /// Answers every name with the same pieces.
+    struct PiecesResolver(Vec<StyledPiece>);
+
+    impl PiecesResolver {
+        fn new(pieces: &[(&str, Option<&str>)]) -> Self {
+            Self(
+                pieces
+                    .iter()
+                    .map(|(text, fg)| StyledPiece {
+                        text: (*text).to_owned(),
+                        fg: fg.map(|name| crate::template::parse_color(name).unwrap()),
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    impl VariableResolver for PiecesResolver {
+        fn resolve(&self, _name: &str) -> Option<String> {
+            Some(self.0.iter().map(|piece| piece.text.as_str()).collect())
+        }
+
+        fn resolve_pieces(&self, _name: &str) -> Option<Vec<StyledPiece>> {
+            Some(self.0.clone())
         }
     }
 
@@ -394,6 +467,48 @@ mod tests {
                 bg: None,
                 attrs: vec![Attr::Bold]
             }
+        );
+    }
+
+    #[test]
+    fn a_piece_color_replaces_only_the_group_foreground() {
+        let resolver = PiecesResolver::new(&[("a", Some("green")), ("b", None)]);
+        let ctx = EvalContext::new(&resolver);
+        let spans = render("[$x](bold red bg:blue)", &ctx).unwrap();
+        let drawn: Vec<(&str, Option<Color>)> = spans
+            .iter()
+            .map(|span| (span.text.as_str(), span.style.fg.clone()))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                ("a", Some(Color::Named("green".to_owned()))),
+                ("b", Some(Color::Named("red".to_owned())))
+            ]
+        );
+        for span in &spans {
+            assert_eq!(span.style.bg, Some(Color::Named("blue".to_owned())));
+            assert_eq!(span.style.attrs, vec![Attr::Bold]);
+        }
+    }
+
+    #[test]
+    fn control_characters_in_a_piece_are_stripped() {
+        let resolver = PiecesResolver::new(&[("\u{1b}[2Ja", Some("green")), ("\u{7}", None)]);
+        let spans = render("($x)", &EvalContext::new(&resolver)).unwrap();
+        assert_eq!(text_of(&spans), "[2Ja");
+
+        let blank = PiecesResolver::new(&[("\u{1b}", Some("green"))]);
+        let hidden = render("(on $x)", &EvalContext::new(&blank)).unwrap();
+        assert_eq!(hidden, []);
+    }
+
+    #[test]
+    fn an_unknown_palette_name_in_a_piece_errors() {
+        let resolver = PiecesResolver::new(&[("a", Some("nonsuch"))]);
+        assert_matches!(
+            render("$x", &EvalContext::new(&resolver)),
+            Err(crate::template::TemplateError::UnknownColor { .. })
         );
     }
 

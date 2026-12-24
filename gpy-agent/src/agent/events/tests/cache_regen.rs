@@ -150,6 +150,103 @@ fn theme_change_deletes_git_caches_of_a_repo_no_shell_is_in() {
     );
 }
 
+/// Regenerate for the default config and wait for the language jobs, which
+/// run on this runtime's blocking pool: dropping the runtime waits for them.
+fn regenerate_and_settle(ctx: &AgentContext, config: &Config) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let entered = runtime.enter();
+    regenerate_instant_caches_for_theme_change(ctx, config, LanguageRefreshMode::CachedOnly);
+    drop(entered);
+    drop(runtime);
+}
+
+/// Write language entries, empty so that nothing probes a version, and the
+/// presence markers for the project at `repo`. Whether any file changed.
+fn write_language_entries(ctx: &AgentContext, repo: &Path) -> bool {
+    ctx.instant_cache
+        .write_language_variants(
+            repo,
+            &[],
+            &Config::default(),
+            &ctx.theme_manager.get(),
+            None,
+            &ctx.palette_cache.get(),
+        )
+        .expect("write language cache")
+}
+
+/// The language files of the project at `repo`, its markers included.
+fn language_files_of(cache_dir: &Path, repo: &Path) -> Vec<String> {
+    let prefix = format!("{}.lang", InstantPromptCache::cache_key(repo));
+    let mut files = cache_file_names(cache_dir);
+    files.retain(|name| name.starts_with(&prefix));
+    files
+}
+
+/// As for git: the first prompt after `cd` into a project no shell is in
+/// would draw its language entries from before the change. A project a shell
+/// is in keeps its own until the job that renders them again has run.
+#[test]
+fn theme_change_deletes_language_caches_of_a_project_no_shell_is_in() {
+    let (_tmp_here, here) = create_temp_repo();
+    let (_tmp_away, away) = create_temp_repo();
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    ctx.registry.register(4321, Some(here.clone()));
+    ctx.language_cache.set(&here, Vec::new());
+    assert!(write_language_entries(&ctx, &here) && write_language_entries(&ctx, &away));
+
+    regenerate_and_settle(&ctx, &Config::default());
+
+    assert_eq!(
+        language_files_of(cache_tmp.path(), &away),
+        Vec::<String>::new(),
+        "entries and markers of a project no shell is in must go"
+    );
+    let kept = language_files_of(cache_tmp.path(), &here);
+    for tail in [".lang.none.ansi", ".lang.any-entry.ansi"] {
+        assert!(
+            kept.iter().any(|name| name.ends_with(tail)),
+            "the project a shell is in keeps {tail}: {kept:?}"
+        );
+    }
+    assert!(
+        write_language_entries(&ctx, &away),
+        "the next request must publish the deleted entries again"
+    );
+}
+
+/// Nothing re-renders a project without a cached detection, nor any project
+/// once the segment is off, so a shell being there keeps no old entry.
+#[test]
+fn theme_change_deletes_language_caches_nothing_renders_again() {
+    let mut unlisted = Config::default();
+    unlisted
+        .ui
+        .enabled_segments
+        .retain(|name| name != "language");
+    for (config, detected) in [(Config::default(), false), (unlisted, true)] {
+        let (_tmp, repo) = create_temp_repo();
+        let cache_tmp = tempdir().expect("cache dir");
+        let ctx = make_hermetic_ctx(cache_tmp.path());
+        ctx.registry.register(4321, Some(repo.clone()));
+        if detected {
+            ctx.language_cache.set(&repo, Vec::new());
+        }
+        assert!(write_language_entries(&ctx, &repo));
+
+        regenerate_and_settle(&ctx, &config);
+
+        assert_eq!(
+            language_files_of(cache_tmp.path(), &repo),
+            Vec::<String>::new(),
+            "detected={detected}"
+        );
+    }
+}
+
 /// A status past its TTL is re-rendered too: the shell shows that status
 /// already, so skipping it would leave the old theme up after the reload.
 #[test]
@@ -484,6 +581,71 @@ fn instant_cache_recovery_write_triggers_repaint_on_unchanged_status() {
     );
 }
 
+/// A language-marker event renders the entries of every shell that asked
+/// about the project with that shell's virtualenv: two activated ones and a
+/// shell with none, which falls back to the project's `.venv`.
+#[test]
+fn language_event_renders_each_readers_virtualenv() {
+    use crate::cache::instant_prompt::LangScope;
+
+    let (_tmp, repo) = create_temp_repo();
+    fs::write(repo.join("main.py"), "print('hi')\n").expect("main.py");
+    let venv_tmp = tempdir().expect("venv dir");
+    let venv = |dir: PathBuf, version: &str| {
+        fs::create_dir_all(&dir).expect("venv dir");
+        fs::write(
+            dir.join("pyvenv.cfg"),
+            format!("home = /x\nversion = {version}\n"),
+        )
+        .expect("pyvenv.cfg");
+        dir
+    };
+    let first = venv(venv_tmp.path().join("first"), "3.9.9");
+    let second = venv(venv_tmp.path().join("second"), "3.10.10");
+    venv(repo.join(".venv"), "3.8.8");
+
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    for reader in [first.to_str(), second.to_str(), None] {
+        ctx.instant_cache.note_language_reader(&repo, reader);
+    }
+    let event = DebouncedEvent {
+        event: FileEvent::Language {
+            path: repo.join("main.py"),
+        },
+        repo: repo.clone(),
+    };
+    handle_file_event(&ctx, &event, &Config::default());
+
+    let entry_holds = |reader: Option<&str>, version: &str| {
+        let scope = LangScope::of(reader);
+        let name = if scope.label().is_empty() {
+            ".lang.none.ansi".to_owned()
+        } else {
+            format!(".lang.none-{}.ansi", scope.label())
+        };
+        cache_file_names(cache_tmp.path()).iter().any(|file| {
+            file.ends_with(&name)
+                && fs::read_to_string(cache_tmp.path().join(file))
+                    .is_ok_and(|content| content.contains(version))
+        })
+    };
+    let published = || {
+        entry_holds(first.to_str(), "3.9.9")
+            && entry_holds(second.to_str(), "3.10.10")
+            && entry_holds(None, "3.8.8")
+    };
+    let started = std::time::Instant::now();
+    while !published() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        published(),
+        "each reader's entry must hold its own version: {:?}",
+        cache_file_names(cache_tmp.path())
+    );
+}
+
 /// A language-marker event hands re-detection and its version probes to a
 /// background job: the event thread returns while a 2 s probe runs, and the
 /// probed version is published and rung when it lands.
@@ -503,10 +665,10 @@ fn language_event_does_not_wait_on_a_version_probe() {
     fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
     fs::write(&python, "#!/bin/sh\nsleep 2\necho 'Python 3.7.4'\n").expect("python");
     fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod python");
-    crate::language::venv::stash_project_venv(&repo, &venv);
 
     let cache_tmp = tempdir().expect("cache dir");
     let mut ctx = make_hermetic_ctx(cache_tmp.path());
+    ctx.instant_cache.note_language_reader(&repo, venv.to_str());
     let rings = count_rings(&mut ctx);
     let notified_before = rung(&rings);
     let event = DebouncedEvent {

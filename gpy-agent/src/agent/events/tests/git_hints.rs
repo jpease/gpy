@@ -147,6 +147,8 @@ fn bare_named_worktree_files_still_hint_incrementally() {
         "src/config",
         "HEAD",
         "docs/HEAD",
+        "docs/.gitmodules",
+        "my.gitattributes",
         "exclude",
         "packed-refs",
     ] {
@@ -170,6 +172,9 @@ fn real_git_global_files_and_gitignore_escalate() {
         ".git/packed-refs",
         ".gitignore",
         "src/.gitignore",
+        ".gitattributes",
+        "src/.gitattributes",
+        ".gitmodules",
     ] {
         let path = repo.join(global);
         assert!(

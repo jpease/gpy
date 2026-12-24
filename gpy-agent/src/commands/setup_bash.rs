@@ -1,38 +1,37 @@
 //! Bash wiring for `gpy setup`: the `.bashrc` block and the login-file loader
 //! that makes login shells read `~/.bashrc`.
 
-use super::rc_block::{BlockChange, ensure_block, has_block};
+use super::rc_block::{BlockChange, body_lines_match, ensure_block, has_block};
 use super::setup::{Environment, RC_BLOCK_HEADER, ensure_and_report, rc_file_for};
+use super::setup_wiring::{rc_body, repointable_bodies};
 use crate::Result;
 use crate::shell::Shell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The `.bashrc` block body: GPY loads only in interactive shells.
-pub(super) fn bash_rc_body(gpy_bash: &Path) -> String {
-    format!(
-        "case $- in\n    *i*) source \"{}\" ;;\nesac",
-        gpy_bash.display()
-    )
-}
-
-/// `.bashrc` block bodies earlier releases wrote: an unguarded `source` of this
-/// install, and the one releases before 0.9 wrote for the tree in
-/// `~/.config/gpy/bash` that `gpy setup` no longer keeps.
-pub(super) fn legacy_bash_rc_bodies(gpy_bash: &Path, config_home: &Path) -> Vec<String> {
-    let old_gpy_bash = config_home.join("gpy/bash/gpy.bash");
-    [gpy_bash, old_gpy_bash.as_path()]
-        .map(|sourced| format!("source \"{}\"", sourced.display()))
-        .into()
-}
-
-/// Login-file loader body; inert outside Bash.
-const BASH_LOGIN_LOADER: &str =
-    "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
-/// Login-file loader body earlier releases wrote.
-const LEGACY_BASH_LOGIN_LOADER: &str = "[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"";
+/// Login-file loader body; inert outside Bash, and while `.bashrc` is being
+/// read: a `.bashrc` that sources the login file would otherwise recurse
+/// until Bash crashes.
+const BASH_LOGIN_LOADER: &str = "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && \
+     case \":${BASH_SOURCE[*]}\" in *\"/.bashrc\"*) ;; *) . \"$HOME/.bashrc\" ;; esac";
+/// Login-file loader bodies earlier releases wrote.
+const LEGACY_BASH_LOGIN_LOADERS: [&str; 2] = [
+    "[ -n \"${BASH_VERSION:-}\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"",
+    "[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"",
+];
 /// Header line of the login-file loader block.
 const BASH_LOGIN_HEADER: &str = "GPY: load ~/.bashrc in login shells";
+
+/// Whether a block body is a login-file loader `gpy setup` wrote, which runs
+/// `~/.bashrc` and nothing else.
+pub(super) fn is_login_loader(body: &str) -> bool {
+    std::iter::once(BASH_LOGIN_LOADER)
+        .chain(LEGACY_BASH_LOGIN_LOADERS)
+        .any(|loader| body_lines_match(body.as_bytes(), loader))
+}
+
+/// Bash's login files, in the order a login shell looks for the first one.
+pub(super) const LOGIN_FILES: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
 
 /// Wire Bash: rc block in `~/.bashrc`, plus a login-shell loader.
 pub(super) fn wire_bash(
@@ -42,13 +41,11 @@ pub(super) fn wire_bash(
 ) -> Result<(PathBuf, BlockChange)> {
     let home = env.home()?;
     let rc = rc_file_for(env, Shell::Bash)?;
-    let gpy_bash = shell_dir.join("gpy.bash");
-    let legacy_bodies = legacy_bash_rc_bodies(&gpy_bash, config_home);
     let change = ensure_and_report(
         &rc,
         RC_BLOCK_HEADER,
-        &bash_rc_body(&gpy_bash),
-        &legacy_bodies,
+        &rc_body(Shell::Bash, shell_dir),
+        &repointable_bodies(Shell::Bash, &rc, shell_dir, env, config_home),
         "so it loads the files in the data directory",
     )?;
 
@@ -59,15 +56,16 @@ pub(super) fn wire_bash(
 
     // Upgrade loaders earlier releases wrote before deciding whether one is
     // needed: `sources_bashrc` accepts the old loader as a working one.
-    let login_files = [".bash_profile", ".bash_login", ".profile"].map(|name| home.join(name));
+    let login_files = LOGIN_FILES.map(|name| home.join(name));
+    let legacy_loaders = LEGACY_BASH_LOGIN_LOADERS.map(str::to_owned);
     for path in login_files.iter().filter(|path| !is_rc(path)) {
         if has_block(path) {
             ensure_and_report(
                 path,
                 BASH_LOGIN_HEADER,
                 BASH_LOGIN_LOADER,
-                &[LEGACY_BASH_LOGIN_LOADER.to_owned()],
-                "so `sh` login shells skip it",
+                &legacy_loaders,
+                "to the current login loader",
             )?;
         }
     }
@@ -159,6 +157,7 @@ mod tests {
             "if [ -f ~/.bashrc ]; then\n    . ~/.bashrc\nfi",
             "test -f ${HOME}/.bashrc&&. ${HOME}/.bashrc",
             "case $- in *i*) . ~/.bashrc;; esac",
+            BASH_LOGIN_LOADER,
         ] {
             assert!(sources_bashrc(loader), "{loader}");
         }

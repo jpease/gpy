@@ -231,6 +231,27 @@ mod tests {
     }
 
     #[test]
+    fn repository_named_worktrees_counts_its_own_stashes() {
+        let dir = tempfile::TempDir::new().expect("temp directory");
+        let path = dir.path().join("worktrees");
+        std::fs::create_dir_all(&path).expect("repository directory");
+        git_ok(&path, &["init", "-q"]);
+        for args in [
+            &["config", "user.name", "T"][..],
+            &["config", "user.email", "t@example.com"][..],
+            &["config", "commit.gpgsign", "false"][..],
+        ] {
+            git_ok(&path, args);
+        }
+        std::fs::write(path.join("file.txt"), "content\n").expect("write file");
+        git_ok(&path, &["add", "."]);
+        git_ok(&path, &["commit", "-q", "-m", "init"]);
+        push_stash(&path, "one");
+        push_stash(&path, "two");
+        assert_matches_git(&path, 2, "repository named worktrees");
+    }
+
+    #[test]
     fn disabled_source_counts_nothing() {
         let (_dir, path) = init_test_repo();
         push_stash(&path, "one");

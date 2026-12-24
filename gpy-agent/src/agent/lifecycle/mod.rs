@@ -4,10 +4,13 @@
 //! This module wires the concerns together; each has its own file: `outcome`
 //! (result types every platform shares), `client` (requests to a running
 //! agent), `liveness` (is it alive, and what to do about it), `start` (the
-//! daemon fork) and, off Unix, `unsupported`.
+//! daemon fork), `launcher_fds` (what the daemon must not keep open) and, off
+//! Unix, `unsupported`.
 
 #[cfg(unix)]
 mod client;
+#[cfg(unix)]
+mod launcher_fds;
 #[cfg(unix)]
 mod liveness;
 mod outcome;
@@ -18,6 +21,8 @@ mod unsupported;
 
 #[cfg(unix)]
 pub use client::AgentClient;
+#[cfg(unix)]
+pub use launcher_fds::LauncherFds;
 #[cfg(unix)]
 pub use liveness::inspect_socket;
 #[cfg(unix)]
@@ -30,7 +35,7 @@ pub(crate) use start::StartupHandoff;
 #[cfg(unix)]
 pub use start::start_background_agent;
 #[cfg(not(unix))]
-pub use unsupported::{AgentClient, start_background_agent};
+pub use unsupported::{AgentClient, LauncherFds, start_background_agent};
 
 use crate::Result;
 use crate::paths::SocketPath;

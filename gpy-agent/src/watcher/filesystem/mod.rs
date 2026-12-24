@@ -1,29 +1,38 @@
 //! File system watching built on the notify crate.
 
+mod attribution;
 mod backend;
 mod ignore;
 mod meta_poll;
+mod poll_rebuild;
 mod probe;
 mod queue;
+mod submodule_links;
 
 use super::watch_set::WatchMode;
 use super::{
-    DelayedEventScheduler, PendingCallback, PendingEvent, WatchRegistry, should_trigger_update,
+    DelayedEventScheduler, PendingCallback, PendingEvent, WatchRegistry,
+    language_event_below_reload_path, should_trigger_update,
 };
 use crate::Result;
 use crate::sync_ext::MutexExt;
+use attribution::{
+    RepoEvidence, attribute_repo, is_directory_create, is_ignore_file, worktree_git_repo,
+};
 use backend::{
     BackendKind, WatcherBackend, build_native_watcher, build_poll_watcher, poll_watch_targets,
     track_poll_expansion,
 };
 pub(crate) use ignore::IgnoreCaches;
-use ignore::{EventPathVerdict, IgnoreTokenHit, path_is_gitignored, path_matches_ignored_patterns};
+use ignore::settings::SettingsListener;
+use ignore::{EventPathVerdict, path_is_gitignored};
 use notify::Event;
-use notify::event::{CreateKind, EventKind, Flag, MetadataKind, ModifyKind};
+use notify::event::{EventKind, Flag};
+use poll_rebuild::PollRebuilder;
 use probe::{FallbackPolicy, FilesystemProbes, ProbeContext, ProbeTiming, spawn_health_probe};
 use queue::{EVENT_QUEUE_CAPACITY, EventReceiver, EventSender, event_queue};
+pub(crate) use submodule_links::SubmoduleLinks;
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,6 +66,35 @@ struct EventThreadState {
     backend: Arc<Mutex<WatcherBackend>>,
     /// [`WatcherBackend::poll_active`], read without the backend mutex.
     poll_active: Arc<AtomicBool>,
+    /// Re-walks a polled root whose ignore rules changed. The thread keeps
+    /// it alive, so a stopped watcher stops hearing about settings changes.
+    poll_rebuilder: Arc<PollRebuilder>,
+}
+
+impl EventThreadState {
+    /// The state for a watcher over `backend` that delivers to `callback`,
+    /// with its poll rebuilder subscribed to the registry's settings changes.
+    fn new(
+        registry: &Arc<WatchRegistry>,
+        backend: &Arc<Mutex<WatcherBackend>>,
+        callback: &Arc<PendingCallback>,
+    ) -> Self {
+        let poll_active = Arc::clone(&backend.lock_or_recover().poll_active);
+        let poll_rebuilder = PollRebuilder::new(
+            Arc::clone(backend),
+            Arc::clone(&poll_active),
+            Arc::clone(registry),
+            Arc::clone(callback),
+        );
+        let listener: Arc<dyn SettingsListener> = Arc::<PollRebuilder>::clone(&poll_rebuilder);
+        ignore::settings::subscribe(registry, Arc::downgrade(&listener));
+        Self {
+            registry: Arc::clone(registry),
+            backend: Arc::clone(backend),
+            poll_active,
+            poll_rebuilder,
+        }
+    }
 }
 
 /// File system watcher using notify crate.
@@ -116,20 +154,16 @@ impl FileSystemWatcher {
             kind.label()
         );
 
-        let backend_state = WatcherBackend::armed(watcher, kind);
-        let poll_active = Arc::clone(&backend_state.poll_active);
-        let backend = Arc::new(Mutex::new(backend_state));
+        let backend = Arc::new(Mutex::new(WatcherBackend::armed(watcher, kind)));
+        let callback_arc = Arc::new(callback);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let state = EventThreadState::new(&shared_registry, &backend, &callback_arc);
         let handle = Self::spawn_event_thread(
             event_rx,
-            callback,
+            callback_arc,
             &stop_flag,
-            EventThreadState {
-                registry: Arc::clone(&shared_registry),
-                backend: Arc::clone(&backend),
-                poll_active,
-            },
+            state,
             FollowupHandoff {
                 delay: followup_delay,
                 schedule: schedule_delayed,
@@ -169,43 +203,43 @@ impl FileSystemWatcher {
     /// pathless rescan: a whole-repo refresh of every watched root.
     fn spawn_event_thread(
         events: EventReceiver,
-        callback: PendingCallback,
+        callback_arc: Arc<PendingCallback>,
         stop_flag: &Arc<AtomicBool>,
         state: EventThreadState,
         followup: FollowupHandoff,
     ) -> thread::JoinHandle<()> {
-        let callback_arc = Arc::new(callback);
         let stop_flag_thread = Arc::clone(stop_flag);
         thread::spawn(move || {
-            while let Some(event) = events.recv() {
-                if stop_flag_thread.load(Ordering::Relaxed) {
-                    break;
-                }
+            let handle = |event: &Event| {
                 // Arm new directories before any refresh scans them; the
                 // native backend has no expansion, so skip its mutex there.
                 if state.poll_active.load(Ordering::Acquire) {
-                    track_poll_expansion(&event, &state.backend, &state.registry);
+                    track_poll_expansion(event, &state.backend, &state.registry);
+                    state.poll_rebuilder.ignore_files_changed(event);
+                    if event.need_rescan() {
+                        state.poll_rebuilder.events_dropped(event);
+                    }
                 }
                 Self::process_event(
-                    &event,
+                    event,
                     &callback_arc,
                     &state.registry,
                     followup.delay,
                     &followup.schedule,
                 );
+            };
+            while let Some(event) = events.recv() {
+                if stop_flag_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                handle(&event);
                 if events.take_overflow() {
                     // Debug only: a sustained storm overflows again after every drain.
                     crate::debug_log!(
                         "watcher",
                         "file event queue overflowed; refreshing every watched repository"
                     );
-                    Self::process_event(
-                        &Event::new(EventKind::Other).set_flag(Flag::Rescan),
-                        &callback_arc,
-                        &state.registry,
-                        followup.delay,
-                        &followup.schedule,
-                    );
+                    handle(&Event::new(EventKind::Other).set_flag(Flag::Rescan));
                 }
             }
         })
@@ -237,17 +271,16 @@ impl FileSystemWatcher {
 
     /// Prepare for events from a repository whose watches were just armed.
     ///
-    /// Starts its force-added listing on a background thread, so the event
-    /// thread (which never runs git) has it before the first ignored-path
-    /// event. Probes the filesystem `git_dir` lives on, once per device,
-    /// swapping to polling if the native backend is silent there (only when
-    /// the fallback policy probes, and not once stopped).
+    /// Starts its ignore-settings lookup and force-added listing on background
+    /// threads, so the event thread (which never runs git) has them before the
+    /// first ignored-path event. Likewise asks git whether `git_root` is a
+    /// submodule of a watched repository above it, or holds one below it.
+    /// Probes the filesystem `git_dir` lives on, once per device, swapping to
+    /// polling if the native backend is silent there (only when the fallback
+    /// policy probes, and not once stopped).
     pub fn repo_armed(&self, git_root: &Path, git_dir: &Path) {
-        drop(ignore::force_added::force_added_set(
-            git_root,
-            &self.registry,
-            ignore::Lookup::NoWait,
-        ));
+        ignore::prime_in_background(git_root, &self.registry);
+        submodule_links::repo_armed(git_root, &self.registry);
         let (Some(probes), Some(event_tx)) = (&self.repo_probes, &self.event_tx) else {
             return;
         };
@@ -360,8 +393,10 @@ impl FileSystemWatcher {
         // only after the cache's revalidation interval.
         for path in &event.paths {
             if is_ignore_file(path) {
-                registry.ignore().invalidate_ignore_file(path);
+                ignore::ignore_file_changed(path, registry);
             }
+            ignore::settings::git_config_changed(path, registry);
+            submodule_links::parent_index_changed(path, registry);
         }
 
         for path in &event.paths {
@@ -393,10 +428,9 @@ impl FileSystemWatcher {
             // `RepoEvidence::AnyAttribution` accepts it.
             if let Some(repo) = worktree_git_repo(
                 event,
-                path,
-                registry,
                 worktree_enabled,
                 RepoEvidence::AnyAttribution,
+                &EventPathVerdict::new(path, registry, callback_arc),
             ) {
                 Self::emit_attributed_worktree_event(
                     AttributedWorktreeEvent {
@@ -434,15 +468,21 @@ impl FileSystemWatcher {
 
         // A new directory's watch may arm after files land in it, dropping those
         // creates; schedule one coalesced follow-up refresh to catch them.
-        if is_directory_create(event.kind, path) {
-            Self::schedule_directory_followup(
-                schedule_delayed,
-                repo.clone(),
-                path.to_path_buf(),
-                followup_delay,
-            );
+        let is_new_directory = is_directory_create(event.kind, path);
+        // The repository and every watched superproject holding it as a
+        // submodule: the edit changes how each reports its gitlink.
+        let owners = submodule_links::owners_to_refresh(&repo, registry, callback_arc);
+        for root in owners.into_iter().chain(std::iter::once(repo)) {
+            if is_new_directory {
+                Self::schedule_directory_followup(
+                    schedule_delayed,
+                    root.clone(),
+                    path.to_path_buf(),
+                    followup_delay,
+                );
+            }
+            callback_arc(PendingEvent::git(root, path.to_path_buf()));
         }
-        callback_arc(PendingEvent::git(repo, path.to_path_buf()));
     }
 
     /// Whether this emission is a cross-repo wake from a common-gitdir watch on an
@@ -506,26 +546,64 @@ impl FileSystemWatcher {
         }
 
         // One attribution and ignore verdict serves both decisions below.
-        let verdict = EventPathVerdict::new(path, worktree_ctx.registry);
-        if let Some(repo) = worktree_git_repo_with(
+        let verdict = EventPathVerdict::new(path, worktree_ctx.registry, callback_arc);
+        if let Some(repo) = worktree_git_repo(
             worktree_ctx.event,
             worktree_ctx.worktree_enabled,
             RepoEvidence::GenuineRepoOnly,
             &verdict,
         ) {
-            callback_arc(PendingEvent::git(repo, path.to_path_buf()));
+            submodule_links::refresh_with_owners(
+                &repo,
+                worktree_ctx.registry,
+                callback_arc,
+                |root| PendingEvent::git(root, path.to_path_buf()),
+            );
         }
 
         if is_language && verdict.language_marker_is_ignored() {
             return;
         }
+        if !is_language
+            && let Some(language) = language_event_below_reload_path(path, worktree_ctx.registry)
+            && !verdict.language_marker_is_ignored()
+        {
+            let repo = pending.repo.clone();
+            callback_arc(PendingEvent {
+                event: language,
+                repo,
+            });
+        }
 
         callback_arc(pending);
     }
 
-    /// Emit one whole-repo Git event per watched root affected by an overflow.
-    fn handle_rescan(event: &Event, callback_arc: &Arc<PendingCallback>, registry: &WatchRegistry) {
-        for root in Self::affected_rescan_roots(event, registry) {
+    /// Emit one whole-repo Git event per watched root affected by an overflow,
+    /// and a config event if a config edit may be among the dropped events.
+    fn handle_rescan(
+        event: &Event,
+        callback_arc: &Arc<PendingCallback>,
+        registry: &Arc<WatchRegistry>,
+    ) {
+        if let Some(path) = registry.config_path_in_scopes(&event.paths) {
+            callback_arc(PendingEvent::config(path));
+        }
+        let mut roots = Self::affected_rescan_roots(event, registry);
+        // First, so a superproject whose answer was "no submodule" is
+        // refreshed below when the new lookup lands, not left out.
+        submodule_links::events_dropped(&roots, registry);
+        // Edits dropped in a submodule were dropped for its superprojects too.
+        for index in 0..roots.len() {
+            let owners = roots.get(index).map_or_default(|root| {
+                submodule_links::owners_to_refresh(root, registry, callback_arc)
+            });
+            for owner in owners {
+                if !roots.contains(&owner) {
+                    roots.push(owner);
+                }
+            }
+        }
+        for root in roots {
             callback_arc(PendingEvent::git_whole_repo(root));
         }
     }
@@ -600,184 +678,6 @@ impl Drop for FileSystemWatcher {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn is_in_git_dir(path: &Path) -> bool {
-    path.components()
-        .any(|component| component.as_os_str() == OsStr::new(".git"))
-}
-
-/// Whether `path` names an ignore file the matcher caches: a `.gitignore` or
-/// a git directory's `info/exclude`.
-fn is_ignore_file(path: &Path) -> bool {
-    path.file_name() == Some(OsStr::new(".gitignore"))
-        || super::path_ends_with_components(path, "info", "exclude")
-}
-
-/// Whether `worktree_git_repo` may accept an evidence-free `ParentGuess`.
-#[derive(Clone, Copy)]
-enum RepoEvidence {
-    /// Accept any attribution, including `ParentGuess`.
-    AnyAttribution,
-    /// Reject `ParentGuess`; used for the extra Git emission on Language/Config
-    /// paths (e.g. `~/.config/gpy/config.toml` is not a repo).
-    GenuineRepoOnly,
-}
-
-/// Repo root if `path` passes every worktree Git-refresh filter, shared so both
-/// emission arms apply identical rules.
-fn worktree_git_repo(
-    event: &Event,
-    path: &Path,
-    registry: &Arc<WatchRegistry>,
-    worktree_enabled: bool,
-    repo_evidence: RepoEvidence,
-) -> Option<PathBuf> {
-    worktree_git_repo_with(
-        event,
-        worktree_enabled,
-        repo_evidence,
-        &EventPathVerdict::new(path, registry),
-    )
-}
-
-/// [`worktree_git_repo`] over a verdict that may already hold the attribution
-/// and ignore result of the same path.
-fn worktree_git_repo_with(
-    event: &Event,
-    worktree_enabled: bool,
-    repo_evidence: RepoEvidence,
-    verdict: &EventPathVerdict<'_>,
-) -> Option<PathBuf> {
-    let path = verdict.path();
-    if !worktree_enabled {
-        return None;
-    }
-    // `PollWatcher` reports file edits only as `Modify(Metadata(WriteTime))`, so
-    // metadata must be accepted. `AccessTime` can't change `git status`; exclude it.
-    if !matches!(
-        event.kind,
-        EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(
-                ModifyKind::Name(_)
-                    | ModifyKind::Data(_)
-                    | ModifyKind::Any
-                    | ModifyKind::Metadata(
-                        MetadataKind::Any
-                            | MetadataKind::WriteTime
-                            | MetadataKind::Permissions
-                            | MetadataKind::Ownership
-                            | MetadataKind::Extended
-                            | MetadataKind::Other
-                    )
-            )
-    ) {
-        return None;
-    }
-    if is_in_git_dir(path) {
-        return None;
-    }
-    // Attribute first: ignore tokens are scoped relative to the repo root.
-    let attribution = verdict.attribution()?;
-    if matches!(repo_evidence, RepoEvidence::GenuineRepoOnly) && !attribution.is_genuine_repo() {
-        return None;
-    }
-    // In a trusted root a directory token (`vendor/`...) defers to gitignore,
-    // since committed files live there.
-    match path_matches_ignored_patterns(path, attribution.trusted_root()) {
-        Some(IgnoreTokenHit::Noise) => return None,
-        Some(IgnoreTokenHit::Directory) if attribution.trusted_root().is_none() => return None,
-        Some(IgnoreTokenHit::Directory) | None => {}
-    }
-    // Ignored files never show in `git status`.
-    if verdict.is_gitignored() {
-        return None;
-    }
-    Some(attribution.repo().to_path_buf())
-}
-
-/// Whether a `Create` event is a directory. `FSEvents` emits `Any`/`Other`, so stat
-/// best-effort; a missed follow-up after a race is caught by reconcile.
-fn is_directory_create(kind: EventKind, path: &Path) -> bool {
-    match kind {
-        EventKind::Create(CreateKind::Folder) => true,
-        EventKind::Create(CreateKind::Any | CreateKind::Other) => path.is_dir(),
-        _ => false,
-    }
-}
-
-/// Whether `event` is the poll backend's directory-mtime echo of a child change;
-/// the child event carries the real change, so this one is dropped.
-fn is_poll_directory_mtime_noise(event: &Event) -> bool {
-    matches!(
-        event.kind,
-        EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime))
-    ) && !event.paths.is_empty()
-        && event.paths.iter().all(|path| path.is_dir())
-}
-
-/// How an event path was attributed to a repo.
-enum RepoAttribution {
-    /// Under a registered watched root: a trustworthy repo boundary.
-    WatchedRoot(PathBuf),
-    /// Found via an ancestor `.git` walk: genuinely in a repo, but not registry-backed.
-    AncestorGitDir(PathBuf),
-    /// Bare parent-directory guess with no `.git` evidence.
-    ParentGuess(PathBuf),
-}
-
-impl RepoAttribution {
-    /// The attributed repo root.
-    fn repo(&self) -> &Path {
-        match self {
-            Self::WatchedRoot(root) | Self::AncestorGitDir(root) | Self::ParentGuess(root) => root,
-        }
-    }
-
-    /// The attributed repo root, owned.
-    fn into_repo(self) -> PathBuf {
-        match self {
-            Self::WatchedRoot(root) | Self::AncestorGitDir(root) | Self::ParentGuess(root) => root,
-        }
-    }
-
-    /// Root to scope ignore tokens against; only `WatchedRoot` is trusted.
-    fn trusted_root(&self) -> Option<&Path> {
-        match self {
-            Self::WatchedRoot(root) => Some(root.as_path()),
-            Self::AncestorGitDir(_) | Self::ParentGuess(_) => None,
-        }
-    }
-
-    /// Whether `path` is genuinely inside a repository.
-    const fn is_genuine_repo(&self) -> bool {
-        !matches!(self, Self::ParentGuess(_))
-    }
-}
-
-/// Attribute an event path to the watched repo that produced it.
-///
-/// Longest watched-root prefix wins (zero stats): a watched nested repo wins, while
-/// an unwatched one never had its own watch, so the outer root is correct. Falls
-/// back to an ancestor `.git` walk, then the parent directory.
-fn attribute_repo_detailed(path: &Path, registry: &WatchRegistry) -> Option<RepoAttribution> {
-    if let Some(root) = registry.longest_root_prefix(path) {
-        return Some(RepoAttribution::WatchedRoot(root));
-    }
-
-    if let Some(root) = crate::git::find_worktree_root(path) {
-        return Some(RepoAttribution::AncestorGitDir(root));
-    }
-
-    path.parent()
-        .map(Path::to_path_buf)
-        .map(RepoAttribution::ParentGuess)
-}
-
-/// Attribute `path` to its repo root, discarding provenance.
-fn attribute_repo(path: &Path, registry: &WatchRegistry) -> Option<PathBuf> {
-    attribute_repo_detailed(path, registry).map(RepoAttribution::into_repo)
 }
 
 #[cfg(test)]

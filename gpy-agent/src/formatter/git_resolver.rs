@@ -8,7 +8,7 @@ use crate::formatter::chrome::SegmentChrome;
 use crate::formatter::separator::Glyphs;
 use crate::formatter::{SegmentPosition, truncate_branch};
 use crate::git::RepositoryStatus;
-use crate::template::VariableResolver;
+use crate::template::{Color, StyledPiece, VariableResolver, parse_color};
 use crate::theme::{GitState, GitTextElement, ThemeConfig};
 use std::sync::LazyLock;
 
@@ -41,7 +41,7 @@ impl<'a> GitResolver<'a> {
         let chrome = SegmentChrome::pill(
             pos,
             Glyphs::from(&config.ui),
-            git_theme.get_text_color(GitTextElement::Branch, state),
+            git_theme.state_color(state),
             git_theme.get_bg_color(state),
         )
         .with_attrs(git_theme.get_style(state));
@@ -68,7 +68,8 @@ impl<'a> GitResolver<'a> {
         Some(self.icon(GitIconKind::Ci(state), None).to_owned())
     }
 
-    /// Branch glyph, or the detached-HEAD indicator when detached.
+    /// Branch glyph (unless the theme turns `nerd_font_defaults` off), or the
+    /// detached-HEAD indicator when detached.
     fn symbol(&self) -> Option<String> {
         if !self.config.ui.show_icons {
             return None;
@@ -76,7 +77,10 @@ impl<'a> GitResolver<'a> {
         if self.status.detached {
             return Some(self.glyph(GitIconKind::Detached).to_owned());
         }
-        Some(BRANCH_GLYPH.to_owned())
+        self.theme
+            .ui
+            .nerd_font_defaults
+            .then(|| BRANCH_GLYPH.to_owned())
     }
 
     /// The `[git.icons]` icon for `kind`, else the default for `git.icon_set`.
@@ -134,47 +138,91 @@ impl<'a> GitResolver<'a> {
         Some(text)
     }
 
-    /// Composed dirty/staged/untracked indicators, or `None` when clean.
-    /// Per icon, a theme `[segments.git]` `*_icon` wins over `[git.icons]`,
-    /// which wins over the built-in default for `git.icon_set`.
-    fn status_text(&self) -> Option<String> {
+    /// The change categories with a non-zero count, in Starship's order, each
+    /// with its icon. Per icon, a theme `[segments.git]` `*_icon` wins over
+    /// `[git.icons]`, which wins over the built-in default for `git.icon_set`.
+    fn status_categories(&self) -> impl Iterator<Item = (GitTextElement, &str, u32)> {
         let git_theme = &self.theme.segments.git;
-        let show_counts = git_theme.show_counts();
-
-        // (count, theme override, icon kind), in Starship's order.
-        let categories = [
+        [
             (
+                GitTextElement::Staged,
                 self.status.staged,
                 git_theme.staged_icon.as_deref(),
                 GitIconKind::Staged,
             ),
             (
+                GitTextElement::Unstaged,
                 self.status.unstaged,
                 git_theme.unstaged_icon.as_deref(),
                 GitIconKind::Unstaged,
             ),
             (
+                GitTextElement::Untracked,
                 self.status.untracked,
                 git_theme.untracked_icon.as_deref(),
                 GitIconKind::Untracked,
             ),
             (
+                GitTextElement::ConflictsIndicator,
                 self.status.conflicts,
                 git_theme.conflicts_icon.as_deref(),
                 GitIconKind::Conflicts,
             ),
-        ];
+        ]
+        .into_iter()
+        .filter(|(_, count, ..)| *count > 0)
+        .map(|(element, count, theme_icon, kind)| (element, self.icon(kind, theme_icon), count))
+    }
 
+    /// Append one change category to `text`: its icon, and its count unless
+    /// the theme hides counts.
+    fn push_category(&self, text: &mut String, icon: &str, count: u32) {
+        text.push_str(icon);
+        if self.theme.segments.git.show_counts() {
+            text.push_str(&count.to_string());
+        }
+    }
+
+    /// Composed dirty/staged/untracked indicators, or `None` when clean.
+    fn status_text(&self) -> Option<String> {
         let mut text = String::new();
-        for (count, theme_icon, kind) in categories {
-            if count > 0 {
-                text.push_str(self.icon(kind, theme_icon));
-                if show_counts {
-                    text.push_str(&count.to_string());
-                }
-            }
+        for (_, icon, count) in self.status_categories() {
+            self.push_category(&mut text, icon, count);
         }
         (!text.is_empty()).then_some(text)
+    }
+
+    /// The theme's own color for `element`, if it sets one.
+    fn element_color(&self, element: GitTextElement) -> Option<Color> {
+        let color = self.theme.segments.git.element_text_color(element)?;
+        // A `ColorSpec` always parses; validation rejected anything else.
+        parse_color(color).ok()
+    }
+
+    /// `$status` with one piece per change category, or `None` when the theme
+    /// colors none of them.
+    fn status_pieces(&self) -> Option<Vec<StyledPiece>> {
+        let git_theme = &self.theme.segments.git;
+        [
+            GitTextElement::Staged,
+            GitTextElement::Unstaged,
+            GitTextElement::Untracked,
+            GitTextElement::ConflictsIndicator,
+        ]
+        .into_iter()
+        .any(|element| git_theme.element_text_color(element).is_some())
+        .then(|| {
+            self.status_categories()
+                .map(|(element, icon, count)| {
+                    let mut text = String::new();
+                    self.push_category(&mut text, icon, count);
+                    StyledPiece {
+                        text,
+                        fg: self.element_color(element),
+                    }
+                })
+                .collect()
+        })
     }
 
     /// Ahead/behind indicator (e.g. `↑2↓1`), or `None`. A failed last query
@@ -239,13 +287,26 @@ impl VariableResolver for GitResolver<'_> {
             _ => self.chrome.resolve(name),
         }
     }
+
+    fn resolve_pieces(&self, name: &str) -> Option<Vec<StyledPiece>> {
+        let element = match name {
+            "status" => return self.status_pieces(),
+            "branch" => GitTextElement::Branch,
+            "ahead_behind" => GitTextElement::Arrows,
+            "state" => GitTextElement::State,
+            _ => return None,
+        };
+        let fg = self.element_color(element)?;
+        let text = self.resolve(name)?;
+        Some(vec![StyledPiece { text, fg: Some(fg) }])
+    }
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::GitResolver;
-    use crate::config::Config;
+    use crate::config::{Config, GitIconSet};
     use crate::formatter::{IsFirst, IsLast, SegmentPosition};
     use crate::git::{RepositoryState, RepositoryStatus};
     use crate::template::VariableResolver;
@@ -381,6 +442,64 @@ mod tests {
         );
         assert_eq!(resolver.resolve("status"), None);
         assert_eq!(resolver.resolve("ahead_behind"), None);
+    }
+
+    /// A hidden `(…)` group is decided by `resolve`, so both must agree.
+    #[test]
+    fn status_pieces_join_to_the_resolved_text() {
+        let config = Config::default();
+        let without_counts: ThemeConfig = toml::from_str(
+            "[segments.git]\nuntracked_text_color = \"red\"\nconflicts_icon = \"\"\nshow_counts = false\n",
+        )
+        .unwrap();
+        let mut with_counts = without_counts.clone();
+        with_counts.segments.git.show_counts = None;
+        for theme in [&without_counts, &with_counts] {
+            for mask in 0_u32..16 {
+                let mut st = status();
+                [st.staged, st.unstaged, st.untracked, st.conflicts] =
+                    [mask & 1, mask & 2, mask & 4, mask & 8];
+                let resolver = GitResolver::new(
+                    &st,
+                    GitState::Modified,
+                    &config,
+                    theme,
+                    SegmentPosition::MIDDLE,
+                );
+                let joined: String = resolver
+                    .resolve_pieces("status")
+                    .expect("a status key is set")
+                    .into_iter()
+                    .map(|piece| piece.text)
+                    .collect();
+                assert_eq!(joined, resolver.resolve("status").unwrap_or_default());
+            }
+        }
+    }
+
+    #[test]
+    fn pieces_are_none_without_a_key_for_the_variable() {
+        let (config, st) = (Config::default(), status());
+        let plain = ThemeConfig::default();
+        let branch_colored: ThemeConfig =
+            toml::from_str("[segments.git]\nbranch_text_color = \"red\"\n").unwrap();
+        let pieces = |theme: &ThemeConfig, name| {
+            GitResolver::new(
+                &st,
+                GitState::Modified,
+                &config,
+                theme,
+                SegmentPosition::MIDDLE,
+            )
+            .resolve_pieces(name)
+            .is_some()
+        };
+        for name in ["branch", "status", "ahead_behind", "state", "symbol"] {
+            assert!(!pieces(&plain, name), "{name}");
+        }
+        assert!(pieces(&branch_colored, "branch"));
+        assert!(!pieces(&branch_colored, "status"));
+        assert!(!pieces(&branch_colored, "symbol"));
     }
 
     #[test]
@@ -964,6 +1083,33 @@ mod tests {
             resolver.resolve("symbol"),
             None,
             "symbol must be suppressed when icons are disabled, detached or not"
+        );
+    }
+
+    #[test]
+    fn nerd_font_defaults_off_drops_only_the_branch_glyph() {
+        let mut theme = ThemeConfig::default();
+        theme.ui.nerd_font_defaults = false;
+        let symbol = |detached, icon_set| {
+            let mut config = Config::default();
+            config.git.icon_set = icon_set;
+            let mut st = status();
+            st.detached = detached;
+            GitResolver::new(
+                &st,
+                GitState::Clean,
+                &config,
+                &theme,
+                SegmentPosition::MIDDLE,
+            )
+            .resolve("symbol")
+        };
+        assert_eq!(symbol(false, GitIconSet::Unicode), None);
+        assert_eq!(symbol(true, GitIconSet::Unicode).as_deref(), Some("➦"));
+        assert_eq!(
+            symbol(true, GitIconSet::NerdFont).as_deref(),
+            Some("\u{f126}"),
+            "the user asked for this glyph"
         );
     }
 

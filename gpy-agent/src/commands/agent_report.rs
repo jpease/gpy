@@ -5,8 +5,8 @@
 use super::exit_codes::{DISABLED, NOT_RUNNING, STATUS_UNKNOWN};
 use super::output::warn_stderr;
 use crate::agent::lifecycle::{
-    AgentClient, ProtocolMismatch, StartNotice, StartOutcome, StatusProbe, protocol_mismatch,
-    start_background_agent,
+    AgentClient, LauncherFds, ProtocolMismatch, StartNotice, StartOutcome, StatusProbe,
+    protocol_mismatch, start_background_agent,
 };
 use crate::config::loader::SwitchSource;
 use crate::config::location;
@@ -207,13 +207,16 @@ pub fn start(socket: Option<&Path>, quiet: bool) -> Result<ExitCode> {
         Err(crate::ipc::native_windows_unsupported())
     }
     #[cfg(unix)]
-    start_agent(&SocketPath::resolve(socket)?, quiet)
+    {
+        let launcher_fds = LauncherFds::capture();
+        start_agent(&SocketPath::resolve(socket)?, launcher_fds, quiet)
+    }
 }
 
 /// [`start`] on a resolved socket.
-fn start_agent(socket: &SocketPath, quiet: bool) -> Result<ExitCode> {
+fn start_agent(socket: &SocketPath, launcher_fds: LauncherFds, quiet: bool) -> Result<ExitCode> {
     let socket_text = socket.path().display().to_string();
-    let outcome = start_background_agent(socket, |notice| {
+    let outcome = start_background_agent(socket, launcher_fds, |notice| {
         if !quiet && let Some(text) = notice_text(&notice, &socket_text) {
             eprintln!("{text}");
         }
@@ -259,6 +262,22 @@ fn probed_socket(socket_path: &Path) -> ProbedSocket {
 
 #[cfg(not(unix))]
 const fn probed_socket(_socket_path: &Path) -> ProbedSocket {}
+
+/// Whether the agent on the socket `probed` stopped after it acknowledged the
+/// shutdown. A path with no identity (an explicit socket path may be a
+/// symlink) can only be asked whether anything still answers there.
+#[cfg(unix)]
+fn agent_stopped(client: &AgentClient, probed: ProbedSocket) -> bool {
+    probed.map_or_else(
+        || client.wait_for_shutdown(),
+        |identity| client.wait_for_release(identity),
+    )
+}
+
+#[cfg(not(unix))]
+fn agent_stopped(client: &AgentClient, _probed: ProbedSocket) -> bool {
+    client.wait_for_shutdown()
+}
 
 /// Remove the stale socket `probed` under the start lock. Returns `false`
 /// when the socket is not provably stale, so the caller reports a failed stop.
@@ -337,7 +356,7 @@ fn stop_agent(socket: &SocketPath, quiet: bool) -> Result<()> {
     };
 
     match client.shutdown() {
-        Ok(()) if client.wait_for_shutdown() => {
+        Ok(()) if agent_stopped(&client, probed) => {
             say(
                 quiet,
                 pid.map_or_else(
@@ -386,6 +405,8 @@ pub fn stop(socket: Option<&Path>, quiet: bool) -> Result<ExitCode> {
 /// # Errors
 /// Returns the start's error.
 pub fn restart(socket: Option<&Path>, quiet: bool) -> Result<ExitCode> {
+    // Before the stop, whose client leaves Tokio's own descriptors open.
+    let launcher_fds = LauncherFds::capture();
     let resolved = SocketPath::resolve(socket)?;
     if let Err(err) = stop_agent(&resolved, quiet)
         && !quiet
@@ -394,7 +415,7 @@ pub fn restart(socket: Option<&Path>, quiet: bool) -> Result<ExitCode> {
     }
     // `stop_agent` dropped its runtime and client state and spawned no
     // threads: nothing is live across the fork in `start`.
-    start_agent(&resolved, quiet)
+    start_agent(&resolved, launcher_fds, quiet)
 }
 
 #[cfg(test)]

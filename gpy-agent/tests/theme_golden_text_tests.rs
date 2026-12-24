@@ -173,6 +173,20 @@ fn assert_case(file: &str, got: &str) {
     );
 }
 
+/// `text` is for terminals without a patched font.
+#[test]
+fn no_case_draws_a_private_use_character() {
+    let theme = load_text_theme();
+    for (file, rendered) in all_cases(&theme) {
+        assert!(
+            !rendered
+                .chars()
+                .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}')),
+            "{file}: {rendered:?}"
+        );
+    }
+}
+
 #[test]
 fn all_cases_match_golden() {
     let theme = load_text_theme();

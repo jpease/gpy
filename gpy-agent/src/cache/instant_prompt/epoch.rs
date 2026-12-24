@@ -6,8 +6,9 @@
 //! the one the CI board shows.
 
 use super::key::{cache_file_parts, find_project_root, path_to_cache_key};
-use super::name::{CacheKind, parse_cache_file_name};
-use super::sweep::remove_git_files_except;
+use super::lang::LanguageReaders;
+use super::name::{CacheKind, LangScope, parse_cache_file_name};
+use super::sweep::remove_entries_except;
 use super::{InstantPromptCache, render_all_dialects, render_context};
 use crate::Result;
 use crate::ci::CiState;
@@ -22,7 +23,7 @@ use crate::sync_ext::MutexExt;
 use crate::template::Palette;
 use crate::theme::{ThemeConfig, ThemeManager};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,9 +52,9 @@ use std::sync::Arc;
 ///
 /// Each write record holds the epoch its file was last written or confirmed
 /// unchanged in, so the reload's cleanup
-/// ([`InstantPromptCache::remove_git_rendered_before_epoch`]) deletes the git
-/// files rendered before the epoch began and keeps any a refresh published
-/// in it.
+/// ([`InstantPromptCache::remove_rendered_before_epoch`]) deletes the files
+/// rendered before the epoch began and keeps any a refresh published in it,
+/// and the language files its own jobs are about to render again.
 ///
 /// The epoch holds the config because a config reload re-renders before the
 /// [`ConfigManager`](crate::config::manager::ConfigManager) stores the new
@@ -213,6 +214,15 @@ pub(super) struct GitRendering<'a> {
     pub(super) palette: &'a Palette,
 }
 
+/// Where one reader's language entries go: the project's cache key, the
+/// `prev_bg` context to record, and the reader's virtualenv with its scope.
+struct ScopeTarget<'a> {
+    key: &'a str,
+    prev_bg: Option<&'a str>,
+    venv: Option<&'a Path>,
+    scope: LangScope,
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the render-epoch methods live in their own submodule of the instant cache"
@@ -241,7 +251,13 @@ impl InstantPromptCache {
     /// config reload adopted, else `fallback`.
     #[must_use]
     pub fn render_config(&self, fallback: Arc<Config>) -> Arc<Config> {
-        self.render_epoch().config.unwrap_or(fallback)
+        self.adopted_config().unwrap_or(fallback)
+    }
+
+    /// The config of the latest accepted config reload; `None` before the
+    /// first. For work holding an older config that must follow the reload.
+    pub(crate) fn adopted_config(&self) -> Option<Arc<Config>> {
+        self.render_epoch().config
     }
 
     /// The CI results drawn into the git entries.
@@ -423,6 +439,7 @@ impl InstantPromptCache {
         let variants_changed = self.write_variants(
             &key,
             CacheKind::Git,
+            &LangScope::default(),
             prev_bg,
             Some(&gate),
             |position, prev_bg_color| {
@@ -436,10 +453,12 @@ impl InstantPromptCache {
     /// Write the language entries `render` computes from the detection the
     /// detection cache holds for the project, from `cached.detection` on, as
     /// every variant, dialect and known `prev_bg` context of the project at
-    /// `path`, after recording each of `contexts`, rendered with the inputs
+    /// `path`, after recording each of `contexts`, for each of `readers` in
+    /// its own [`LangScope`], rendered with the inputs
     /// current at write time: the active theme and palette, and the config
     /// of the latest config reload, else `config`. `render` computes the
-    /// entries of a detection for one such config and theme, which set their
+    /// entries of a detection for one such config and theme and one reader's
+    /// virtualenv, which set their
     /// colours and versions. A reload that re-renders meanwhile makes it
     /// compute and render again with that reload's inputs ([`RenderEpoch`]);
     /// a detection the cache replaced meanwhile makes it render the newer
@@ -457,15 +476,22 @@ impl InstantPromptCache {
         &self,
         path: &Path,
         contexts: &[Option<&str>],
+        readers: LanguageReaders<'_>,
         cached: CachedDetection<'_>,
         config: &Config,
         theme_manager: &ThemeManager,
         palette_cache: &PaletteCache,
-        render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
+        render: impl FnMut(
+            &Config,
+            &ThemeConfig,
+            &[DetectedLanguage],
+            Option<&Path>,
+        ) -> Vec<LanguageInfo>,
     ) -> Result<bool> {
         self.publish_language_reading(
             path,
             contexts,
+            readers,
             cached,
             config,
             || (theme_manager.get(), palette_cache.get()),
@@ -479,14 +505,24 @@ impl InstantPromptCache {
     /// # Errors
     /// Returns an error if prompt rendering or file writing fails with no
     /// file written.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "publish_language's arguments, with the theme and palette as one reader"
+    )]
     pub(super) fn publish_language_reading(
         &self,
         path: &Path,
         contexts: &[Option<&str>],
+        readers: LanguageReaders<'_>,
         cached: CachedDetection<'_>,
         config: &Config,
         mut read_inputs: impl FnMut() -> (Arc<ThemeConfig>, Palette),
-        mut render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
+        mut render: impl FnMut(
+            &Config,
+            &ThemeConfig,
+            &[DetectedLanguage],
+            Option<&Path>,
+        ) -> Vec<LanguageInfo>,
     ) -> Result<bool> {
         let key = path_to_cache_key(&find_project_root(path));
         // A write renders every known context of its key, so the other
@@ -497,15 +533,65 @@ impl InstantPromptCache {
         for &prev_bg in recorded {
             let _known = self.known_contexts(&key, prev_bg);
         }
+        let mut changed = false;
+        let mut first_err = None;
+        for venv in self.language_readers(&key, readers) {
+            let target = ScopeTarget {
+                key: &key,
+                prev_bg: written_with,
+                venv: venv.as_deref().map(Path::new),
+                scope: LangScope::of(venv.as_deref()),
+            };
+            match self.publish_language_scope(
+                &target,
+                cached,
+                config,
+                &mut read_inputs,
+                &mut render,
+            ) {
+                Ok(wrote) => changed |= wrote,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match first_err {
+            Some(e) if !changed => Err(e),
+            Some(e) => {
+                crate::debug_log!("cache", "Some language scopes were not written: {e}");
+                Ok(true)
+            }
+            None => Ok(changed),
+        }
+    }
+
+    /// One reader's part of [`Self::publish_language_reading`].
+    fn publish_language_scope(
+        &self,
+        target: &ScopeTarget<'_>,
+        cached: CachedDetection<'_>,
+        config: &Config,
+        read_inputs: &mut impl FnMut() -> (Arc<ThemeConfig>, Palette),
+        render: &mut impl FnMut(
+            &Config,
+            &ThemeConfig,
+            &[DetectedLanguage],
+            Option<&Path>,
+        ) -> Vec<LanguageInfo>,
+    ) -> Result<bool> {
+        let &ScopeTarget {
+            key,
+            prev_bg: written_with,
+            venv,
+            ref scope,
+        } = target;
         let mut detection = Cow::Borrowed(cached.detection);
         let mut changed = false;
         loop {
             let epoch = self.render_epoch();
             let (theme, palette) = read_inputs();
             let render_config = epoch.config.as_deref().unwrap_or(config);
-            let response = Response::Language {
-                languages: render(render_config, &theme, &detection.languages),
-            };
+            let languages = render(render_config, &theme, &detection.languages, venv);
             let gate = WriteGate {
                 generation: Some(epoch.generation),
                 status: None,
@@ -515,9 +601,19 @@ impl InstantPromptCache {
                 }),
                 ci: None,
             };
+            // Before the variants: a shell woken by their write finds the colour.
+            changed |= self.write_lang_bg(
+                key,
+                scope,
+                &languages,
+                (render_config, &theme, &palette),
+                Some(&gate),
+            );
+            let response = Response::Language { languages };
             changed |= self.write_variants(
-                &key,
+                key,
                 CacheKind::Lang,
+                scope,
                 written_with,
                 Some(&gate),
                 |position, prev_bg_color| {
@@ -541,34 +637,51 @@ impl InstantPromptCache {
         }
     }
 
-    /// Delete every git cache file not written or confirmed unchanged in the
+    /// Delete every cache file not written or confirmed unchanged in the
     /// current render epoch, for a reload after its re-render: an entry it
-    /// did not re-render (no shell is in the repository, or it has no cached
-    /// status) carries the old rendering, and `gpy prompt` would draw it
+    /// did not re-render (no shell is in the project, or nothing about it is
+    /// cached) carries the old rendering, and `gpy prompt` would draw it
     /// without asking for as long as it is fresh. An entry a refresh
     /// published in this epoch, after the re-render, is current and stays;
-    /// see [`RenderEpoch`]. Files no record names (left by an earlier agent,
-    /// or whose record was evicted) go too: the next request or refresh
-    /// renders them again. Best-effort.
-    pub fn remove_git_rendered_before_epoch(&self) {
+    /// see [`RenderEpoch`]. So do the language files, presence marker
+    /// included, of the cache keys in `rerendering_languages`, in the scopes
+    /// of their recorded readers: a job of the
+    /// reload's is about to render them again, and the segment would vanish
+    /// until it had. Files no record names (left by an earlier agent, or
+    /// whose record was evicted) go too: the next request or refresh renders
+    /// them again. Best-effort.
+    pub fn remove_rendered_before_epoch(&self, rerendering_languages: &HashSet<String>) {
+        // Read before `last_written` is taken, so the two locks never nest.
+        // A reader recorded after this loses its old files and asks again.
+        let rerendering: HashMap<&str, Vec<LangScope>> = rerendering_languages
+            .iter()
+            .map(|key| {
+                let readers = self.recorded_readers(key);
+                let scopes = readers.iter().map(|venv| LangScope::of(venv.as_deref()));
+                (key.as_str(), scopes.collect())
+            })
+            .collect();
         // Held across the deletion so the record keeps matching the disk, and
         // no write lands between choosing the files and deleting them.
         let mut last_written = self.last_written.lock_or_recover();
         let current = last_written.epoch.generation;
         let mut kept = HashSet::new();
         last_written.entries.retain(|name, written| {
-            let Some(parsed) = parse_cache_file_name(name).filter(|parsed| parsed.kind.is_git())
-            else {
-                return true;
+            let Some(parsed) = parse_cache_file_name(name) else {
+                return false;
             };
-            if written.generation != current {
+            let rerendered = parsed.kind.is_language()
+                && rerendering
+                    .get(parsed.key)
+                    .is_some_and(|scopes| scopes.iter().any(|scope| scope.owns(parsed.token)));
+            if written.generation != current && !rerendered {
                 return false;
             }
             let (dir, file_name) = cache_file_parts(&self.cache_dir, parsed.key, &parsed.tail());
             kept.insert(dir.join(file_name));
             true
         });
-        remove_git_files_except(&self.cache_dir, &kept);
+        remove_entries_except(&self.cache_dir, &kept);
         drop(last_written);
     }
 }

@@ -23,10 +23,10 @@ just demo
 
 This runs `setup.fish`, which:
 
-1. Builds a release binary and installs it into an isolated fixture `$HOME`
-   at `.fixture-home/` (gitignored, wiped and rebuilt every run) -- your
-   real `~/.config/gpy`, `~/.local/bin`, and default tmux server are never
-   touched.
+1. Builds a release binary and installs it into an isolated fixture `$HOME`,
+   a new `/tmp/gpy-demo.*` directory that is removed with its agent when the
+   script ends -- your real `~/.config/gpy`, `~/.local/bin`, and default tmux
+   server are never touched.
 2. Seeds a small multi-language "tour" workspace (`workspace/gpy-tour/`,
    with `node-app/`/`python-app/`/`rust-app/` as three independent
    Node/Python/Rust git repos -- separate repos so language detection

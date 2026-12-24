@@ -1,3 +1,4 @@
+use super::super::ignore::settings::RepoIgnoreSettings;
 use super::*;
 use std::assert_matches;
 
@@ -401,5 +402,94 @@ fn tracked_file_under_high_churn_token_dir_triggers_git_refresh() {
     assert!(
         events_for_edit(&repo, &untracked).is_empty(),
         "an untracked file in an ignored dist/ must stay suppressed"
+    );
+}
+
+/// Adding a tracked file to `.gitignore` changes which tracked files match an
+/// ignore rule without touching the index, so the set is listed again.
+#[test]
+fn ignoring_a_tracked_file_relists() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    git_init(&repo);
+    let tracked = repo.join("conf.local");
+    std::fs::write(&tracked, "a\n").expect("write conf.local");
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-m", "init"]);
+    let registry = test_registry(true, HashSet::from([repo.clone()]));
+    assert!(
+        !path_is_gitignored(&repo, &tracked, &registry),
+        "nothing is ignored yet; this also primes the listing"
+    );
+
+    let gitignore = repo.join(".gitignore");
+    std::fs::write(&gitignore, "conf.local\n").expect("write gitignore");
+    let modify = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    drop(events_for(&registry, modify, vec![gitignore]));
+
+    let (callback, events) = recording_callback();
+    FileSystemWatcher::process_event(
+        &Event::new(modify).add_path(tracked.clone()),
+        &Arc::new(callback),
+        &registry,
+        TEST_FOLLOWUP_DELAY,
+        &no_op_scheduler(),
+    );
+
+    assert!(
+        wait_for_git_event_for(&events, &tracked, Duration::from_secs(10)),
+        "an edit of a tracked file that is now ignored must still be delivered"
+    );
+}
+
+/// A write to a repository's `.git/config` makes the watcher ask git for the
+/// ignore settings again, here a switch to another excludes file.
+#[test]
+fn git_config_event_refreshes_the_ignore_settings() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path())
+        .expect("canonicalize")
+        .join("repo");
+    std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+    let first = repo.with_file_name("ig1");
+    let second = repo.with_file_name("ig2");
+    std::fs::write(&first, "*.foo\n").expect("first excludes file");
+    std::fs::write(&second, "*.bar\n").expect("second excludes file");
+    let switched = Arc::new(AtomicBool::new(false));
+    let switched_for_source = Arc::clone(&switched);
+    let ignore = IgnoreCaches::with_sources(
+        Arc::new(|_: &Path| Some(Vec::new())),
+        Arc::new(move |_: &Path| {
+            let file = if switched_for_source.load(Ordering::SeqCst) {
+                second.clone()
+            } else {
+                first.clone()
+            };
+            Some(RepoIgnoreSettings {
+                excludes_file: Some(file),
+                ignore_case: false,
+            })
+        }),
+    );
+    let registry = configure_registry(
+        WatchRegistry::with_ignore(ignore),
+        true,
+        HashSet::from([repo.clone()]),
+    );
+    assert!(path_is_gitignored(&repo, &repo.join("x.foo"), &registry));
+
+    switched.store(true, Ordering::SeqCst);
+    let modify = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    drop(events_for(
+        &registry,
+        modify,
+        vec![repo.join(".git").join("config")],
+    ));
+
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            !path_is_gitignored(&repo, &repo.join("x.foo"), &registry)
+        }),
+        "a file the old excludes file matched must stop being suppressed"
     );
 }

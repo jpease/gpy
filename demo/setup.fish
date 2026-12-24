@@ -5,8 +5,9 @@
 # a small tour repo, and records demo/demo.tape with VHS into assets/demo.gif.
 #
 # Never touches the real ~/.config/gpy, ~/.local/bin or default tmux server:
-# HOME/XDG_*/PATH point at demo/.fixture-home (rebuilt on every run) and tmux
-# runs on its own `-L gpydemo` socket.
+# HOME/XDG_*/PATH point at a new directory under /tmp, outside the checkout
+# (`gpy setup` refuses to install into its own source tree), which is removed
+# with its agent when the script ends; tmux runs on its own `-L gpydemo` socket.
 #
 # Usage:
 #   just demo                     # from the repo root
@@ -14,8 +15,6 @@
 #   ./demo/setup.fish --no-build  # reuse an existing target/release binary
 
 set -l repo_root (path resolve (path dirname (status --current-filename))/..)
-set -l fixture_home "$repo_root/demo/.fixture-home"
-set -l workspace "$fixture_home/workspace/gpy-tour"
 
 for cmd in vhs tmux fish git
     command -q $cmd; or begin
@@ -36,15 +35,29 @@ if command -q mise
     end
 end
 
+# /tmp, not $TMPDIR: the agent's socket path is limited to 103 bytes. Resolved,
+# so that $HOME matches the physical working directory on macOS.
+set -g fixture_home (path resolve (mktemp -d /tmp/gpy-demo.XXXXXX)); or exit 1
+set -l workspace "$fixture_home/workspace/gpy-tour"
+
+function __gpy_demo_cleanup --on-event fish_exit
+    set -l agent "$fixture_home/.local/bin/gpy-agent"
+    test -x $agent; and $agent stop >/dev/null 2>&1
+    rm -rf $fixture_home
+end
+
 echo "Preparing isolated demo fixture at $fixture_home"
-rm -rf $fixture_home
-mkdir -p $fixture_home
 
 set -gx HOME $fixture_home
 set -gx XDG_CONFIG_HOME "$fixture_home/.config"
 set -gx XDG_CACHE_HOME "$fixture_home/.cache"
 set -gx XDG_DATA_HOME "$fixture_home/.local/share"
 set -gx XDG_RUNTIME_DIR "$fixture_home/.run"
+# Each of these outranks the XDG_* roots above; GPY reads empty as unset.
+# Set, not erased: erasing can remove the user's universal variable.
+set -gx GPY_AGENT_SOCKET_PATH ""
+set -gx GPY_CONFIG_PATH ""
+set -gx GPY_BUNDLED_PLUGIN_DIR ""
 set -gx SHELL (command -v fish)
 mkdir -p $XDG_RUNTIME_DIR
 
@@ -109,9 +122,8 @@ cp gpy-agent/tests/fixtures/starship/preset_gruvbox_rainbow.toml \
 cp gpy-agent/tests/fixtures/base16/tokyo-night-dark.yaml \
     $workspace/tokyo-night.yaml
 
-# The fixture sits inside this checkout; a repo at the workspace root stops the
-# git segment from walking up to the checkout's own status. The three app repos
-# are ignored rather than tracked as gitlinks.
+# The tape shows a Git segment at the workspace root, so it is a repo of its
+# own. The three app repos are ignored rather than tracked as gitlinks.
 printf '%s\n' node-app/ python-app/ rust-app/ >$workspace/.gitignore
 git -C $workspace init -q
 git -C $workspace add -A

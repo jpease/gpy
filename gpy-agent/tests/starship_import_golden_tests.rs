@@ -39,7 +39,10 @@ fn default_config_emits_valid_validatable_theme() {
         artifacts.theme.segments.character.success_color.as_str(),
         "green"
     );
-    assert_eq!(artifacts.segments, vec!["directory", "git", "duration"]);
+    assert_eq!(
+        artifacts.segments.as_deref().unwrap(),
+        vec!["directory", "git", "duration"]
+    );
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn preset_config_emits_valid_palette_and_language_colors() {
     );
 
     assert_eq!(
-        artifacts.segments,
+        artifacts.segments.as_deref().unwrap(),
         vec!["directory", "git", "language", "duration"]
     );
     // Per-language symbol is lossy (lives in [language.icons]).
@@ -111,7 +114,7 @@ fn real_world_powerline_preset_survives_import_with_documented_lossy_warnings() 
         .expect("imported theme validates against imported palette");
 
     assert_eq!(
-        artifacts.segments,
+        artifacts.segments.as_deref().unwrap(),
         vec!["username", "directory", "git", "language", "clock"]
     );
     assert_eq!(
@@ -179,7 +182,12 @@ fn real_world_powerline_preset_survives_import_with_documented_lossy_warnings() 
         count(WarningKind::UnrepresentableOption, "username: show_always"),
         1
     );
-    assert_eq!(artifacts.warnings.len(), 34, "pin total warning count");
+    assert_eq!(artifacts.warnings.len(), 33, "pin total warning count");
+    let clock = artifacts.theme.segments.clock.format.as_deref();
+    assert!(
+        clock.is_some_and(|format| format.contains("$time")),
+        "{clock:?}"
+    );
 }
 
 #[test]
@@ -295,9 +303,9 @@ fn build_inline(source: &str) -> ImportArtifacts {
 fn time_module_is_hidden_unless_enabled() {
     // Starship's `time.disabled` defaults to true: `$time` alone draws nothing.
     let hidden = build_inline("format = \"$directory$time\"\n");
-    assert_eq!(hidden.segments, vec!["directory"]);
+    assert_eq!(hidden.segments.as_deref().unwrap(), vec!["directory"]);
     let table_only = build_inline("format = \"$directory$time\"\n[time]\nformat = \"at $time\"\n");
-    assert_eq!(table_only.segments, vec!["directory"]);
+    assert_eq!(table_only.segments.as_deref().unwrap(), vec!["directory"]);
     assert!(
         table_only
             .warnings
@@ -308,24 +316,27 @@ fn time_module_is_hidden_unless_enabled() {
     );
 
     let enabled = build_inline("format = \"$directory$time\"\n[time]\ndisabled = false\n");
-    assert_eq!(enabled.segments, vec!["directory", "clock"]);
+    assert_eq!(
+        enabled.segments.as_deref().unwrap(),
+        vec!["directory", "clock"]
+    );
 }
 
 #[test]
 fn dollar_all_does_not_enable_the_hidden_clock() {
     let hidden = build_inline("format = \"$all\"\n");
     assert!(
-        !hidden.segments.iter().any(|s| s == "clock"),
+        !hidden.segments.iter().flatten().any(|s| s == "clock"),
         "{:?}",
-        hidden.segments
+        hidden.segments.as_deref().unwrap()
     );
-    assert!(hidden.segments.iter().any(|s| s == "directory"));
+    assert!(hidden.segments.iter().flatten().any(|s| s == "directory"));
 
     let enabled = build_inline("format = \"$all\"\n[time]\ndisabled = false\n");
     assert!(
-        enabled.segments.iter().any(|s| s == "clock"),
+        enabled.segments.iter().flatten().any(|s| s == "clock"),
         "{:?}",
-        enabled.segments
+        enabled.segments.as_deref().unwrap()
     );
 }
 
@@ -396,4 +407,92 @@ fn git_status_symbols_land_in_the_theme_and_keep_the_preset_rest() {
     assert_eq!(git.unstaged_icon.as_deref(), Some("~"));
     // The preset's own icons stay for keys the source does not set.
     assert_eq!(git.staged_icon.as_deref(), Some("+"));
+}
+
+/// The imported git `format`, checked against the template validator.
+fn git_format(source: &str) -> String {
+    let artifacts = build_inline(source);
+    validate_segment_templates(&artifacts.theme, &artifacts.palette.to_template_palette())
+        .expect("imported theme validates");
+    artifacts.theme.segments.git.format.expect("git format")
+}
+
+#[test]
+fn a_git_module_the_source_hides_contributes_nothing() {
+    for source in [
+        "[git_status]\ndisabled = true\n",
+        "[git_branch]\nsymbol = \"b \"\n[git_status]\ndisabled = true\n",
+        "format = \"$directory$git_branch$character\"\n",
+        "format = \"$directory$git_branch$character\"\n[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$branch"), "{source}: {format}");
+        assert!(!format.contains("$status"), "{source}: {format}");
+        assert!(!format.contains("$ahead_behind"), "{source}: {format}");
+    }
+    for source in [
+        "[git_branch]\ndisabled = true\n",
+        "format = \"$directory$git_status\"\n[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$status"), "{source}: {format}");
+        assert!(!format.contains("$branch"), "{source}: {format}");
+    }
+}
+
+/// With both modules disabled, Starship still draws the state through `$all`.
+#[test]
+fn git_state_alone_is_imported_when_it_is_all_that_is_drawn() {
+    for source in [
+        "format = \"$git_state\"\n",
+        "format = \"$all\"\n[git_branch]\ndisabled = true\n[git_status]\ndisabled = true\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$state"), "{source}: {format}");
+        assert!(!format.contains("$branch"), "{source}: {format}");
+        assert!(!format.contains("$status"), "{source}: {format}");
+    }
+}
+
+#[test]
+fn drawn_git_modules_keep_both_halves() {
+    for source in [
+        "format = \"$all\"\n[git_branch]\nsymbol = \"b \"\n",
+        "[git_branch]\nsymbol = \"b \"\n",
+    ] {
+        let format = git_format(source);
+        assert!(format.contains("$branch"), "{source}: {format}");
+        assert!(format.contains("$status"), "{source}: {format}");
+    }
+}
+
+#[test]
+fn an_enabled_clock_keeps_the_presets_transparent_background() {
+    let artifacts = build_inline("[time]\ndisabled = false\n");
+    let clock = &artifacts.theme.segments.clock;
+    assert_eq!(clock.bg_color.as_str(), "transparent");
+    assert_eq!(clock.format.as_deref(), Some("at [$time](bold yellow) "));
+    validate_segment_templates(&artifacts.theme, &artifacts.palette.to_template_palette())
+        .expect("imported theme validates");
+}
+
+#[test]
+fn a_language_style_leaves_the_palette_color_of_the_same_name() {
+    let artifacts = build_inline(
+        "palette = \"p\"\n[palettes.p]\nrust = \"#b7410e\"\n[directory]\nstyle = \"bold rust\"\n[rust]\nstyle = \"bold red\"\n",
+    );
+    assert_eq!(
+        artifacts.palette.colors.get("rust").map(ColorSpec::as_str),
+        Some("#b7410e")
+    );
+    assert_eq!(
+        artifacts
+            .theme
+            .segments
+            .language
+            .overrides
+            .get("rust_bg_color")
+            .map(ColorSpec::as_str),
+        Some("red")
+    );
 }

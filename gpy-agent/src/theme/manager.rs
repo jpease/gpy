@@ -8,6 +8,7 @@ use crate::sync_ext::{MutexExt, RwLockExt};
 use crate::theme::model::ThemeConfig;
 use crate::theme::overlay::{self, ChainLink, LoadedTheme, ThemeChain};
 use crate::theme::poll::{PollPaths, PollSubject};
+use crate::theme::source_watch::SourceWatches;
 use crate::watcher::hot_reload::{HOT_RELOAD_DEBOUNCE, HotReloadSlot, PollTarget};
 use crate::watcher::{WatchCoordinator, WatchRegistry};
 use crate::{Error, Result};
@@ -28,25 +29,6 @@ pub(crate) const BUILTIN_THEMES: &[(&str, &str)] = &[
 /// loader reports the error.
 pub(super) fn resolve_top(name: &str) -> ChainLink {
     overlay::resolve_top(name).unwrap_or_else(|| ChainLink::embedded(name))
-}
-
-/// Watches `chain` needs beyond the always-watched user themes dir (none
-/// without a config root): the directory of each file outside it (a plugin's
-/// `themes/`), and each file on disk, since some notify backends report
-/// truncate/write saves only on a file watch.
-fn watch_paths(chain: &ThemeChain, user_themes_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    for link in chain.iter() {
-        if let Some(dir) = link.path.parent()
-            && Some(dir) != user_themes_dir
-        {
-            push_unique(&mut paths, dir);
-        }
-        if link.on_disk {
-            push_unique(&mut paths, &link.path);
-        }
-    }
-    paths
 }
 
 /// Append `path` unless `paths` already holds it.
@@ -133,9 +115,9 @@ pub struct ThemeManager {
     watch_debounce: Arc<Mutex<Duration>>,
     /// Registry last armed with, so `switch_theme` re-arms on the shared one.
     watch_registry: Arc<Mutex<Option<Arc<WatchRegistry>>>>,
-    /// Watches armed for the active chain (see [`watch_paths`]).
+    /// What is watched and registered while watching.
     /// Lock order: the watcher slot first, then this.
-    source_watches: Arc<Mutex<Vec<PathBuf>>>,
+    source_watches: Arc<Mutex<SourceWatches>>,
     /// Serializes resolve-load-swap, so a slow reload never installs a source
     /// resolved before a faster one's.
     reload_gate: Arc<Mutex<()>>,
@@ -149,7 +131,7 @@ struct ReloadTarget {
     on_reload: ReloadHookSlot,
     reload_check: CheckSlot,
     watcher: WatcherSlot,
-    source_watches: Arc<Mutex<Vec<PathBuf>>>,
+    source_watches: Arc<Mutex<SourceWatches>>,
 }
 
 impl ReloadTarget {
@@ -166,9 +148,12 @@ impl ReloadTarget {
         }
     }
 
-    /// Reload the active name from its current chain, logging failures, and
-    /// re-arm the source watches if the theme changed. Returns whether it did.
+    /// Reload the active name from its current chain, logging failures.
+    /// Returns whether the theme changed. The watches are re-armed before, as
+    /// a link may lead elsewhere now even if the theme there is the same or
+    /// broken, and again for a changed chain.
     fn reload_step(&self, context: &str) -> bool {
+        self.try_rearm();
         let check = |loaded: &LoadedTheme, active: &ThemeConfig| {
             run_check(&self.reload_check, loaded, active)
         };
@@ -184,26 +169,28 @@ impl ReloadTarget {
                 return false;
             }
         }
-        // Only `try_lock`: `stop` holds the slot while joining the thread we run on.
-        if let Ok(mut slot) = self.watcher.try_lock() {
-            self.rearm(&mut slot);
-        }
+        self.try_rearm();
         true
     }
 
-    /// Point the source watches at the active chain, leaving the user themes
-    /// dir alone. Best-effort: a watch that fails is retried on the next re-arm.
+    /// [`rearm`](Self::rearm) from a watcher thread. Only `try_lock`: `stop`
+    /// holds the slot while joining the thread we run on.
+    fn try_rearm(&self) {
+        if let Ok(mut slot) = self.watcher.try_lock() {
+            self.rearm(&mut slot);
+        }
+    }
+
+    /// Point the watches at the user themes dir now there and at the active
+    /// chain. Best-effort: a watch that fails is retried on the next re-arm.
     fn rearm(&self, slot: &mut Option<WatchCoordinator>) {
         let Some(coordinator) = slot.as_mut() else {
             return;
         };
-        let user_themes_dir = ThemeManager::user_themes_dir().ok();
-        let wanted = watch_paths(
-            &self.state.read_or_recover().chain,
-            user_themes_dir.as_deref(),
-        );
-        let mut armed = self.source_watches.lock_or_recover();
-        ThemeManager::rearm_source_watches(coordinator, &mut armed, wanted);
+        let state = Arc::clone(&self.state.read_or_recover());
+        self.source_watches
+            .lock_or_recover()
+            .follow(coordinator, &state.chain);
     }
 }
 
@@ -249,7 +236,7 @@ impl ThemeManager {
             reload_check: Arc::new(Mutex::new(None)),
             watch_debounce: Arc::new(Mutex::new(HOT_RELOAD_DEBOUNCE)),
             watch_registry: Arc::new(Mutex::new(None)),
-            source_watches: Arc::new(Mutex::new(Vec::new())),
+            source_watches: Arc::new(Mutex::new(SourceWatches::default())),
             reload_gate: Arc::new(Mutex::new(())),
         }
     }
@@ -330,6 +317,9 @@ impl ThemeManager {
     /// # Errors
     /// As [`reload`](Self::reload), with `check` as the reload check.
     pub fn reload_with(&self, check: &ThemeCheckFn<'_>) -> Result<bool> {
+        // The config directory may have moved, whether or not the theme
+        // changed. First, so an edit made meanwhile is read by this reload.
+        self.rearm_source_watches_now();
         let reloaded = Self::reload_state(&self.state, &self.reload_gate, check)?;
         if reloaded == Reloaded::Source {
             self.rearm_source_watches_now();
@@ -431,7 +421,27 @@ impl ThemeManager {
         let target = self.reload_target();
         // Not a watcher thread, so blocking on the slot cannot self-deadlock.
         let mut slot = target.watcher.lock_or_recover();
+        if slot.is_some() {
+            // A config directory swapped for one without `themes/` would
+            // otherwise leave a theme added there later unnoticed.
+            let _ = Self::create_user_themes_dir();
+        }
         target.rearm(&mut slot);
+    }
+
+    /// Create the user themes directory in an existing config root, so a
+    /// theme added there later is seen. A missing root is not created: it may
+    /// be on its way to being replaced by a link, which `ln -s` would then
+    /// put inside it.
+    ///
+    /// # Errors
+    /// Returns an error if there is no config root or the directory cannot be created.
+    fn create_user_themes_dir() -> Result<()> {
+        let root = crate::paths::config_root()?;
+        if !root.is_dir() {
+            return Err(Error::config(format!("{} does not exist", root.display())));
+        }
+        std::fs::create_dir_all(root.join("themes")).map_err(Error::from)
     }
 
     /// Switch to a different theme, installed in a single write.
@@ -473,7 +483,7 @@ impl ThemeManager {
             .map_err(|e| Error::config(e.to_string()))?
             .clone()
             .unwrap_or_else(|| Arc::new(WatchRegistry::new()));
-        if let Err(error) = self.start_watching_with(debounce_duration, &watch_registry) {
+        if let Err(error) = self.arm_watcher(debounce_duration, &watch_registry) {
             // Non-fatal: theme switched, but hot-reload is now off.
             debug_log!(
                 "theme",
@@ -504,6 +514,24 @@ impl ThemeManager {
         debounce_duration: Duration,
         watch_registry: &Arc<WatchRegistry>,
     ) -> Result<()> {
+        // Only here, not when a theme switch restarts the watcher: see
+        // `create_user_themes_dir`. A failure shows up as an unwatched dir.
+        if let Ok(root) = crate::paths::config_root() {
+            let _ = std::fs::create_dir_all(root);
+        }
+        self.arm_watcher(debounce_duration, watch_registry)
+    }
+
+    /// [`start_watching_with`](Self::start_watching_with) without creating a
+    /// missing config root.
+    ///
+    /// # Errors
+    /// As [`start_watching_with`](Self::start_watching_with).
+    fn arm_watcher(
+        &self,
+        debounce_duration: Duration,
+        watch_registry: &Arc<WatchRegistry>,
+    ) -> Result<()> {
         *self
             .watch_debounce
             .lock()
@@ -515,8 +543,14 @@ impl ThemeManager {
 
         let started = self.hot_reload.start_watcher(|| {
             let target = self.reload_target();
-            let callback = Box::new(move |_event: crate::watcher::DebouncedEvent| {
-                target.reload_and_apply("watch callback");
+            let callback = Box::new(move |event: crate::watcher::DebouncedEvent| {
+                let unrelated = target
+                    .source_watches
+                    .lock_or_recover()
+                    .is_unrelated(&event.event);
+                if !unrelated {
+                    target.reload_and_apply("watch callback");
+                }
             });
 
             let mut watcher = WatchCoordinator::new(
@@ -524,25 +558,24 @@ impl ThemeManager {
                 callback,
                 Some(Arc::clone(watch_registry)),
             )?;
-            let user_themes_dir = Self::user_themes_dir().ok();
+            let created = Self::create_user_themes_dir();
+            let has_themes_dir = {
+                let mut armed = self.source_watches.lock_or_recover();
+                armed.follow(&mut watcher, &self.state().chain);
+                armed.has_themes_dir()
+            };
             // Best-effort: a read-only config tree (or none) only loses
-            // override detection; the active chain is still watched below.
-            if let Some(dir) = &user_themes_dir
-                && let Err(e) = std::fs::create_dir_all(dir)
-                    .map_err(Error::from)
-                    .and_then(|()| watcher.watch_directory(dir))
-            {
+            // override detection; the active chain is still watched.
+            if !has_themes_dir && let Ok(dir) = Self::user_themes_dir() {
+                let reason = created
+                    .err()
+                    .unwrap_or_else(|| Error::watcher("the directory cannot be watched"));
                 crate::debug::warn_fallback(
                     &format!("Watching {}", dir.display()),
                     "watching only the active theme source",
-                    &e,
+                    &reason,
                 );
             }
-            let mut armed = self.source_watches.lock_or_recover();
-            armed.clear();
-            let wanted = watch_paths(&self.state().chain, user_themes_dir.as_deref());
-            Self::rearm_source_watches(&mut watcher, &mut armed, wanted);
-            drop(armed);
             Ok(watcher)
         })?;
 
@@ -557,7 +590,11 @@ impl ThemeManager {
     /// Stop watching the theme's sources.
     pub fn stop_watching(&self) {
         self.hot_reload.stop();
-        self.source_watches.lock_or_recover().clear();
+        let armed = std::mem::take(&mut *self.source_watches.lock_or_recover());
+        let registry = self.watch_registry.lock_or_recover().clone();
+        if let Some(started_with) = registry {
+            armed.unregister(&started_with);
+        }
     }
 
     fn reload_target(&self) -> ReloadTarget {
@@ -568,31 +605,6 @@ impl ThemeManager {
             reload_check: Arc::clone(&self.reload_check),
             watcher: self.hot_reload.watcher_handle(),
             source_watches: Arc::clone(&self.source_watches),
-        }
-    }
-
-    /// Make `armed` match `wanted` on `coordinator`, unwatching stale paths
-    /// first. A watch that fails is logged and left out of `armed`.
-    fn rearm_source_watches(
-        coordinator: &mut WatchCoordinator,
-        armed: &mut Vec<PathBuf>,
-        wanted: Vec<PathBuf>,
-    ) {
-        for stale in armed.extract_if(.., |path| !wanted.contains(path)) {
-            if let Err(e) = coordinator.unwatch_directory(&stale) {
-                debug_log!("theme", "Failed to unwatch {}: {e}", stale.display());
-            }
-        }
-        for path in wanted {
-            if armed.contains(&path) {
-                continue;
-            }
-            match coordinator.watch_directory(&path) {
-                Ok(()) => armed.push(path),
-                Err(e) => {
-                    debug_log!("theme", "Failed to watch {}: {e}", path.display());
-                }
-            }
         }
     }
 

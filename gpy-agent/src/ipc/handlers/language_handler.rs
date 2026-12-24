@@ -1,7 +1,8 @@
 //! IPC handler for language detection requests; detection lives in [`crate::language`].
 
+use super::git_handler::{Watch, WatcherSlot, watch_state};
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
-use crate::cache::instant_prompt::CachedDetection;
+use crate::cache::instant_prompt::{CachedDetection, LanguageReaders};
 use crate::config::Config;
 use crate::git::cache::GitStatusCache;
 use crate::ipc::single_flight::{JobGuard, SharedJob, SingleFlight};
@@ -9,6 +10,7 @@ use crate::ipc::{LanguageInfo, Response};
 use crate::language::detection_cache::{Detection, LANGUAGE_REFRESH_INTERVAL};
 use crate::language::display::{DisplayRequest, Versions, background_display_info, display_info};
 use crate::language::venv::PythonVenv;
+use crate::language::version::VersionPins;
 use crate::language::{DetectedLanguage, DetectionCache};
 use crate::theme::ThemeConfig;
 use std::path::{Path, PathBuf};
@@ -24,11 +26,39 @@ pub struct LanguageHandler {
     /// status refresh does not find the fresh result due and walk again.
     git_cache: Arc<GitStatusCache>,
     in_flight: SingleFlight<PathBuf, Detection>,
-    /// Version probes running off the request path, one per project root and
-    /// venv: a probe renders its starter's venv, so a request forwarding a
-    /// different one must not join it.
-    probes_in_flight: SingleFlight<(PathBuf, Option<PathBuf>), ()>,
+    /// Version probes running off the request path, one per [`ProbeKey`].
+    probes_in_flight: SingleFlight<ProbeKey, ()>,
+    /// Tells whether change events keep a repository's detection current.
+    watcher: Option<WatcherSlot>,
 }
+
+/// What a version probe renders for: a request for anything else must not
+/// join it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ProbeKey {
+    root: PathBuf,
+    /// The starter's venv directory.
+    venv: Option<PathBuf>,
+    /// [`VersionPins::stamp`]: a probe for a version file since edited caches
+    /// its result under the old stamp, where the request would not find it.
+    pins: Option<u64>,
+}
+
+/// What one request looks its versions up under, read once so that every
+/// step of it finds what an earlier one cached.
+#[derive(Clone, Default)]
+struct VersionScope {
+    /// The project's version files; `None` when versions are not shown.
+    pins: Option<VersionPins>,
+    venv: Option<PythonVenv>,
+    /// The virtualenv the shell forwarded, as sent: it names the instant
+    /// entries the shell reads, whether or not it resolved to `venv`.
+    forwarded: Option<String>,
+}
+
+/// How many version probes one request waits for: a second one when a version
+/// file was edited during the first.
+const PROBE_ROUNDS: u32 = 2;
 
 type LanguageJob = SharedJob<Detection>;
 type LanguageJobGuard = JobGuard<PathBuf, Detection>;
@@ -47,7 +77,17 @@ impl LanguageHandler {
             git_cache,
             in_flight: SingleFlight::new(),
             probes_in_flight: SingleFlight::new(),
+            watcher: None,
         }
+    }
+
+    /// Ask `watcher` whether a repository has a live watch: a stale hit in
+    /// one without re-detects in the background; see
+    /// [`Self::revalidate_stale_hit`].
+    #[must_use]
+    pub fn with_watcher(mut self, watcher: WatcherSlot) -> Self {
+        self.watcher = Some(watcher);
+        self
     }
 
     /// Handle language detection for a given path.
@@ -89,19 +129,15 @@ impl LanguageHandler {
             request_path
         };
 
-        // Stash the forwarded venv so background refreshes render the same
-        // interpreter; a request without one clears it. Instant-cache files are
-        // keyed by repo, not venv, so the most recent request wins. Resolved
+        // Recorded before any job starts, so background writes render this
+        // shell's entries too, even when this request times out. Resolved
         // against the project root: outside git, `cache_path` may be a
         // subdirectory without the project's `.venv`.
+        self.render
+            .instant_cache
+            .note_language_reader(cache_path, virtual_env);
         let python_venv =
             crate::language::venv::resolve_python_venv(&repo_root, virtual_env.map(Path::new));
-        match &python_venv {
-            Some(PythonVenv::Forwarded(venv)) => {
-                crate::language::venv::stash_project_venv(&repo_root, venv);
-            }
-            _ => crate::language::venv::clear_project_venv(&repo_root),
-        }
 
         // On a cold miss, wait on the single-flight job only up to a bounded budget.
         let detected_languages =
@@ -122,42 +158,67 @@ impl LanguageHandler {
 
         // Versions come from the caches; a cold one is probed by a background
         // job, waited on only for what is left of the budget.
-        let request = DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
-            .with_cwd(Some(&repo_root))
-            .with_venv(python_venv.as_ref());
-        let (languages, published) = if let Ok(languages) = display_info(&request, Versions::Cached)
-        {
-            (languages, false)
-        } else {
+        let mut scope = VersionScope {
+            pins: config
+                .language
+                .show_versions
+                .then(|| VersionPins::read(&repo_root)),
+            venv: python_venv,
+            forwarded: virtual_env.map(str::to_owned),
+        };
+        let mut probe_rounds = PROBE_ROUNDS;
+        let (languages, publish) = loop {
+            let request =
+                DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
+                    .with_cwd(Some(&repo_root))
+                    .with_pins(scope.pins.as_ref())
+                    .with_venv(scope.venv.as_ref());
+            if let Ok(languages) = display_info(&request, Versions::Cached) {
+                break (languages, true);
+            }
             let (probe, started_here) = self.version_probe_job(
                 cache_path,
                 &repo_root,
                 &detected_languages,
-                python_venv.as_ref(),
+                &scope,
                 prev_bg,
             );
             // Error rather than a version-less render, for the same reason as
-            // a slow detection. The job publishes when it finishes, and has
-            // cached every result, so a version still cold afterwards (its
+            // a slow detection.
+            probe
+                .wait_timeout(remaining(deadline))
+                .ok_or(HandlerError::TimedOut("Language version probe"))?;
+            // The wait can outlast an edit of a version file. The job then
+            // cached and published for the files as they are now, and what
+            // is cached for `scope` is the previous version, or nothing once
+            // a change event cleared it.
+            let current = scope.pins.as_ref().map(|_| VersionPins::read(&repo_root));
+            let edited = current.as_ref().map(VersionPins::stamp)
+                != scope.pins.as_ref().map(VersionPins::stamp);
+            probe_rounds = probe_rounds.saturating_sub(1);
+            if edited && probe_rounds > 0 {
+                scope.pins = current;
+                continue;
+            }
+            // The job has cached every result, so a version still cold (its
             // entry already expired, or the wall clock stepped back) shows
             // as none rather than failing a request that is in budget.
-            let languages = probe
-                .wait_timeout(remaining(deadline))
-                .map(|()| display_info(&request, Versions::Settled).unwrap_or_default())
-                .ok_or(HandlerError::TimedOut("Language version probe"))?;
-            // A job this request started already published its inputs.
-            (languages, started_here)
+            let languages = display_info(&request, Versions::Settled).unwrap_or_default();
+            // A job this request started already published its inputs. After
+            // yet another edit these entries describe files that are gone;
+            // the next request probes and publishes for the new ones.
+            break (languages, !started_here && !edited);
         };
 
         // Refresh the instant cache and repaint other live shells on change.
-        if !published {
+        if publish {
             self.publish_request_languages(
                 cache_path,
                 prev_bg,
                 &config,
                 &detected_languages,
                 &repo_root,
-                python_venv.as_ref(),
+                &scope,
             );
         }
 
@@ -166,7 +227,7 @@ impl LanguageHandler {
 
     /// Publish the entries of `detected`, the detection a request served for
     /// `repo_root`, under `cache_path` (and `prev_bg`), with the cached
-    /// versions and the request's `python_venv`. The entries are computed
+    /// versions and the request's `scope`. The entries are computed
     /// again for the inputs current at write time: a config reload's config,
     /// which the manager has not stored yet while the reload runs, may
     /// differ from the one the reply used, and no cheap test tells them
@@ -179,7 +240,7 @@ impl LanguageHandler {
         config: &Config,
         detected: &Detection,
         repo_root: &Path,
-        python_venv: Option<&PythonVenv>,
+        scope: &VersionScope,
     ) {
         let cached = CachedDetection {
             detection: detected,
@@ -190,12 +251,14 @@ impl LanguageHandler {
             &self.render,
             cache_path,
             prev_bg,
+            LanguageReaders::Request(scope.forwarded.as_deref()),
             cached,
             config,
-            |render_config, render_theme, languages| {
+            |render_config, render_theme, languages, _venv| {
                 let display = DisplayRequest::new(languages, render_theme, &render_config.language)
                     .with_cwd(Some(repo_root))
-                    .with_venv(python_venv);
+                    .with_pins(scope.pins.as_ref())
+                    .with_venv(scope.venv.as_ref());
                 display_info(&display, Versions::Settled).unwrap_or_default()
             },
         );
@@ -203,8 +266,8 @@ impl LanguageHandler {
 
     /// Probe `detected`'s cold versions off the request path, publish them for
     /// `cache_path` (and `prev_bg`), repainting on change, then complete. One
-    /// job per project root and venv; a request that finds another request's
-    /// job running waits for it, and is `false` in the returned pair. A
+    /// job per [`ProbeKey`]; a request that finds another request's job
+    /// running waits for it, and is `false` in the returned pair. A
     /// detection stored after `detected` is probed and published instead
     /// ([`CachedDetection`]).
     fn version_probe_job(
@@ -212,7 +275,7 @@ impl LanguageHandler {
         cache_path: &Path,
         repo_root: &Path,
         detected: &Detection,
-        python_venv: Option<&PythonVenv>,
+        scope: &VersionScope,
         prev_bg: Option<&str>,
     ) -> (Arc<SharedJob<()>>, bool) {
         let render = self.render.clone();
@@ -220,13 +283,14 @@ impl LanguageHandler {
         let cache_path_owned = cache_path.to_path_buf();
         let repo_root_owned = repo_root.to_path_buf();
         let detected_owned = detected.clone();
-        let python_venv_owned = python_venv.cloned();
+        let scope_owned = scope.clone();
         let prev_bg_owned = prev_bg.map(str::to_owned);
         let mut started = false;
-        let job_key = (
-            repo_root.to_path_buf(),
-            python_venv.map(|venv| venv.dir().to_path_buf()),
-        );
+        let job_key = ProbeKey {
+            root: repo_root.to_path_buf(),
+            venv: scope.venv.as_ref().map(|venv| venv.dir().to_path_buf()),
+            pins: scope.pins.as_ref().map(VersionPins::stamp),
+        };
         let job = self.probes_in_flight.get_or_start(job_key, (), |guard| {
             started = true;
             spawn_detached(move || {
@@ -240,13 +304,15 @@ impl LanguageHandler {
                     &render,
                     &cache_path_owned,
                     prev_bg_owned.as_deref(),
+                    LanguageReaders::Request(scope_owned.forwarded.as_deref()),
                     cached,
                     &config,
-                    |render_config, theme, languages| {
+                    |render_config, theme, languages, _venv| {
                         let display =
                             DisplayRequest::new(languages, theme, &render_config.language)
                                 .with_cwd(Some(&repo_root_owned))
-                                .with_venv(python_venv_owned.as_ref());
+                                .with_pins(scope_owned.pins.as_ref())
+                                .with_venv(scope_owned.venv.as_ref());
                         display_info(&display, Versions::Probe).unwrap_or_default()
                     },
                 );
@@ -257,11 +323,14 @@ impl LanguageHandler {
     }
 
     /// Start a background re-detection for a cache hit older than
-    /// [`LANGUAGE_REFRESH_INTERVAL`] in a directory the watcher does not cover:
+    /// [`LANGUAGE_REFRESH_INTERVAL`] in a directory no watch covers:
     /// outside a git repository, in one the git gate excludes (`git` unlisted
-    /// or under a `git.skip_paths` entry), or with `agent.live_updates` off,
-    /// when no watcher runs at all. The job publishes under `cache_path`, the
-    /// key the requesting shell reads. Never awaited.
+    /// or under a `git.skip_paths` entry), with `agent.live_updates` off, or
+    /// in a repository without a live watch ([`Watch::Unwatched`]: the
+    /// watcher is disabled or failed to start, the watch could not be armed,
+    /// or no shell is registered there). A handler with no watcher slot takes
+    /// a repository as watched. The job publishes under `cache_path`, the key
+    /// the requesting shell reads. Never awaited.
     fn revalidate_stale_hit(
         &self,
         repo_root: &Path,
@@ -269,10 +338,18 @@ impl LanguageHandler {
         in_git_repo: bool,
         age: Duration,
     ) {
+        if age < LANGUAGE_REFRESH_INTERVAL {
+            return;
+        }
         let config = self.render.config_manager.get();
-        let unwatched =
-            !in_git_repo || !config.git_enabled_for(repo_root) || !config.agent.live_updates;
-        if unwatched && age >= LANGUAGE_REFRESH_INTERVAL {
+        let unwatched = !in_git_repo
+            || !config.git_enabled_for(repo_root)
+            || !config.agent.live_updates
+            || matches!(
+                watch_state(self.watcher.as_ref(), repo_root, &config),
+                Watch::Unwatched
+            );
+        if unwatched {
             drop(self.language_detection_job(repo_root, cache_path));
         }
     }
@@ -341,7 +418,8 @@ impl LanguageHandler {
         spawn_detached(job);
     }
 
-    /// Write the instant-prompt cache under `cache_path` and repaint live
+    /// Write the instant-prompt cache under `cache_path`, for every reader
+    /// recorded there, and repaint live
     /// shells when the detected languages change the rendered output.
     /// Versions are probed in `repo_root`, where `language_cache` holds
     /// `detected`; a detection stored after it is published instead
@@ -363,16 +441,18 @@ impl LanguageHandler {
             deps,
             cache_path,
             None,
+            LanguageReaders::Recorded,
             cached,
             &deps.config_manager.get(),
-            |render_config, theme, languages| {
-                background_display_info(languages, theme, &render_config.language, repo_root)
+            |render_config, theme, languages, venv| {
+                background_display_info(languages, theme, &render_config.language, repo_root, venv)
             },
         );
     }
 
     /// Write the language entries `render` computes from `cached` into the
-    /// instant cache for `cache_path` (and `prev_bg`), and repaint live
+    /// instant cache for `cache_path` (and `prev_bg`), in the scope of each
+    /// of `readers`, and repaint live
     /// shells there on change. They render with the inputs current at write
     /// time, the latest config reload's config included, else `config`, and
     /// `render` computes them for those inputs, from the detection the
@@ -382,13 +462,20 @@ impl LanguageHandler {
         deps: &RenderDeps,
         cache_path: &Path,
         prev_bg: Option<&str>,
+        readers: LanguageReaders<'_>,
         cached: CachedDetection<'_>,
         config: &Config,
-        render: impl FnMut(&Config, &ThemeConfig, &[DetectedLanguage]) -> Vec<LanguageInfo>,
+        render: impl FnMut(
+            &Config,
+            &ThemeConfig,
+            &[DetectedLanguage],
+            Option<&Path>,
+        ) -> Vec<LanguageInfo>,
     ) {
         let result = deps.instant_cache.publish_language(
             cache_path,
             &[prev_bg],
+            readers,
             cached,
             config,
             &deps.theme_manager,
@@ -413,6 +500,7 @@ mod tests {
     use crate::ipc::ClientDirectory;
     use crate::ipc::fixtures::render_deps;
     use crate::language::DetectedLanguage;
+    use std::sync::Mutex;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -477,9 +565,100 @@ mod tests {
         );
     }
 
-    /// A request without a usable `virtual_env` clears the stash.
+    /// Whether the position-free ANSI entry the shell forwarding `reader`
+    /// reads under `cache_dir` holds `version`.
+    fn entry_holds(cache_dir: &Path, reader: Option<&Path>, version: &str) -> bool {
+        let scope =
+            crate::cache::instant_prompt::LangScope::of(reader.and_then(|venv| venv.to_str()));
+        let name = if scope.label().is_empty() {
+            ".lang.none.ansi".to_owned()
+        } else {
+            format!(".lang.none-{}.ansi", scope.label())
+        };
+        std::fs::read_dir(cache_dir)
+            .expect("read cache dir")
+            .flatten()
+            .any(|file| {
+                file.file_name().to_string_lossy().ends_with(&name)
+                    && std::fs::read_to_string(file.path())
+                        .is_ok_and(|content| content.contains(version))
+            })
+    }
+
+    /// Two shells with different virtualenvs and one with none share a
+    /// project: each request publishes entries only its own shell reads, a
+    /// later request from another shell leaves them alone, and a background
+    /// write renders each shell's entries with that shell's virtualenv.
     #[test]
-    fn request_without_virtual_env_clears_stash() {
+    fn each_forwarded_virtualenv_gets_its_own_entries() {
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            Config::default(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let repo_root = std::fs::canonicalize(&repo_dir).expect("canonicalize repo root");
+        let venv = |dir: PathBuf, version: &str| {
+            std::fs::create_dir_all(&dir).expect("venv dir");
+            std::fs::write(
+                dir.join("pyvenv.cfg"),
+                format!("home = /x\nversion = {version}\n"),
+            )
+            .expect("pyvenv.cfg");
+            dir
+        };
+        let first = venv(temp_dir.path().join("first"), "3.9.9");
+        let second = venv(temp_dir.path().join("second"), "3.10.10");
+        venv(repo_root.join(".venv"), "3.8.8");
+        handler.language_cache.set(
+            &repo_root,
+            vec![DetectedLanguage {
+                name: "python".to_owned(),
+                confidence: 1.0,
+                file_count: 1,
+                total_bytes: 6,
+            }],
+        );
+        let holds =
+            |reader: Option<&Path>, version: &str| entry_holds(cache_dir.path(), reader, version);
+
+        detect(&handler, &repo_root, Some(&first)).expect("first shell");
+        assert!(holds(Some(&first), "3.9.9"));
+        assert!(
+            !holds(None, "3.9.9") && !holds(Some(&second), "3.9.9"),
+            "the first shell's version must not reach another shell's entries"
+        );
+
+        detect(&handler, &repo_root, Some(&second)).expect("second shell");
+        detect(&handler, &repo_root, None).expect("shell without a virtualenv");
+        assert!(holds(Some(&first), "3.9.9"), "replaced by a later request");
+        assert!(holds(Some(&second), "3.10.10"));
+        assert!(holds(None, "3.8.8"), "the project venv is the fallback");
+
+        // A re-detection has no request behind it: it renders every reader.
+        venv(first.clone(), "3.9.10");
+        let detected = handler
+            .language_cache
+            .detection(&repo_root)
+            .expect("cached detection");
+        LanguageHandler::publish_language_status(
+            &handler.render,
+            &handler.language_cache,
+            &repo_root,
+            &repo_root,
+            &detected,
+        );
+        assert!(holds(Some(&first), "3.9.10"), "not rendered again");
+        assert!(holds(Some(&second), "3.10.10"));
+        assert!(holds(None, "3.8.8"));
+    }
+
+    /// A forwarded path that is no virtualenv falls back to the project's.
+    #[cfg(unix)]
+    #[test]
+    fn request_without_usable_virtual_env_uses_the_project_venv() {
         let (handler, _registry) = make_handler();
         let temp_dir = tempfile::TempDir::new().expect("temp dir");
         let repo_dir = temp_dir.path().join("repo");
@@ -492,6 +671,13 @@ mod tests {
         std::fs::create_dir_all(&ext_venv).expect("venv dir");
         std::fs::write(ext_venv.join("pyvenv.cfg"), "home = /x\nversion = 3.9.9\n")
             .expect("pyvenv.cfg");
+        let project_venv = repo_root.join(".venv");
+        std::fs::create_dir_all(&project_venv).expect("project venv dir");
+        std::fs::write(
+            project_venv.join("pyvenv.cfg"),
+            "home = /x\nversion = 3.8.8\n",
+        )
+        .expect("project pyvenv.cfg");
         let not_a_venv = temp_dir.path().join("plain");
         std::fs::create_dir_all(&not_a_venv).expect("plain dir");
 
@@ -506,16 +692,15 @@ mod tests {
         );
 
         for follow_up in [None, Some(not_a_venv.as_path())] {
-            detect(&handler, &repo_root, Some(&ext_venv)).expect("request with venv");
-            assert!(
-                crate::language::venv::stashed_project_venv(&repo_root).is_some(),
-                "a forwarded venv must be stashed"
-            );
-            detect(&handler, &repo_root, follow_up).expect("request without usable venv");
+            let activated =
+                detect(&handler, &repo_root, Some(&ext_venv)).expect("request with venv");
+            assert_eq!(python_version(&activated).as_deref(), Some("3.9.9"));
+            let fallback =
+                detect(&handler, &repo_root, follow_up).expect("request without usable venv");
             assert_eq!(
-                crate::language::venv::stashed_project_venv(&repo_root),
-                None,
-                "a request without a usable virtual_env must clear the stash"
+                python_version(&fallback).as_deref(),
+                Some("3.8.8"),
+                "a request without a usable virtual_env must not keep the last one"
             );
         }
     }
@@ -595,6 +780,163 @@ mod tests {
             !project_log.exists(),
             "the project interpreter must not run"
         );
+    }
+
+    /// A request made after a version file changed does not join the probe
+    /// still running for the old one, whose result it would not find.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_for_changed_version_files_does_not_join_the_running_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (handler, _registry) = make_handler();
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let root = std::fs::canonicalize(temp_dir.path()).expect("canonical root");
+        // A forwarded interpreter that answers only once `release` exists.
+        let forwarded = root.join("activated");
+        let python = crate::language::venv::venv_python_binary(&forwarded);
+        let release = root.join("release");
+        std::fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
+        std::fs::write(
+            &python,
+            format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho 'Python 3.7.4'\n",
+                release.display()
+            ),
+        )
+        .expect("python");
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod python");
+        let detected = handler
+            .language_cache
+            .detect_and_store(&root, None, || languages(&["python"]));
+        let start = || {
+            let scope = VersionScope {
+                pins: Some(VersionPins::read(&root)),
+                venv: Some(PythonVenv::Forwarded(forwarded.clone())),
+                forwarded: forwarded.to_str().map(str::to_owned),
+            };
+            handler.version_probe_job(&root, &root, &detected, &scope, None)
+        };
+
+        let (old, old_started) = start();
+        let (_, same_started) = start();
+        std::fs::write(root.join(".python-version"), "3.12.2\n").expect("pin");
+        let (new, new_started) = start();
+        std::fs::write(&release, "").expect("release the probes");
+
+        assert!(old_started);
+        assert!(!same_started, "control: nothing changed, so it joins");
+        assert!(new_started);
+        for probe in [old, new] {
+            probe
+                .wait_timeout(Duration::from_secs(30))
+                .expect("the probe finishes");
+        }
+    }
+
+    /// Stands in for node's version command: prints its last word.
+    #[cfg(unix)]
+    struct FixedNode(&'static [&'static str]);
+
+    #[cfg(unix)]
+    impl crate::language::version::VersionSource for FixedNode {
+        fn language_name(&self) -> &'static str {
+            "node"
+        }
+
+        fn version_command(&self) -> &[&str] {
+            self.0
+        }
+
+        fn parse_version(&self, output: &str) -> Option<String> {
+            Some(output.trim().to_owned())
+        }
+    }
+
+    /// Cache `command`'s output as node's version under the version files
+    /// `root` has now, as a probe run with them does.
+    #[cfg(unix)]
+    fn cache_node_version(root: &Path, command: &'static [&'static str]) {
+        let pins = VersionPins::read(root);
+        let cached = crate::language::version::lookup_version_at(
+            &FixedNode(command),
+            Some(&pins),
+            crate::language::version::ProbePolicy::Spawn,
+        );
+        assert!(matches!(cached, Ok(Some(_))), "{cached:?}");
+    }
+
+    /// A request waits on another request's slow probe while a version file
+    /// is edited. The job publishes the new version; the request must not
+    /// then publish the one cached for the files it read when it arrived.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_that_waited_through_a_version_file_edit_publishes_the_new_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            Config::default(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonical root");
+        // Python comes from a forwarded interpreter that answers only once
+        // `release` exists, which holds the probe job open.
+        let forwarded = temp_dir.path().join("activated");
+        let python = crate::language::venv::venv_python_binary(&forwarded);
+        let release = temp_dir.path().join("release");
+        std::fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
+        std::fs::write(
+            &python,
+            format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho 'Python 3.7.4'\n",
+                release.display()
+            ),
+        )
+        .expect("python");
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod python");
+        std::fs::write(root.join(".nvmrc"), "1\n").expect("pin");
+        cache_node_version(&root, &["echo", "1.0.0"]);
+        handler
+            .language_cache
+            .detect_and_store(&root, None, || languages(&["python", "node"]));
+        let node_version = |response: &Response| {
+            let Response::Language { languages } = response else {
+                return None;
+            };
+            languages
+                .iter()
+                .find(|lang| lang.name == "node")
+                .and_then(|lang| lang.version.clone())
+        };
+
+        let (starter, joiner) = std::thread::scope(|scope| {
+            let request = || detect(&handler, &root, Some(&forwarded)).expect("in budget");
+            let starter = scope.spawn(request);
+            let joiner = scope.spawn(request);
+            // Both requests have read the version files and wait on the probe.
+            std::thread::sleep(Duration::from_millis(500));
+            std::fs::write(root.join(".nvmrc"), "2.0.0\n").expect("edit the pin");
+            cache_node_version(&root, &["echo", "2.0.0"]);
+            std::fs::write(&release, "").expect("release the probe");
+            (
+                starter.join().expect("starter"),
+                joiner.join().expect("joiner"),
+            )
+        });
+
+        assert!(
+            !entry_holds(cache_dir.path(), Some(&forwarded), "1.0.0"),
+            "the version cached for the old files must not be published over the new one"
+        );
+        assert!(entry_holds(cache_dir.path(), Some(&forwarded), "2.0.0"));
+        assert_eq!(node_version(&starter).as_deref(), Some("2.0.0"));
+        assert_eq!(node_version(&joiner).as_deref(), Some("2.0.0"));
     }
 
     /// A version probe that outlasts the request budget does not hold the
@@ -974,6 +1316,113 @@ mod tests {
         );
     }
 
+    /// Whether `root`'s cached detection comes to list `rust` within 5 s.
+    fn comes_to_detect_rust(handler: &LanguageHandler, root: &Path) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            let found = handler
+                .language_cache
+                .get(root)
+                .is_some_and(|langs| langs.iter().any(|l| l.name == "rust"));
+            if found || started.elapsed() >= Duration::from_secs(5) {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A Rust project in a directory holding `.git`, and a default-config
+    /// handler whose watcher slot is `slot`.
+    fn unwatched_repo(slot: WatcherSlot) -> (tempfile::TempDir, PathBuf, LanguageHandler) {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonicalize");
+        write_rust_project(&root);
+        let (handler, _registry) = make_handler();
+        (temp_dir, root, handler.with_watcher(slot))
+    }
+
+    /// Live updates are on, but no watcher runs (it failed to start, or
+    /// `GPY_DISABLE_WATCHER`): a stale hit re-detects in the background.
+    #[test]
+    fn git_repository_revalidates_when_nothing_watches_it() {
+        let (_temp, root, handler) = unwatched_repo(Arc::new(Mutex::new(None)));
+        seed_stale_empty_entry(&handler, &root);
+
+        detect(&handler, &root, None).expect("stale hit request");
+
+        assert!(
+            comes_to_detect_rust(&handler, &root),
+            "a stale hit in a repository nothing watches must re-detect"
+        );
+    }
+
+    /// A repository with a live watch is left to the watcher: a stale hit
+    /// must not walk it on every request.
+    #[test]
+    fn watched_git_repository_starts_no_detection_on_a_stale_hit() {
+        use crate::watcher::multi_repo::MultiRepoWatcher;
+        use crate::watcher::{DebouncedEvent, WatcherConfig};
+
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).expect("repo dir");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo_dir)
+            .status()
+            .expect("run git init");
+        assert!(init.success(), "git init failed");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonicalize");
+        write_rust_project(&root);
+        let watcher = Arc::new(
+            MultiRepoWatcher::builder()
+                .config(WatcherConfig::default())
+                .callback(Box::new(|_event: DebouncedEvent| {}))
+                .build()
+                .expect("watcher"),
+        );
+        watcher
+            .attach_client(std::process::id(), &root)
+            .expect("attach");
+        assert!(watcher.watched_since(&root).is_some(), "no live watch");
+        let (unwired, _registry) = make_handler();
+        let handler = unwired.with_watcher(Arc::new(Mutex::new(Some(watcher))));
+        seed_stale_empty_entry(&handler, &root);
+
+        detect(&handler, &root, None).expect("stale hit request");
+
+        // Absence window, as in `stale_git_hit_does_not_trigger_redetection`.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            handler
+                .language_cache
+                .get(&root)
+                .is_some_and(|langs| langs.is_empty()),
+            "a watched repository's entry must be left to the watcher"
+        );
+    }
+
+    /// An entry younger than the refresh interval is served as it is, watched
+    /// or not.
+    #[test]
+    fn fresh_entry_in_an_unwatched_repository_is_not_redetected() {
+        let (_temp, root, handler) = unwatched_repo(Arc::new(Mutex::new(None)));
+        handler.language_cache.set(&root, Vec::new());
+
+        detect(&handler, &root, None).expect("fresh hit request");
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            handler
+                .language_cache
+                .get(&root)
+                .is_some_and(|langs| langs.is_empty()),
+            "an entry younger than the refresh interval must not be re-detected"
+        );
+    }
+
     /// A stale git-root hit starts no detection job (the watcher covers it).
     #[test]
     fn stale_git_hit_does_not_trigger_redetection() {
@@ -1196,8 +1645,13 @@ mod tests {
         let theme = handler.render.theme_manager.get();
         let palette = handler.render.palette_cache.get();
         let holds = |detection: &Detection| {
-            let entries =
-                background_display_info(&detection.languages, &theme, &hybrid.language, &root);
+            let entries = background_display_info(
+                &detection.languages,
+                &theme,
+                &hybrid.language,
+                &root,
+                None,
+            );
             !handler
                 .render
                 .instant_cache
@@ -1234,7 +1688,8 @@ mod tests {
     #[test]
     fn a_version_probe_finishing_after_a_mode_reload_leaves_the_redetection() {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
-            let (probe, started) = handler.version_probe_job(root, root, held, None, None);
+            let (probe, started) =
+                handler.version_probe_job(root, root, held, &VersionScope::default(), None);
             assert!(started, "control: no other probe runs");
             probe
                 .wait_timeout(Duration::from_secs(30))
@@ -1248,7 +1703,8 @@ mod tests {
     fn a_request_publishing_after_a_mode_reload_leaves_the_redetection() {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
             let config = handler.render.config_manager.get();
-            handler.publish_request_languages(root, None, &config, held, root, None);
+            let scope = VersionScope::default();
+            handler.publish_request_languages(root, None, &config, held, root, &scope);
         });
     }
 }

@@ -121,6 +121,28 @@ impl WatchCoordinator {
         callback: EventCallback,
         registry: Option<Arc<WatchRegistry>>,
     ) -> Result<Self> {
+        Self::over(
+            debounce,
+            callback,
+            registry,
+            filesystem::FileSystemWatcher::new,
+        )
+    }
+
+    /// [`Self::new`] over the filesystem watcher `make_watcher` builds from
+    /// the raw-event callback, the registry, the follow-up delay and the
+    /// scheduler.
+    fn over(
+        debounce: Duration,
+        callback: EventCallback,
+        registry: Option<Arc<WatchRegistry>>,
+        make_watcher: impl FnOnce(
+            PendingCallback,
+            Option<Arc<WatchRegistry>>,
+            Duration,
+            DelayedEventScheduler,
+        ) -> Result<filesystem::FileSystemWatcher>,
+    ) -> Result<Self> {
         let shared_registry = registry.unwrap_or_else(|| Arc::new(WatchRegistry::new()));
         let event_debouncer = debouncer::DebounceEngine::new(debounce);
         let callback_arc = Arc::new(callback);
@@ -152,7 +174,7 @@ impl WatchCoordinator {
 
         // Follow-up delay = debounce window, so contents created before the
         // new directory's watch was armed still get rescanned.
-        let watcher = filesystem::FileSystemWatcher::new(
+        let watcher = make_watcher(
             ingress_callback,
             Some(Arc::clone(&shared_registry)),
             debounce,

@@ -158,7 +158,7 @@ The remote your branch tracks is asked first, then a remote named `upstream` if 
 
 Semantic icon overrides. Each accepts any string without control characters, including multi-character glyphs and Nerd Font codepoints; an empty string shows the bare count. A key you leave out uses the default for `git.icon_set`; `gpy config get git.icons.<name>` prints the effective glyph.
 
-Icon precedence, for git and language icons alike: `ui.show_icons` gates first; then a theme icon (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`); then an icon you set in `config.toml` (`[git.icons]`, `[language.icons]`); then the built-in default. To change a theme's icon, use a theme overlay (see [Theme Customization](theme-customization.md)).
+Icon precedence, for git and language icons alike: `ui.show_icons` gates first; then a theme icon (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_symbol`); then an icon you set in `config.toml` (`[git.icons]`, `[language.icons]`); then the built-in default. A theme with [`nerd_font_defaults = false`](theme-customization.md#theme-ui-keys), such as `text`, leaves out the built-in branch glyph and language icons. To change a theme's icon, use a theme overlay (see [Theme Customization](theme-customization.md)).
 
 | Key | Default | With `icon_set = "nerd_font"` | Meaning |
 |---|---|---|---|
@@ -287,7 +287,7 @@ The theme's `format` and `user_format` keys for these segments are gone. Style t
 
 `config.toml` is hot-reloaded by the running agent — no restart needed for most edits. Every reload re-resolves which config file is in effect (`$GPY_CONFIG_PATH` when set, else the highest-priority one that exists), so the agent also follows a config file that you fix after it failed to load, create at a higher-priority location, or delete — deleting the active `config.toml` returns the agent to the built-in defaults. A file that exists but is invalid keeps the last good configuration.
 
-Every reload also re-reads the active palette file, so palette edits apply without a restart. A palette file that cannot be read, does not parse, or fails validation (for example a color reference cycle) keeps the last good palette and logs a warning; switching `ui.palette` to such a palette rejects the reload and keeps the previous configuration. When no earlier palette exists (at startup, or in `gpy-agent oneshot`), an unusable palette falls back to the builtin `default` palette, so palette colours keep rendering.
+Every reload also re-reads the active palette file, so palette edits apply without a restart. The agent watches the whole config directory (`~/.config/gpy`, or `$XDG_CONFIG_HOME/gpy`) for this, also when `$GPY_CONFIG_PATH` names a file elsewhere; `git.watch_worktree` and git ignore rules do not affect it. Moving that directory into a dotfiles repository and linking it back, pointing the link at another tree, or replacing the directory with a copy needs no restart either. Single files work the same way: a symlinked `config.toml`, active palette or theme file is followed to its target, also after the link is pointed at another file. If a link names a file that does not exist yet, the last good palette or theme stays until the next change in the config directory. A palette file that cannot be read, does not parse, or fails validation (for example a color reference cycle) keeps the last good palette and logs a warning; switching `ui.palette` to such a palette rejects the reload and keeps the previous configuration. When no earlier palette exists (at startup, or in `gpy-agent oneshot`), an unusable palette falls back to the builtin `default` palette, so palette colours keep rendering.
 
 The active theme name is re-resolved the same way, in user > plugin > built-in order: creating `~/.config/gpy/themes/<name>.toml` for the active theme replaces a plugin or built-in theme of that name, and deleting it falls back again, without a restart. The agent watches your user themes directory for this, and a config reload applies it at once.
 
@@ -305,7 +305,7 @@ gpy config set git.timeout_seconds 5
 gpy config open          # Open config.toml in $EDITOR
 ```
 
-Commands that change the config (`config set`, `theme use`, `palette use`, `enable`/`disable`, `theme import --apply-layout`) edit `config.toml` in place: they change only the keys they set, and keep your comments, key order, unknown keys, and unset defaults. A symlinked `config.toml` stays a symlink and its target is updated.
+Commands that change the config (`config set`, `theme use`, `palette use`, `enable`/`disable`, `theme import --apply-layout`) edit `config.toml` in place: they change only the keys they set, and keep your comments, key order, unknown keys, unset defaults, and line endings. A command that changes no value does not write the file. A symlinked `config.toml` stays a symlink and its target is updated.
 
 See [CLI Reference](cli-reference.md) for full command details.
 

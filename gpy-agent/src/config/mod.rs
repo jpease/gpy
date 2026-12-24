@@ -7,6 +7,7 @@ pub mod ci_hosts;
 pub mod defaults;
 pub mod discovery;
 pub mod language_icons;
+mod list_edit;
 pub mod loader;
 pub mod location;
 pub mod manager;
@@ -22,6 +23,7 @@ pub mod skip_paths;
 pub mod types;
 /// Configuration validation logic.
 pub mod validation;
+mod watches;
 
 use crate::ci::CiState;
 use serde::{Deserialize, Serialize};

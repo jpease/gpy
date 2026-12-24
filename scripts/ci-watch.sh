@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Watch a pull request's PR Quality Gate run on jpease/gpy, or any run by ID,
 # until it finishes, then print every job that did not succeed with its
-# check-run annotations.
+# check-run annotations. For a pull request it is a run of the head commit at
+# start, awaited for about a minute.
 # The annotations carry the reason: a test failure, a timeout, or GitHub
 # never assigning a runner ("not acquired by Runner of type hosted").
 #
@@ -38,13 +39,19 @@ if [ "$pr" = --run ]; then
 fi
 
 if [ -z "$run" ]; then
-    branch="$(gh pr view "$pr" -R "$repo" --json headRefName -q .headRefName)"
-    run="$(gh run list -R "$repo" --branch "$branch" --workflow pr-gate.yml \
-        --limit 1 --json databaseId -q '.[0].databaseId')"
-fi
-if [ -z "$run" ]; then
-    echo "no PR Quality Gate run found for PR $pr" >&2
-    exit 1
+    # Only a run of the head commit counts: right after a push the branch's
+    # newest run is still the previous commit's, until GitHub creates the new one.
+    sha="$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid)"
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        run="$(gh run list -R "$repo" --workflow pr-gate.yml --commit "$sha" \
+            --limit 1 --json databaseId -q '.[0].databaseId // empty')"
+        [ -z "$run" ] || break
+        sleep "$((poll < 5 ? poll : 5))"
+    done
+    if [ -z "$run" ]; then
+        echo "no PR Quality Gate run found for PR $pr at $sha" >&2
+        exit 1
+    fi
 fi
 
 run_field() {

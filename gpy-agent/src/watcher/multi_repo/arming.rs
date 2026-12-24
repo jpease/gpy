@@ -98,6 +98,7 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
             let mut repos = self.watched_repos.lock_or_recover();
             if let Some(repo) = repos.get_mut(git_root) {
                 repo.git_dir = git_dir.to_path_buf();
+                repo.git_root_id = dir_identity(git_root);
                 repo.git_dir_id = dir_identity(git_dir);
                 repo.worktree = repo_watches.worktree;
                 self.registry

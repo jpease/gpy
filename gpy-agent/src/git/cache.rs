@@ -10,6 +10,7 @@ use crate::cache::bounded::{
     drop_file_details_to_budget, evict_to_capacity,
 };
 use crate::debug_log;
+use crate::git::incremental::{matches_full_scan, path_starts_with};
 use crate::git::native::resolve_overall_state;
 use crate::git::{FileStatus, RepositoryStatus, StatusAggregate};
 use crate::sync_ext::MutexExt;
@@ -85,26 +86,6 @@ fn reaggregate(entry: &mut CacheEntry) -> RepositoryStatus {
     entry.updated_at = Instant::now();
 
     entry.data.aggregates.clone()
-}
-
-/// `path.starts_with(prefix)`, optionally comparing components
-/// ASCII-case-insensitively (a `core.ignorecase=true` repository).
-fn path_starts_with(path: &Path, prefix: &Path, ignore_case: bool) -> bool {
-    if !ignore_case {
-        return path.starts_with(prefix);
-    }
-    let mut path_components = path.components();
-    prefix.components().all(|wanted| {
-        path_components
-            .next()
-            .is_some_and(|actual| actual.as_os_str().eq_ignore_ascii_case(wanted.as_os_str()))
-    })
-}
-
-/// Whether `left` and `right` name the same path under the comparison
-/// [`path_starts_with`] uses.
-fn paths_equal(left: &Path, right: &Path, ignore_case: bool) -> bool {
-    path_starts_with(left, right, ignore_case) && path_starts_with(right, left, ignore_case)
 }
 
 /// Git status cache with policy-driven TTL and cooldown
@@ -406,9 +387,8 @@ impl GitStatusCache {
     /// unreported paths (rename sources, reverted edits) become clean.
     ///
     /// Returns `None` (do a full scan) when the entry is missing or lost its
-    /// details, or when git's collapsed untracked `dir/` entries make the merge
-    /// inconsistent: a cached untracked entry is an ancestor of a scanned path,
-    /// or the scan reports a nested untracked file.
+    /// details, or when the merge could differ from a full scan
+    /// ([`matches_full_scan`]).
     ///
     /// `ignore_case` compares paths ASCII-case-insensitively, since the watcher
     /// reports on-disk spelling and the cache holds index spelling.
@@ -432,17 +412,7 @@ impl GitStatusCache {
             .iter()
             .map(|path| path.strip_prefix(key).unwrap_or(path))
             .collect();
-        let collapsed_ancestor = relative_scanned.iter().any(|relative| {
-            entry.data.files.iter().any(|(cached, status)| {
-                status.untracked
-                    && !paths_equal(cached, relative, ignore_case)
-                    && path_starts_with(relative, cached, ignore_case)
-            })
-        });
-        let nested_untracked = results.iter().any(|(path, status)| {
-            status.untracked && path.parent().is_some_and(|parent| !parent.is_empty())
-        });
-        if collapsed_ancestor || nested_untracked {
+        if !matches_full_scan(&entry.data.files, &relative_scanned, results, ignore_case) {
             return None;
         }
 
@@ -643,10 +613,8 @@ mod tests {
                 (
                     PathBuf::from(format!("src/file_{i:05}.rs")),
                     FileStatus {
-                        staged: false,
                         unstaged: true,
-                        untracked: false,
-                        conflicted: false,
+                        ..FileStatus::default()
                     },
                 )
             })
@@ -1000,13 +968,7 @@ mod tests {
         let result = cache.update_paths_canonical(
             &repo_a,
             std::slice::from_ref(&file),
-            &HashMap::from([(
-                file.clone(),
-                FileStatus {
-                    staged: true,
-                    ..FileStatus::default()
-                },
-            )]),
+            &HashMap::from([(file.clone(), unstaged())]),
             false,
         );
         assert!(
@@ -1343,30 +1305,30 @@ mod tests {
         );
     }
 
-    /// `git status` keys renames by destination, so the source must be dropped.
+    /// A worktree edit stages nothing, so a scan that stages other paths than
+    /// the cache holds saw half a rename or a moved index.
     #[test]
-    fn multi_path_update_drops_a_renamed_source_path() {
+    fn update_refuses_a_scan_that_disagrees_about_staged_paths() {
         let cache = GitStatusCache::new();
         let repo = PathBuf::from("/repo/rename");
         let source = PathBuf::from("a.txt");
         let destination = PathBuf::from("b.txt");
+        let files = HashMap::from([(destination.clone(), staged())]);
+        cache.set(&repo, dummy_status(), files.clone());
+        let update = |scanned: &[PathBuf], scan: &HashMap<PathBuf, FileStatus>| {
+            cache.update_paths_canonical(&repo, scanned, scan, false)
+        };
 
-        let mut files = HashMap::new();
-        files.insert(source.clone(), unstaged());
-        cache.set(&repo, dummy_status(), files);
-
-        let mut scan = HashMap::new();
-        scan.insert(destination.clone(), staged());
-
-        let status = cache
-            .update_paths_canonical(&repo, &[source, destination], &scan, false)
-            .expect("entry with complete file details must return Some");
-
+        let half = HashMap::from([(source.clone(), staged())]);
+        assert_eq!(update(std::slice::from_ref(&source), &half), None);
         assert_eq!(
-            status.unstaged, 0,
-            "the renamed-away source must be dropped"
+            update(std::slice::from_ref(&destination), &HashMap::new()),
+            None
         );
-        assert_eq!(status.staged, 1, "the rename destination must be recorded");
+        assert_eq!(cache.files_for_test(&repo), Some(files.clone()));
+
+        let agreeing = update(&[source, destination], &files).expect("same staged paths");
+        assert_eq!(agreeing.staged, 1);
     }
 
     #[test]

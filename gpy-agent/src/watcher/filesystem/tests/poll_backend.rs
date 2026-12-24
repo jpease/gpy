@@ -1,3 +1,4 @@
+use super::super::attribution::is_poll_directory_mtime_noise;
 use super::super::backend::{SplitPollWatcher, routes_to_gitdir};
 use super::*;
 use notify::Watcher;

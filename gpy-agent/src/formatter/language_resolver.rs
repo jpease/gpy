@@ -9,13 +9,45 @@ use crate::formatter::SegmentPosition;
 use crate::formatter::chrome::SegmentChrome;
 use crate::formatter::separator::Glyphs;
 use crate::ipc::LanguageInfo;
-use crate::template::VariableResolver;
+use crate::template::{EvalContext, Palette, TemplateError, VariableResolver, render};
 use crate::theme::ThemeConfig;
 
 /// Most language pills one prompt draws.
 pub(crate) const MAX_LANGUAGE_PILLS: usize = 3;
 
-/// The languages the segment draws, in order, at most [`MAX_LANGUAGE_PILLS`]. With
+/// The languages the segment draws with `palette`, in order: those of
+/// [`select_languages`] whose pill renders, so without one whose colour the
+/// palette lacks. None when the theme has no language `format`. With them,
+/// the first failure among those left out.
+///
+/// Each is tried at [`SegmentPosition::MIDDLE`], where every cap and gap is
+/// set: a pill that renders there renders at any position.
+pub(crate) fn drawn_languages<'a>(
+    config: &Config,
+    theme: &ThemeConfig,
+    palette: &Palette,
+    languages: &'a [LanguageInfo],
+) -> (Vec<&'a LanguageInfo>, Option<TemplateError>) {
+    let Some(format) = theme.segments.language.format.as_deref() else {
+        return (Vec::new(), None);
+    };
+    let mut first_error = None;
+    let mut drawn = select_languages(config, theme, languages);
+    drawn.retain(|lang| {
+        let resolver = LanguageResolver::new(lang, config, theme, SegmentPosition::MIDDLE);
+        let ctx = EvalContext::new(&resolver).with_palette(palette.clone());
+        match render(format, &ctx) {
+            Ok(_) => true,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                false
+            }
+        }
+    });
+    (drawn, first_error)
+}
+
+/// The languages the segment is meant to draw, in order, at most [`MAX_LANGUAGE_PILLS`]. With
 /// `show_versions`, versionless ones are dropped unless `show_symbol_without_version`.
 pub(crate) fn select_languages<'a>(
     config: &Config,
@@ -66,7 +98,8 @@ impl<'a> LanguageResolver<'a> {
     }
 
     /// `$symbol`: with icons on, the theme symbol, else the `[language.icons]`
-    /// entry, else the built-in icon, else the name; with icons off, the name.
+    /// entry, else the built-in icon (unless the theme turns
+    /// `nerd_font_defaults` off), else the name; with icons off, the name.
     /// An explicitly empty configured icon leaves it unresolved.
     fn symbol(&self) -> Option<String> {
         let name = self.lang.name.as_str();
@@ -87,6 +120,9 @@ impl<'a> LanguageResolver<'a> {
             .get(icon_key)
             .map(crate::config::types::Icon::as_str)
             .or_else(|| {
+                if !self.theme.ui.nerd_font_defaults {
+                    return None;
+                }
                 DEFAULT_LANGUAGE_ICONS
                     .iter()
                     .find_map(|(key, glyph)| (*key == icon_key).then_some(*glyph))
@@ -418,6 +454,32 @@ mod tests {
             crate::config::types::Icon::new("R").unwrap(),
         );
         assert_eq!(symbol_of("Rust", &config), Some("R".to_owned()));
+    }
+
+    #[test]
+    fn nerd_font_defaults_off_drops_only_the_builtin_icon() {
+        let symbol = |config: &Config, mut theme: ThemeConfig| {
+            theme.ui.nerd_font_defaults = false;
+            LanguageResolver::new(&lang(None), config, &theme, SegmentPosition::MIDDLE)
+                .resolve("symbol")
+        };
+        let mut config = Config::default();
+        assert_eq!(
+            symbol(&config, ThemeConfig::default()).as_deref(),
+            Some("Rust")
+        );
+        config.language.icons.icons.insert(
+            "rust".to_owned(),
+            crate::config::types::Icon::new("R").unwrap(),
+        );
+        assert_eq!(
+            symbol(&config, ThemeConfig::default()).as_deref(),
+            Some("R")
+        );
+        assert_eq!(
+            symbol(&config, theme_with_rust_symbol("🦀")).as_deref(),
+            Some("🦀")
+        );
     }
 
     #[test]

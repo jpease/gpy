@@ -8,15 +8,18 @@
 //! also forwards unexported ones.
 
 use super::dialect::Dialect;
-use super::link::now_secs;
+use super::link::{is_recent, now_secs};
 use super::pill::{self, Caps, Place};
 use super::vars::ShellVars;
+use crate::plugin::{SegmentName, VariantColorKey, VariantColorPart, VariantName};
 use crate::theme::export::ScriptSegmentExport;
+use crate::theme::model::PluginSegmentTheme;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,6 +75,9 @@ struct TokenState {
     scan_strikes: u8,
     /// Set once the circuit breaker tripped.
     off: bool,
+    /// The [`script_identity`] the fields above came from.
+    #[serde(default)]
+    script: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -154,6 +160,7 @@ impl Scripts {
         }
         args.cmd.clone_into(&mut scripts.session.cmd);
         inputs.pwd.clone_into(&mut scripts.session.pwd);
+        scripts.forget_replaced();
         // Emptied and stored first: a run cut short (Ctrl-C) leaves its
         // segments hidden and is not started again by the redraw.
         for state in scripts.session.tokens.values_mut() {
@@ -170,6 +177,23 @@ impl Scripts {
             }
         }
         scripts
+    }
+
+    /// Forget the strikes, the breaker and the cache of each segment whose
+    /// script was replaced or edited. A script that cannot be read keeps its
+    /// state, else every command would clear the breaker.
+    fn forget_replaced(&mut self) {
+        for segment in &self.segments {
+            if let Some(identity) = script_identity(segment)
+                && let Some(state) = self.session.tokens.get_mut(&segment.token)
+                && state.script != identity
+            {
+                *state = TokenState {
+                    script: identity,
+                    ..TokenState::default()
+                };
+            }
+        }
     }
 
     /// `__gpy_g_run_due`: triggers, the cache, then one runner child for
@@ -213,12 +237,10 @@ impl Scripts {
                 scan_words.extend(triggers.iter().map(|list| list.len().to_string()));
                 scan_words.extend(triggers.iter().flat_map(|list| list.iter().cloned()));
             }
-            let hit = segment.ttl_secs > 0
-                && state.cache.as_ref().is_some_and(|cached| {
-                    cached.key == key
-                        && cached.at <= now
-                        && now.saturating_sub(cached.at) < u64::from(segment.ttl_secs)
-                });
+            let hit = state.cache.as_ref().is_some_and(|cached| {
+                cached.key == key
+                    && is_recent(cached.at.into(), now.into(), segment.ttl_secs.into())
+            });
             planned.push(Planned {
                 token: segment.token.clone(),
                 key,
@@ -469,23 +491,53 @@ impl Scripts {
     }
 
     /// The pill's background and foreground: `__color_<tok>_{bg,fg}`, each
-    /// replaced by the variant's when set and non-empty.
-    fn colors<'v>(vars: &'v ShellVars, token: &str, variant: &str) -> [&'v str; 2] {
-        ["bg", "fg"].map(|side| {
-            let base = vars.or(&format!("__color_{token}_{side}"), "");
-            if valid_variant(variant) && !variant.is_empty() {
-                vars.or_nonempty(&format!("__color_{token}_{variant}_{side}"), base)
+    /// replaced by the variant's when set and non-empty, and only as far as
+    /// `style`, the segment's own theme section, sets them.
+    fn colors<'v>(
+        vars: &'v ShellVars,
+        token: &str,
+        variant: &str,
+        own: Option<&PluginSegmentTheme>,
+    ) -> [&'v str; 2] {
+        let Some(style) = own else {
+            return [""; 2];
+        };
+        let named = VariantName::new(variant).ok();
+        [
+            ("bg", VariantColorPart::Bg, style.bg_color.is_some()),
+            ("fg", VariantColorPart::Text, style.text_color.is_some()),
+        ]
+        .map(|(side, part, set)| {
+            let base = if set {
+                vars.or(&format!("__color_{token}_{side}"), "")
             } else {
-                base
+                ""
+            };
+            match &named {
+                Some(name)
+                    if style.variant_colors.contains_key(&VariantColorKey {
+                        variant: name.clone(),
+                        part,
+                    }) =>
+                {
+                    vars.or_nonempty(&format!("__color_{token}_{name}_{side}"), base)
+                }
+                _ => base,
             }
         })
     }
 
     /// The background the next chevron starts from after `word`.
-    pub(super) fn bg(&self, vars: &ShellVars, word: &str) -> String {
+    pub(super) fn bg(
+        &self,
+        vars: &ShellVars,
+        plugins: &HashMap<String, PluginSegmentTheme>,
+        word: &str,
+    ) -> String {
         self.lookup(word)
             .map_or_else(String::new, |(segment, state)| {
-                let [bg, _] = Self::colors(vars, &segment.token, &state.variant);
+                let style = section(plugins, vars, segment);
+                let [bg, _] = Self::colors(vars, &segment.token, &state.variant, style);
                 bg.to_owned()
             })
     }
@@ -494,6 +546,7 @@ impl Scripts {
     pub(super) fn pill(
         &self,
         vars: &ShellVars,
+        plugins: &HashMap<String, PluginSegmentTheme>,
         dialect: Dialect,
         word: &str,
         place: Place,
@@ -502,10 +555,17 @@ impl Scripts {
             return String::new();
         };
         let token = segment.token.as_str();
-        let colors = Self::colors(vars, token, &state.variant);
-        let mut icon = vars.or(&format!("__icon_{token}"), "");
-        if valid_variant(&state.variant) && !state.variant.is_empty() {
-            icon = vars.or_nonempty(&format!("__icon_{token}_{}", state.variant), icon);
+        let style = section(plugins, vars, segment);
+        let colors = Self::colors(vars, token, &state.variant, style);
+        let mut icon = if style.is_some_and(|own| own.icon.is_some()) {
+            vars.or(&format!("__icon_{token}"), "")
+        } else {
+            ""
+        };
+        if let Ok(named) = VariantName::new(&state.variant)
+            && style.is_some_and(|own| own.variant_icons.contains_key(&named))
+        {
+            icon = vars.or_nonempty(&format!("__icon_{token}_{named}"), icon);
         }
         let text = dialect.escape(&state.text);
         let label = if icon.is_empty() {
@@ -524,11 +584,36 @@ impl Scripts {
             })
         };
         let caps = Caps {
-            open: cap("open"),
-            close: cap("close"),
+            open: style
+                .and_then(|own| own.open.as_ref())
+                .and_then(|_| cap("open")),
+            close: style
+                .and_then(|own| own.close.as_ref())
+                .and_then(|_| cap("close")),
         };
         pill::section_with_caps(vars, dialect, colors, &label, place, &caps)
     }
+}
+
+/// The theme section styling `segment`; of several keys that spell its name,
+/// the first in sorted order. Styles are read only through this, because the
+/// variable names join token and variant with `_`: another segment's section,
+/// or a built-in's colours, can set a name this segment's would have. `None`
+/// too for a section the export skipped over such a collision.
+fn section<'t>(
+    plugins: &'t HashMap<String, PluginSegmentTheme>,
+    vars: &ShellVars,
+    segment: &ScriptSegmentExport,
+) -> Option<&'t PluginSegmentTheme> {
+    let exported = vars.get(&format!("__gpy_segment_{}_id", segment.token));
+    if exported != Some(segment.name.as_str()) {
+        return None;
+    }
+    plugins
+        .iter()
+        .filter(|(key, _)| SegmentName::new(key).is_ok_and(|name| name.as_str() == segment.name))
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, own)| own)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -544,6 +629,29 @@ fn dedup(segments: Vec<ScriptSegmentExport>) -> Vec<ScriptSegmentExport> {
         .into_iter()
         .filter(|segment| seen.insert(segment.token.clone()))
         .collect()
+}
+
+/// What tells one installed copy of a segment's scripts from another: the
+/// static cache key, then the file identity of the script and of its
+/// `require_command`. An install writes new files, so a reinstall of the same
+/// version changes it. `None` when a file cannot be read.
+fn script_identity(segment: &ScriptSegmentExport) -> Option<String> {
+    use std::fmt::Write as _;
+    let mut identity = segment.key.clone();
+    let require = Some(&segment.require_command).filter(|path| !path.is_empty());
+    for path in std::iter::once(&segment.command).chain(require) {
+        let file = std::fs::metadata(path).ok()?;
+        let _ = write!(
+            identity,
+            "|{}:{}:{}:{}:{}",
+            file.dev(),
+            file.ino(),
+            file.size(),
+            file.mtime(),
+            file.mtime_nsec()
+        );
+    }
+    Some(identity)
 }
 
 /// `<runtime root>/refresh-throttle/<pid>.scripts`: the shell's exit

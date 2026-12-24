@@ -39,11 +39,11 @@ const UNWATCHED_TRUST_TTL: Duration = Duration::from_secs(2);
 type FailureCache = TtlMap<PathBuf, String>;
 
 /// The agent's lazily-set repository watcher.
-type WatcherSlot = Arc<Mutex<Option<Arc<MultiRepoWatcher>>>>;
+pub(super) type WatcherSlot = Arc<Mutex<Option<Arc<MultiRepoWatcher>>>>;
 
 /// What keeps a repository's cached status current.
 #[derive(Clone, Copy)]
-enum Watch {
+pub(super) enum Watch {
     /// No watcher was wired in ([`GitHandler::with_watcher`]): the TTL alone
     /// decides, as for embedders and handler tests.
     Untracked,
@@ -58,7 +58,11 @@ enum Watch {
 
 /// What keeps `git_root`'s cached status current, given the handler's
 /// `watcher` slot (`None`: none wired in); see [`Watch`].
-fn watch_state(watcher: Option<&WatcherSlot>, git_root: &Path, config: &Config) -> Watch {
+pub(super) fn watch_state(
+    watcher: Option<&WatcherSlot>,
+    git_root: &Path,
+    config: &Config,
+) -> Watch {
     let Some(slot) = watcher else {
         return Watch::Untracked;
     };
@@ -120,7 +124,6 @@ impl JobStatus {
 
 struct GitStatusJob {
     path: PathBuf,
-    max_ahead_behind: usize,
     git_root: PathBuf,
     cache: Arc<GitStatusCache>,
     failures: Arc<FailureCache>,
@@ -309,7 +312,7 @@ impl GitHandler {
         if self.git_cache.is_fresh_canonical(&git_root) || self.failures.get(&git_root).is_some() {
             return;
         }
-        drop(self.git_status_job(&git_root, git_root.clone(), config.git.max_ahead_behind));
+        drop(self.git_status_job(&git_root, git_root.clone()));
     }
 
     /// Delete the instant-prompt git files of `git_root`, which the config
@@ -374,7 +377,7 @@ impl GitHandler {
             // so revalidate in the background past the cooldown; never awaited.
             // An unwatched hit is young by construction and rescans once it is not.
             if !matches!(watch, Watch::Unwatched) {
-                self.revalidate_stale_hit(&git_root, path_buf, config.git.max_ahead_behind);
+                self.revalidate_stale_hit(&git_root, path_buf);
             }
 
             return Ok(Self::make_git_response(
@@ -388,10 +391,7 @@ impl GitHandler {
             return Err(HandlerError::Git(error));
         }
 
-        let path_owned = path_buf.to_path_buf();
-        let max_ahead_behind = config.git.max_ahead_behind;
-
-        let job = self.git_status_job(&git_root, path_owned, max_ahead_behind);
+        let job = self.git_status_job(&git_root, path_buf.to_path_buf());
 
         let waited = crate::profiling::Timer::new("git_job_wait");
         let fast = job.wait_timeout(Duration::from_millis(100));
@@ -492,9 +492,9 @@ impl GitHandler {
     ///
     /// The cooldown throttles this to one recompute per window per repo; never
     /// awaited on the request path.
-    fn revalidate_stale_hit(&self, git_root: &Path, path: &Path, max_ahead_behind: usize) {
+    fn revalidate_stale_hit(&self, git_root: &Path, path: &Path) {
         if !self.git_cache.is_fresh_canonical(git_root) {
-            drop(self.git_status_job(git_root, path.to_path_buf(), max_ahead_behind));
+            drop(self.git_status_job(git_root, path.to_path_buf()));
         }
     }
 
@@ -502,7 +502,6 @@ impl GitHandler {
         &self,
         git_root: &Path,
         path: PathBuf,
-        max_ahead_behind: usize,
     ) -> Arc<SharedJob<SharedGitStatusResult>> {
         let cache = Arc::clone(&self.git_cache);
         let failures = Arc::clone(&self.failures);
@@ -517,7 +516,6 @@ impl GitHandler {
             .get_or_start(git_root_owned.clone(), fallback, move |guard| {
                 Self::spawn_git_status_job(GitStatusJob {
                     path,
-                    max_ahead_behind,
                     git_root: git_root_owned,
                     cache,
                     failures,
@@ -533,17 +531,22 @@ impl GitHandler {
     fn spawn_git_status_job(job_spec: GitStatusJob) {
         let job = move || {
             let _run = crate::profiling::Timer::new("git_job_run");
-            let config = job_spec.render.config_manager.get();
+            let render = &job_spec.render;
             // Whether the latest scan started with nothing watching the repository.
             let mut unwatched = false;
             let (started, result) = scan_past_changes(&job_spec.cache, &job_spec.git_root, || {
+                // Per scan, with the latest reload's settings: one that changes
+                // what a scan stores notes a change, which scans again here.
+                let config = render
+                    .instant_cache
+                    .render_config(render.config_manager.get());
                 unwatched = matches!(
                     watch_state(job_spec.watcher.as_ref(), &job_spec.git_root, &config),
                     Watch::Unwatched
                 );
                 crate::git::native::NativeGitBackend::get_complete_status(
                     &job_spec.path,
-                    job_spec.max_ahead_behind,
+                    config.git.max_ahead_behind,
                     config.git.stash_enabled,
                     Duration::from_secs(config.git.timeout_seconds.get()),
                 )
@@ -1155,7 +1158,7 @@ mod tests {
         let instant_cache = &handler.render.instant_cache;
         instant_cache.adopt_render_config(&excluding);
         instant_cache.begin_render_epoch();
-        instant_cache.remove_git_rendered_before_epoch();
+        instant_cache.remove_rendered_before_epoch(&std::collections::HashSet::new());
         assert!(
             handler
                 .render
@@ -1202,7 +1205,7 @@ mod tests {
         );
 
         // (b) Background revalidation recomputes the true Dirty status.
-        handler.revalidate_stale_hit(&git_root, &git_root, 0);
+        handler.revalidate_stale_hit(&git_root, &git_root);
         wait_for_canonical_state(&cache, &git_root, RepositoryState::Dirty);
 
         let refreshed = cache
@@ -1317,7 +1320,7 @@ mod tests {
         let (unwired, _registry) = make_handler_with_cache(Arc::clone(&cache));
         let handler = unwired.with_watcher(Arc::new(Mutex::new(None)));
         handler
-            .git_status_job(&git_root, git_root.clone(), 0)
+            .git_status_job(&git_root, git_root.clone())
             .wait_timeout(STATUS_TIMEOUT)
             .expect("the job finishes")
             .expect("status succeeds");
@@ -1331,7 +1334,7 @@ mod tests {
         let untracked_cache = zero_cooldown_cache();
         let (untracked, _r) = make_handler_with_cache(Arc::clone(&untracked_cache));
         untracked
-            .git_status_job(&git_root, git_root.clone(), 0)
+            .git_status_job(&git_root, git_root.clone())
             .wait_timeout(STATUS_TIMEOUT)
             .expect("the job finishes")
             .expect("status succeeds");
@@ -1340,6 +1343,42 @@ mod tests {
             untracked_cache.get_canonical_unwatched(&git_root, UNWATCHED_TRUST_TTL),
             None
         );
+    }
+
+    /// The manager stores a config only after its reload returns, so a job
+    /// reads the scan settings from the config the reload adopted.
+    #[test]
+    fn status_job_scans_with_the_adopted_config() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let git_root = init_dirty_repo(&temp_dir);
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&git_root)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?}");
+        };
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(git_root.join("untracked.txt"), "edited").expect("edit");
+        git(&["stash", "-q"]);
+        let (handler, _registry) = make_handler();
+        let mut reloaded = Config::default();
+        assert!(reloaded.git.stash_enabled, "control: counted by default");
+        reloaded.git.stash_enabled = false;
+        handler.render.instant_cache.adopt_render_config(&reloaded);
+
+        let reply = handler
+            .git_status_job(&git_root, git_root.clone())
+            .wait_timeout(STATUS_TIMEOUT)
+            .expect("the job finishes")
+            .expect("status succeeds")
+            .expect("repository found");
+
+        assert_eq!(reply.status.stash_count, 0);
     }
 
     /// In a repository nothing watches, a request's scan is the only report
@@ -1452,7 +1491,7 @@ mod tests {
         let default_cache = Arc::new(GitStatusCache::new());
         let (fresh_handler, _r1) = make_handler_with_cache(Arc::clone(&default_cache));
         default_cache.set_canonical(&git_root, status(0), HashMap::new());
-        fresh_handler.revalidate_stale_hit(&git_root, &git_root, 0);
+        fresh_handler.revalidate_stale_hit(&git_root, &git_root);
         assert!(
             fresh_handler.in_flight.is_idle(),
             "a within-cooldown entry must not spawn a background revalidation"
@@ -1462,7 +1501,7 @@ mod tests {
         let hot_cache = zero_cooldown_cache();
         let (hot_handler, _r2) = make_handler_with_cache(Arc::clone(&hot_cache));
         hot_cache.set_canonical(&git_root, status(0), HashMap::new());
-        hot_handler.revalidate_stale_hit(&git_root, &git_root, 0);
+        hot_handler.revalidate_stale_hit(&git_root, &git_root);
         wait_for_canonical_state(&hot_cache, &git_root, RepositoryState::Dirty);
     }
 
@@ -1481,7 +1520,7 @@ mod tests {
         let age = MAX_IMMEDIATE_STALE_AGE + Duration::from_secs(1);
         cache.age_entry_for_test(&git_root, age, age);
 
-        let job = handler.git_status_job(&git_root, git_root.clone(), 0);
+        let job = handler.git_status_job(&git_root, git_root.clone());
         let config = handler.render.config_manager.get();
         let response = handler
             .handle_git_status_timeout(&job, &git_root, &config, None, Watch::Untracked)
@@ -1512,7 +1551,7 @@ mod tests {
         let age = MAX_IMMEDIATE_STALE_AGE.saturating_sub(Duration::from_secs(1));
         cache.age_entry_for_test(&git_root, age, age);
 
-        let job = handler.git_status_job(&git_root, git_root.clone(), 0);
+        let job = handler.git_status_job(&git_root, git_root.clone());
         let config = handler.render.config_manager.get();
         let response = handler
             .handle_git_status_timeout(&job, &git_root, &config, None, Watch::Untracked)
@@ -1559,7 +1598,7 @@ mod tests {
         };
         cache.set_canonical(&root, last_good.clone(), HashMap::new());
 
-        let job = handler.git_status_job(&root, root.clone(), 0);
+        let job = handler.git_status_job(&root, root.clone());
         let reply = job
             .wait_timeout(Duration::from_secs(10))
             .expect("the job finishes")
@@ -1586,7 +1625,7 @@ mod tests {
         let cache = Arc::new(GitStatusCache::new());
         let (handler, _registry) = make_handler_with_cache(Arc::clone(&cache));
 
-        let job = handler.git_status_job(&root, root.clone(), 0);
+        let job = handler.git_status_job(&root, root.clone());
         let result = job
             .wait_timeout(Duration::from_secs(10))
             .expect("the job finishes");

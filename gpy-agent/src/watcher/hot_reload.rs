@@ -65,6 +65,37 @@ fn paths_fingerprint(paths: &[PathBuf]) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// Where a symlinked file resolves: the target file (to register, since it
+/// may have any name) and, when it lives in another directory, that directory
+/// (to watch shallowly: a save may replace the file, so watching it alone
+/// would not do).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalTarget {
+    pub file: PathBuf,
+    pub watch_dir: Option<PathBuf>,
+}
+
+impl CanonicalTarget {
+    /// The resolved target of `link_path`, `None` when it does not resolve
+    /// or is not a symlink to elsewhere.
+    pub fn resolve(link_path: &Path) -> Option<Self> {
+        let file = std::fs::canonicalize(link_path).ok()?;
+        let target_dir = file.parent()?.to_path_buf();
+        let link_dir = std::fs::canonicalize(link_path.parent()?).ok()?;
+        if file == link_dir.join(link_path.file_name()?) {
+            return None;
+        }
+        let watch_dir = (target_dir != link_dir).then_some(target_dir);
+        Some(Self { file, watch_dir })
+    }
+}
+
+/// Whether `path` is a symlink whose target is missing, perhaps only until a
+/// save in progress puts it back.
+pub fn is_dangling(path: &Path) -> bool {
+    path.is_symlink() && !path.exists()
+}
+
 /// Resolves the files the poll loop should check together on this tick.
 pub type PathSource = Box<dyn Fn() -> Vec<PathBuf> + Send>;
 

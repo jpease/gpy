@@ -17,6 +17,8 @@
 
 #[path = "common/env_guard.rs"]
 mod env_guard;
+#[path = "common/git.rs"]
+mod git_helpers;
 #[path = "common/sigurg.rs"]
 mod sigurg;
 #[path = "common/wait.rs"]
@@ -34,6 +36,7 @@ use gpy_agent::theme::export::prompt_shell_values;
 use gpy_agent::theme::{ThemeConfig, ThemeManager};
 use serial_test::serial;
 use sigurg::SigurgCounter;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,6 +108,64 @@ const EDIT_ACTIVE_PALETTE: Mechanism = Mechanism {
     setup: None,
     apply: edit_active_palette_in_place,
     doorbells: Some(1),
+};
+const EDIT_PALETTE_WITHOUT_WORKTREE_WATCH: Mechanism = Mechanism {
+    name: "edit the active palette with git.watch_worktree off",
+    setup: Some(turn_off_worktree_watching),
+    apply: edit_active_palette_in_place,
+    doorbells: Some(1),
+};
+const EDIT_THEME_WITHOUT_WORKTREE_WATCH: Mechanism = Mechanism {
+    name: "edit the active theme with git.watch_worktree off",
+    setup: Some(turn_off_worktree_watching),
+    apply: edit_active_theme_in_place,
+    doorbells: Some(1),
+};
+const EDIT_GITIGNORED_PALETTE: Mechanism = Mechanism {
+    name: "edit the active palette in a home repository that ignores everything",
+    setup: Some(home_repo_ignoring_everything),
+    apply: edit_active_palette_in_place,
+    doorbells: Some(1),
+};
+const EDIT_PALETTE_WITH_EXTERNAL_CONFIG: Mechanism = Mechanism {
+    name: "edit the active palette with GPY_CONFIG_PATH outside the config root",
+    setup: Some(external_config_path),
+    apply: edit_active_palette_in_place,
+    doorbells: Some(1),
+};
+const EDIT_THEME_IN_LINKED_DIRECTORY: Mechanism = Mechanism {
+    name: "edit the active theme with the whole gpy directory linked",
+    setup: Some(link_gpy_directory_into_dotfiles),
+    apply: edit_active_theme_in_place,
+    doorbells: Some(1),
+};
+const EDIT_LINKED_PALETTE_TARGET: Mechanism = Mechanism {
+    name: "edit the target of a symlinked palette",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: |h| {
+        save_by_rename(
+            &h.dotfiles_dir().join("mine.toml"),
+            &palette_toml("#123456"),
+        );
+    },
+    doorbells: Some(1),
+};
+const EDIT_LINKED_THEME_TARGET: Mechanism = Mechanism {
+    name: "edit the target of a symlinked theme",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: |h| {
+        save_by_rename(
+            &h.dotfiles_dir().join("active.toml"),
+            &theme_toml("magenta"),
+        );
+    },
+    doorbells: Some(1),
+};
+const RELINK_PALETTE_THEN_EDIT: Mechanism = Mechanism {
+    name: "point a symlinked palette at another file, then edit that",
+    setup: Some(link_palette_and_theme_into_dotfiles),
+    apply: relink_palette_then_edit,
+    doorbells: Some(2),
 };
 const REAPPLY_SAME_PALETTE: Mechanism = Mechanism {
     name: "rewrite config.toml with the same palette name after a palette edit",
@@ -208,6 +269,81 @@ fn create_xdg_config(h: &Harness) {
     h.write_config(OTHER_THEME, true);
 }
 
+fn turn_off_worktree_watching(h: &Harness) {
+    h.write_config_with("\n[git]\nwatch_worktree = false\n");
+}
+
+fn home_repo_ignoring_everything(h: &Harness) {
+    git_helpers::git_init(&h.home);
+    fs::write(h.home.join(".gitignore"), "*\n").expect("write .gitignore");
+}
+
+fn link_gpy_directory_into_dotfiles(h: &Harness) {
+    let target = h.dotfiles_dir().join("gpy");
+    fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
+    fs::rename(h.gpy_config_dir(), &target).expect("move the gpy directory");
+    std::os::unix::fs::symlink(&target, h.gpy_config_dir()).expect("link it back");
+}
+
+fn link_palette_and_theme_into_dotfiles(h: &Harness) {
+    fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
+    for file in ["palettes/mine.toml", "themes/active.toml"] {
+        let link = h.gpy_config_dir().join(file);
+        let target = h.dotfiles_dir().join(link.file_name().expect("file name"));
+        fs::rename(&link, &target).expect("move the file into dotfiles");
+        std::os::unix::fs::symlink(&target, &link).expect("link it back");
+    }
+}
+
+/// Save as many editors do: a new file renamed over the old one.
+fn save_by_rename(path: &Path, content: &str) {
+    let staged = path.with_extension("tmp");
+    fs::write(&staged, content).expect("write the new file");
+    fs::rename(&staged, path).expect("replace the old file");
+}
+
+fn relink_palette_then_edit(h: &Harness) {
+    let other = h.home.join("other-dotfiles");
+    fs::create_dir_all(&other).expect("create second dir");
+    let target = other.join("p.toml");
+    fs::write(&target, palette_toml("#111111")).expect("write second target");
+    let staged = other.join("staged");
+    std::os::unix::fs::symlink(&target, &staged).expect("stage link");
+    fs::rename(&staged, h.gpy_config_dir().join("palettes/mine.toml")).expect("switch link");
+    // Past the switch's own reload, so the edit needs a watch on the new target.
+    std::thread::sleep(QUIET_PERIOD);
+    save_by_rename(&target, &palette_toml("#123456"));
+}
+
+/// A full theme whose only distinguishing field is the clock text colour,
+/// which the prompt values carry as `__color_clock_fg`.
+fn theme_toml(clock_text_color: &str) -> String {
+    let content = DEFAULT_THEME_CONTENT.replacen(
+        "text_color = \"white\"\nbg_color = \"black\"\ntime_format",
+        &format!("text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"),
+        1,
+    );
+    assert!(
+        content.contains(&format!(
+            "text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"
+        )),
+        "theme anchor must match the default theme"
+    );
+    content
+}
+
+fn palette_toml(red: &str) -> String {
+    format!("name = \"{ACTIVE_PALETTE}\"\n\n[colors]\nred = \"{red}\"\ngreen = \"green\"\n")
+}
+
+fn external_config_path(h: &Harness) {
+    let external = h.dotfiles_dir().join("my.toml");
+    fs::create_dir_all(h.dotfiles_dir()).expect("create dotfiles dir");
+    fs::rename(h.config_path(), &external).expect("move config out");
+    h.env.borrow_mut().set("GPY_CONFIG_PATH", &external);
+    *h.external_config.borrow_mut() = Some(external);
+}
+
 fn edit_active_palette_in_place(h: &Harness) {
     h.write_palette("#123456");
 }
@@ -260,9 +396,14 @@ fn retarget_symlinked_config(h: &Harness) {
 
 struct Harness {
     _temp: TempDir,
+    /// Where the registered shell is: outside `home`, so no git repaint of a
+    /// repository there counts as a doorbell.
+    shell_dir: TempDir,
     home: PathBuf,
     config_home: PathBuf,
-    _env: EnvGuard,
+    env: RefCell<EnvGuard>,
+    /// The file `GPY_CONFIG_PATH` names, once a setup points it elsewhere.
+    external_config: RefCell<Option<PathBuf>>,
     prev_cwd: PathBuf,
     doorbells: SigurgCounter,
 }
@@ -270,7 +411,8 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let temp = TempDir::new().expect("tempdir");
-        let root = temp.path().to_path_buf();
+        // Git ignore rules match the real path, which macOS temp dirs are not.
+        let root = fs::canonicalize(temp.path()).expect("canonical home");
         let config_home = root.join("config");
         let cache_home = root.join("cache");
         let runtime = root.join("run");
@@ -282,7 +424,11 @@ impl Harness {
         ] {
             fs::create_dir_all(dir).expect("create dir");
         }
-        let mut env = EnvGuard::cleared(&["GPY_CONFIG_PATH", "GPY_DISABLE_WATCHER"]);
+        let mut env = EnvGuard::cleared(&[
+            "GPY_CONFIG_PATH",
+            "GPY_DISABLE_WATCHER",
+            "GPY_WATCH_WORKTREE",
+        ]);
         env.set("HOME", &root);
         env.set("XDG_CONFIG_HOME", &config_home);
         env.set("XDG_CACHE_HOME", &cache_home);
@@ -290,9 +436,11 @@ impl Harness {
         let doorbells = SigurgCounter::install();
         let harness = Self {
             _temp: temp,
+            shell_dir: TempDir::new().expect("shell dir"),
             home: root,
             config_home,
-            _env: env,
+            env: RefCell::new(env),
+            external_config: RefCell::new(None),
             prev_cwd: std::env::current_dir().expect("current dir"),
             doorbells,
         };
@@ -313,7 +461,8 @@ impl Harness {
     }
 
     fn config_path(&self) -> PathBuf {
-        self.gpy_config_dir().join("config.toml")
+        let external = self.external_config.borrow().clone();
+        external.unwrap_or_else(|| self.gpy_config_dir().join("config.toml"))
     }
 
     /// The lower-priority candidate under `$HOME/.config/gpy`; `XDG_CONFIG_HOME`
@@ -322,25 +471,12 @@ impl Harness {
         self.home.join(".config").join("gpy").join("config.toml")
     }
 
-    /// A full theme whose only distinguishing field is the clock text colour,
-    /// which the prompt values carry as `__color_clock_fg`.
     fn write_theme(&self, name: &str, clock_text_color: &str) {
-        let content = DEFAULT_THEME_CONTENT.replacen(
-            "text_color = \"white\"\nbg_color = \"black\"\ntime_format",
-            &format!("text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"),
-            1,
-        );
-        assert!(
-            content.contains(&format!(
-                "text_color = \"{clock_text_color}\"\nbg_color = \"black\"\ntime_format"
-            )),
-            "theme anchor must match the default theme"
-        );
         let path = self
             .gpy_config_dir()
             .join("themes")
             .join(format!("{name}.toml"));
-        fs::write(path, content).expect("write theme");
+        fs::write(path, theme_toml(clock_text_color)).expect("write theme");
     }
 
     fn write_palette(&self, red: &str) {
@@ -348,13 +484,7 @@ impl Harness {
             .gpy_config_dir()
             .join("palettes")
             .join(format!("{ACTIVE_PALETTE}.toml"));
-        fs::write(
-            path,
-            format!(
-                "name = \"{ACTIVE_PALETTE}\"\n\n[colors]\nred = \"{red}\"\ngreen = \"green\"\n"
-            ),
-        )
-        .expect("write palette");
+        fs::write(path, palette_toml(red)).expect("write palette");
     }
 
     fn write_config(&self, theme: &str, transient_prompt: bool) {
@@ -441,7 +571,7 @@ fn run_mechanism(mechanism: &Mechanism) {
 
     // `Agent::new` arms every watcher before it returns.
     let agent = Agent::new(SocketPath::resolve(None).expect("socket path")).expect("agent starts");
-    agent.register_test_client(std::process::id(), harness.config_home.as_path());
+    agent.register_test_client(std::process::id(), harness.shell_dir.path());
     let rang_before = harness.doorbells.count();
 
     (mechanism.apply)(&harness);
@@ -524,6 +654,54 @@ fn hot_reload_retarget_symlinked_config() {
 #[serial]
 fn hot_reload_edit_active_palette_in_place() {
     run_mechanism(&EDIT_ACTIVE_PALETTE);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_palette_without_worktree_watch() {
+    run_mechanism(&EDIT_PALETTE_WITHOUT_WORKTREE_WATCH);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_theme_without_worktree_watch() {
+    run_mechanism(&EDIT_THEME_WITHOUT_WORKTREE_WATCH);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_gitignored_palette() {
+    run_mechanism(&EDIT_GITIGNORED_PALETTE);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_theme_in_linked_directory() {
+    run_mechanism(&EDIT_THEME_IN_LINKED_DIRECTORY);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_linked_palette_target() {
+    run_mechanism(&EDIT_LINKED_PALETTE_TARGET);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_linked_theme_target() {
+    run_mechanism(&EDIT_LINKED_THEME_TARGET);
+}
+
+#[test]
+#[serial]
+fn hot_reload_relink_palette_then_edit() {
+    run_mechanism(&RELINK_PALETTE_THEN_EDIT);
+}
+
+#[test]
+#[serial]
+fn hot_reload_edit_palette_with_external_config() {
+    run_mechanism(&EDIT_PALETTE_WITH_EXTERNAL_CONFIG);
 }
 
 /// With the poll fallback in use, a theme switch by name must not wait

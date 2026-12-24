@@ -1,6 +1,7 @@
 //! `gpy theme` command handlers.
 
 use super::output;
+use super::palette::warn_unknown_color;
 use super::utils::{
     active_config_path, load_active_config, print_discovered_noted, read_config,
     reload_agent_and_notify,
@@ -9,6 +10,7 @@ use super::validation::{self, Failure, FailureKind, ValidatableResource, Validat
 use crate::config::discovery::validate_config_name;
 use crate::config::loader::save_config;
 use crate::config::recommended_layout::{PendingLayout, pending_layout};
+use crate::config::validation::templates::{segment_color_errors, validate_segment_templates};
 use crate::{
     Error, Result, config,
     theme::{LoadedTheme, ThemeConfig, ThemeManager, user_copy as theme_user_copy},
@@ -113,12 +115,15 @@ fn apply_forced_switch(
 }
 
 /// Validate prospective theme activation against the prospective active
-/// palette. A template error in an overlay names the file and line that set it.
+/// palette. A template error in an overlay names the file and line that set it;
+/// a color key the palette lacks only warns.
 fn validate_prospective_activation(loaded: &LoadedTheme, palette_name: &str) -> Result<()> {
     let palette_mgr = crate::palette::PaletteManager::new(palette_name)?;
     let palette = palette_mgr.get().to_template_palette();
-    crate::config::validation::templates::validate_segment_templates(&loaded.theme, &palette)
-        .map_err(|e| loaded.template_error(e))?;
+    validate_segment_templates(&loaded.theme, &palette).map_err(|e| loaded.template_error(e))?;
+    for error in segment_color_errors(&loaded.theme, &palette) {
+        warn_unknown_color(&error, palette_name);
+    }
     Ok(())
 }
 
@@ -299,7 +304,8 @@ fn validate_theme_file(path: &Path) -> std::result::Result<(), Failure> {
 }
 
 /// Template validation; an overlay's failure names the file and line that set
-/// the failing key. Prints the `unset` warnings of an on-disk theme file and
+/// the failing key. Prints a warning for each color key `palette` lacks, the
+/// `unset` warnings of an on-disk theme file and
 /// [`theme_warnings`](crate::theme::warnings::theme_warnings) for every theme,
 /// embedded builtins included.
 fn validate_templates(
@@ -308,8 +314,11 @@ fn validate_templates(
     config: &config::Config,
     plugins: &crate::plugin::PluginDiscovery,
 ) -> std::result::Result<(), Failure> {
-    crate::config::validation::templates::validate_segment_templates(&loaded.theme, palette)
+    validate_segment_templates(&loaded.theme, palette)
         .map_err(|error| Failure::new(FailureKind::Template, loaded.template_error(error)))?;
+    for error in segment_color_errors(&loaded.theme, palette) {
+        warn_unknown_color(&error, config.ui.palette.as_str());
+    }
     let top = loaded.chain.top();
     if top.on_disk {
         for warning in crate::theme::overlay::unset_warnings(&top.path) {

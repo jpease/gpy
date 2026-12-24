@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # tests/bash/prompt_command_preserves_status.test.bash
 # __gpy_precmd must hand gpy the command's `$?` and preserve it for later
-# PROMPT_COMMAND hooks. Each case runs a
-# fresh interactive child bash (3.2 and current) that never starts an agent.
+# PROMPT_COMMAND hooks, without that status counting as a failure of its own:
+# the user's ERR trap runs once per failed command and `set -e` keeps the
+# shell. Each case runs a fresh interactive child bash (3.2, current, and
+# current on the DEBUG-trap path of Bash older than 4.4) that never starts an
+# agent.
 
 # shellcheck disable=SC2016
 # Single quotes are load-bearing: rc preludes and hooks are literal child code.
@@ -27,11 +30,13 @@ chmod +x "$SANDBOX/bin/gpy"
 . "$ROOT/tests/lib/shell_e2e.sh"
 
 # run_child <bash> <prelude> <trailer> <input>: sets CHILD_OUT; one prompt cycle
-# per input line; `env -i` scrubs GPY_*.
+# per input line; `env -i` scrubs GPY_*. PREEXEC=debug selects the DEBUG-trap
+# path.
+PREEXEC=""
 run_child() {
     local bin="$1" rc="$SANDBOX/rc.bash"
     {
-        printf '%s\n' "$2"
+        printf '%s\n' "${PREEXEC:+__gpy_test_preexec=$PREEXEC}" "$2"
         printf '%s\n' 'source "$GPY_TEST_ROOT/bash/gpy.bash"'
         printf '%s\n' "$3"
     } >"$rc"
@@ -67,10 +72,36 @@ array_supported() {
 
 version_of() { "$1" -c 'printf "%s" "$BASH_VERSION"'; }
 
-for bin in /bin/bash "$BASH"; do
+bins=(/bin/bash "$BASH")
+modes=("" "")
+if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then
+    bins+=("$BASH")
+    modes+=(debug)
+fi
+for i in "${!bins[@]}"; do
+    bin="${bins[i]}"
+    PREEXEC="${modes[i]}"
     [[ -x "$bin" ]] || continue
-    label="$bin ($(version_of "$bin"))"
+    label="$bin ($(version_of "$bin")${PREEXEC:+, DEBUG-trap path})"
     echo "=== $label ==="
+
+    # (`false`, not a failing subshell: bash 3.2 runs no ERR trap for one.)
+    run_child "$bin" 'trap '"'"'echo "ERR=$?"'"'"' ERR' '' 'false
+
+exit'
+    check "$label, ERR trap runs once for a failed command and never for an empty Enter" \
+        "ERR=1" "$(printf '%s\n' "$CHILD_OUT" | grep '^ERR=' | tr '\n' ' ' | sed 's/ $//')"
+
+    run_child "$bin" '' '' 'set -e
+! true
+echo "alive=$((1 + 1))"
+exit'
+    if [[ "$CHILD_OUT" == *alive=2* ]]; then
+        pass "$label, set -e: a harmless nonzero status keeps the shell"
+    else
+        fail "$label, set -e: a harmless nonzero status closed the shell"
+        printf '%s\n' "$CHILD_OUT"
+    fi
 
     run_child "$bin" 'PROMPT_COMMAND='"'"'echo "DS=$?"'"'" '' 'false
 (exit 42)
@@ -110,6 +141,17 @@ echo "LS=$(tail -n 1 "$GPY_STATUS_LOG")"
 echo "LS=$(tail -n 1 "$GPY_STATUS_LOG")"
 exit'
     expect "$label, command prepended after gpy" LS "1 42"
+
+    # An rc file that prepends its own hook to an array, sourced again: bash
+    # older than 5.1 runs only element 0, so gpy must be there again.
+    if [[ -z $PREEXEC ]]; then
+        run_child "$bin" 'first() { :; }
+PROMPT_COMMAND=(first "${PROMPT_COMMAND[@]}")' '' 'source "$HOME/rc.bash"
+false
+echo "LS=$(tail -n 1 "$GPY_STATUS_LOG")"
+exit'
+        expect "$label, rc with an array PROMPT_COMMAND sourced again" LS "1" 1
+    fi
 
     # The first prompt cycle also carries the status of the last rc command.
     run_child "$bin" 'PROMPT_COMMAND='"'"'echo "DS=$?"'"'" '(exit 7)' 'exit'

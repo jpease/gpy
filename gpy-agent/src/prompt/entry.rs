@@ -4,6 +4,7 @@ use super::Dialect;
 use super::link;
 use super::pill::Place;
 use crate::cache::InstantPromptCache;
+use crate::cache::instant_prompt::{LANG_MARKER_EMPTY, LangScope};
 use crate::env_config::{GIT_INSTANT_CACHE_TTL_SECONDS, LANGUAGE_CACHE_TTL_SECONDS};
 use std::path::Path;
 
@@ -20,40 +21,110 @@ pub(super) fn variant_suffix(base: &str, place: Place) -> String {
     suffix
 }
 
-/// Whether the agent's language presence marker exists under `key`.
-pub(super) fn lang_marker_present(key: &Path, dialect: Dialect) -> bool {
-    InstantPromptCache::lang_marker_for_dir(key, dialect.prompt_dialect())
-        .is_ok_and(|path| path.is_file())
+/// What the instant cache says about a project's language segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Presence {
+    /// Never answered: the agent has no entry here yet.
+    Unknown,
+    /// Answered with nothing to draw; `stale` past the shell-side TTL.
+    Absent { stale: bool },
+    /// Entries to draw; `stale` past the shell-side TTL.
+    Present { stale: bool },
+}
+
+impl Presence {
+    /// Whether the answer is missing or old enough to ask for again.
+    pub(super) const fn is_due(self) -> bool {
+        matches!(
+            self,
+            Self::Unknown | Self::Absent { stale: true } | Self::Present { stale: true }
+        )
+    }
+}
+
+/// Whether the agent's language entries under `key` for the readers in
+/// `scope` draw anything, from the presence marker the agent writes with
+/// them: one small read, whichever positions and `prev_bg` contexts exist.
+/// A marker saying [`LANG_MARKER_EMPTY`] is "nothing to draw"; any other,
+/// the empty file of an older agent included, is "present". Its mtime is
+/// the answer's age.
+pub(super) fn language_presence(key: &Path, scope: &LangScope, dialect: Dialect) -> Presence {
+    use std::io::Read as _;
+
+    let Some(marker) =
+        InstantPromptCache::lang_marker_for_dir(key, scope, dialect.prompt_dialect())
+            .ok()
+            .and_then(|path| std::fs::File::open(path).ok())
+    else {
+        return Presence::Unknown;
+    };
+    let Some(modified) = marker
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| metadata.modified().ok())
+    else {
+        return Presence::Unknown;
+    };
+    let stale = modified.is_some_and(|at| is_stale(at, LANGUAGE_CACHE_TTL_SECONDS.count()));
+    // Capped: no body that means anything is longer.
+    let mut body = String::new();
+    let _ = marker.take(MARKER_READ_CAP).read_to_string(&mut body);
+    if body == LANG_MARKER_EMPTY {
+        Presence::Absent { stale }
+    } else {
+        Presence::Present { stale }
+    }
+}
+
+/// Bytes read of a presence marker.
+const MARKER_READ_CAP: u64 = 16;
+
+/// Whether a file modified at `modified` is older than `ttl_seconds`, or
+/// stamped in the future.
+fn is_stale(modified: std::time::SystemTime, ttl_seconds: u64) -> bool {
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .is_ok_and(|at| {
+            !link::is_recent(
+                at.as_secs().into(),
+                link::now_secs().into(),
+                ttl_seconds.into(),
+            )
+        })
 }
 
 /// One instant-cache read (`__gpy_read_instant_cache`).
 pub(super) struct Entry {
     pub(super) text: String,
-    /// Older than the shell-side TTL.
+    /// Older than the shell-side TTL, or stamped in the future.
     pub(super) stale: bool,
     /// Served from the `.none` file for a request with a real `prev_bg`.
     pub(super) variant: bool,
 }
 
-/// Read the entry for `suffix` under `key`, falling back to `.none`.
+/// Read the entry for `suffix` under `key` as rendered for the readers in
+/// `scope` (the default for git), falling back to `.none`.
 pub(super) fn read_entry(
     key: &Path,
     suffix: &str,
     prev_bg: &str,
     base: &str,
+    scope: &LangScope,
     shell: Dialect,
 ) -> Option<Entry> {
     let dialect = shell.prompt_dialect();
-    let exact = InstantPromptCache::cache_file_for_dir(
+    let exact = InstantPromptCache::scoped_file_for_dir(
         key,
         suffix,
         (!prev_bg.is_empty()).then_some(prev_bg),
+        scope,
         dialect,
     )
     .ok()?;
     let (path, variant) = if !exact.is_file() && !prev_bg.is_empty() {
         (
-            InstantPromptCache::cache_file_for_dir(key, suffix, None, dialect).ok()?,
+            InstantPromptCache::scoped_file_for_dir(key, suffix, None, scope, dialect).ok()?,
             true,
         )
     } else {
@@ -69,9 +140,7 @@ pub(super) fn read_entry(
     };
     let stale = metadata
         .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|m| link::now_secs().saturating_sub(m.as_secs()) >= ttl);
+        .is_ok_and(|modified| is_stale(modified, ttl));
     let text = std::fs::read_to_string(&path).ok()?;
     Some(Entry {
         text: text.trim_end_matches('\n').to_owned(),

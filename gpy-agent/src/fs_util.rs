@@ -1,6 +1,7 @@
 //! Small filesystem helpers.
 
 use crate::deadline::Deadline;
+use std::borrow::Cow;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -235,6 +236,28 @@ pub fn directory_is_read_only(path: &Path) -> bool {
 #[must_use]
 pub fn directory_is_read_only(path: &Path) -> bool {
     std::fs::metadata(path).map_or(true, |m| m.permissions().readonly())
+}
+
+/// Whether most of the line endings in `text` are `\r\n`, so text added to or
+/// written over it should end its lines that way too.
+pub(crate) fn mostly_crlf(text: &[u8]) -> bool {
+    let crlf = text.windows(2).filter(|pair| *pair == b"\r\n").count();
+    let lf = text.split(|byte| *byte == b'\n').count().saturating_sub(1);
+    crlf > 0 && crlf >= lf.saturating_sub(crlf)
+}
+
+/// `rendered`, a `toml_edit` print of the edited `original`, with the line
+/// endings and byte order mark of `original`; the print drops both.
+pub(crate) fn like_original<'a>(rendered: &'a str, original: &str) -> Cow<'a, str> {
+    let mut text = if mostly_crlf(original.as_bytes()) {
+        Cow::Owned(rendered.replace('\n', "\r\n"))
+    } else {
+        Cow::Borrowed(rendered)
+    };
+    if original.starts_with('\u{feff}') && !text.starts_with('\u{feff}') {
+        text.to_mut().insert(0, '\u{feff}');
+    }
+    text
 }
 
 #[cfg(test)]

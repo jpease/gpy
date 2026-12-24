@@ -47,9 +47,9 @@ Identifier normalization/validation:
 - Each segment name maps to one shell variable token: the name with `-` turned
   into `_` (no other change, so `my--seg` → `my__seg`, `seg_` → `seg_`). Two
   distinct names with the same token (`a-b` and `a_b`) are rejected: in one
-  manifest, across discovered plugins (the later plugin by id is dropped with a
-  diagnostic), in `ui.enabled_segments`, and among a theme's `[segments.<name>]`
-  sections.
+  manifest, across discovered plugins (one is dropped with a diagnostic, in the
+  order given under [Registry Behavior](#registry-behavior)), in
+  `ui.enabled_segments`, and among a theme's `[segments.<name>]` sections.
 
 Implementation: `gpy-agent/src/plugin/manifest.rs`. JSON schema:
 [`gpy-agent/schemas/plugin-manifest.json`](../../gpy-agent/schemas/plugin-manifest.json),
@@ -79,7 +79,7 @@ Target the documented contract, not GPY internals.
 Discovery is deterministic and isolated:
 - First-party metadata entries are always included (`gpy-core`)
 - User plugins override bundled plugins by plugin id
-- A segment name is provided by one plugin: a user plugin wins over a bundled one; within a source the lexically smaller plugin id wins and the other plugin is dropped with a diagnostic (`gpy doctor`, `gpy plugin list`); `gpy plugin install` needs `--force` when the new plugin would take a segment name or token from another plugin (it names the plugins it would displace), and reloads a running agent
+- A segment name, and its shell variable token, is provided by one plugin: a user plugin wins over a bundled one; within a source the lexically smaller plugin id wins. The other plugin is dropped with a diagnostic (`gpy doctor`, `gpy plugin list`) and claims nothing, so it cannot cause a third plugin to be dropped; `gpy plugin install` needs `--force` when the new plugin would take a segment name or token from another plugin (it names the plugins it would displace), and reloads a running agent
 - A plugin providing a reserved segment name (a built-in: `clock`, `duration`, `language`, `directory`, `git`, `status`; the `lang` shorthand of `language`; or the `character` theme table) is rejected by discovery, `gpy plugin validate` and `gpy plugin install`; `gpy plugin new` also refuses reserved names, taken ids and taken segment names or tokens
 - Invalid plugins become diagnostics and do not block healthy plugins
 - Output ordering is stable (sorted by plugin id)
@@ -230,8 +230,9 @@ Settings never go in the theme.
 
 GPY draws the colours, caps and separators: a script segment is a pill styled
 by `[segments.<segment>]` (`icon`, `bg_color`, `text_color`, `open`, `close`
-and the variant colours). The theme's `format` templates are not available to
-script segments.
+and the variant colours). A segment uses only the styles in its own section,
+even when another section or a built-in's colours name the same value below.
+The theme's `format` templates are not available to script segments.
 
 `gpy prompt` reads these styles as values named from the segment token
 (`<tok>`) and the variant: `__gpy_segment_<tok>_{id,bg_color,text_color,icon}`,
@@ -291,8 +292,10 @@ collide with an earlier one's in sorted order, so no variable is set twice.
   either reaches two, the segment is disabled for that shell, with one line
   on stderr (`gpy: script segment <name> disabled for this shell after <N>
   failures (timeout or output over 4096 bytes)`, the same in every shell). A completed scan resets the scan counter, a successful run the
-  run counter; the reload doorbell or a new shell resets both. Ctrl-C, a
-  non-zero exit and a failed `require_command` do not count.
+  run counter; the reload doorbell or a new shell resets both, and so does a
+  replaced or edited script (`command` or `require_command`), which the next
+  command runs again. Ctrl-C, a non-zero exit and a failed `require_command`
+  do not count.
 
 ### Resolution
 
@@ -384,7 +387,9 @@ verdicts and environment. With no Bash at all, script segments are disabled
   of the declared inputs and `env` names and expires after `ttl_secs` (`0` =
   no cache). Ages come from the `gpy` binary's wall clock (seconds since the
   epoch); a result stamped in the future, after the clock stepped back,
-  expires.
+  expires. A replaced or edited script also drops the cached result, so a
+  reinstall of the same version shows on the next command. A helper file the
+  script sources is not watched: reinstall the plugin after editing one.
 - **Output.** Capped at 4096 bytes, C0/DEL stripped independently of the
   locale, hidden on a C1 control, escaped for the shell, then stored. Raw
   output is never kept.

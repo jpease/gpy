@@ -2,7 +2,8 @@
 
 use crate::config::defaults::DEFAULT_ENABLED_SEGMENTS;
 use crate::import::starship::format::{Token, tokens};
-use crate::import::starship::modules::canonical_language;
+use crate::import::starship::model::StarshipConfig;
+use crate::import::starship::modules::{canonical_language, language_modules};
 use crate::import::starship::warn::{WarningKind, Warnings};
 
 /// Starship's newline module; maps to `ui.two_line`, not a segment.
@@ -13,6 +14,20 @@ const CHARACTER: &str = "character";
 
 /// Starship's catch-all module; maps to GPY's default segment order.
 const ALL: &str = "all";
+
+/// Modules behind GPY's default segments, language modules aside.
+const DEFAULT_MODULES: [&str; 6_usize] = [
+    "time",
+    "cmd_duration",
+    "directory",
+    "git_branch",
+    "git_state",
+    "git_status",
+];
+
+/// Modules `$all` adds only when the source configures them: GPY's default
+/// order lacks their segments. In Starship's order.
+const BUNDLED_MODULES: [&str; 2_usize] = ["username", "hostname"];
 
 /// Whether `format` references `$line_break` or `$all` (escaped refs don't count).
 #[must_use]
@@ -36,26 +51,46 @@ pub fn map_module(name: &str) -> Option<&'static str> {
 }
 
 /// Parse a top-level Starship `format` into an ordered, deduped GPY segment list.
+///
+/// A segment is listed when a module behind it is drawn: one that is not in
+/// `disabled` and that `format` names, or reaches through `$all`.
 #[must_use]
-pub fn derive_segments(format: &str, warnings: &mut Warnings) -> Vec<String> {
+pub fn derive_segments(
+    format: &str,
+    model: &StarshipConfig,
+    disabled: &[String],
+    warnings: &mut Warnings,
+) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     let mut warned: Vec<&str> = Vec::new();
+    let enabled = |module: &str| !disabled.iter().any(|name| name == module);
+    // Starship leaves out of `$all` every module the format names.
+    let in_all = |module: &str| enabled(module) && !references_module(format, module);
     for module in module_refs(format) {
         if module == LINE_BREAK || module == CHARACTER {
             continue;
         }
         if module == ALL {
+            for bundled in BUNDLED_MODULES {
+                if model.module_table(bundled).is_some() && in_all(bundled) {
+                    push_unique(&mut result, map_module(bundled));
+                }
+            }
             for segment in DEFAULT_ENABLED_SEGMENTS {
-                if !result.iter().any(|existing| existing == segment) {
-                    result.push(segment.to_owned());
+                if DEFAULT_MODULES
+                    .into_iter()
+                    .chain(language_modules())
+                    .any(|name| map_module(name) == Some(segment) && in_all(name))
+                {
+                    push_unique(&mut result, Some(segment));
                 }
             }
             continue;
         }
         match map_module(module) {
             Some(segment) => {
-                if !result.iter().any(|existing| existing == segment) {
-                    result.push(segment.to_owned());
+                if enabled(module) {
+                    push_unique(&mut result, Some(segment));
                 }
             }
             None => {
@@ -72,6 +107,15 @@ pub fn derive_segments(format: &str, warnings: &mut Warnings) -> Vec<String> {
     result
 }
 
+/// Append `segment` unless `segments` already lists it.
+fn push_unique(segments: &mut Vec<String>, segment: Option<&str>) {
+    if let Some(wanted) = segment
+        && !segments.iter().any(|existing| existing == wanted)
+    {
+        segments.push(wanted.to_owned());
+    }
+}
+
 /// Starship modules that draw nothing until a config sets `disabled = false`.
 pub const OFF_BY_DEFAULT: [&str; 1_usize] = ["time"];
 
@@ -79,28 +123,6 @@ pub const OFF_BY_DEFAULT: [&str; 1_usize] = ["time"];
 #[must_use]
 pub fn references_module(format: &str, name: &str) -> bool {
     module_refs(format).any(|module| module == name)
-}
-
-/// Drop each segment in `segments` whose every module reference in `format`
-/// names a `disabled` Starship module. A segment with no reference there (it
-/// came from `$all`) stays unless an [`OFF_BY_DEFAULT`] module that maps to it
-/// is disabled.
-pub fn drop_disabled(format: &str, segments: &mut Vec<String>, disabled: &[String]) {
-    if disabled.is_empty() {
-        return;
-    }
-    segments.retain(|segment| {
-        let mut refs = module_refs(format)
-            .filter(|module| map_module(module) == Some(segment.as_str()))
-            .peekable();
-        if refs.peek().is_none() {
-            return !disabled.iter().any(|name| {
-                OFF_BY_DEFAULT.contains(&name.as_str())
-                    && map_module(name) == Some(segment.as_str())
-            });
-        }
-        !refs.all(|module| disabled.iter().any(|name| name == module))
-    });
 }
 
 /// The variable names a format string references, in order.
@@ -116,10 +138,69 @@ fn module_refs(format: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
 
-    use super::{derive_segments, has_line_break, map_module};
+    use super::{has_line_break, map_module};
     use crate::config::defaults::DEFAULT_ENABLED_SEGMENTS;
     use crate::import::starship::Warnings;
     use crate::import::starship::format::retain_known_vars;
+    use crate::import::starship::model::StarshipConfig;
+
+    fn derive_segments(format: &str, warnings: &mut Warnings) -> Vec<String> {
+        super::derive_segments(format, &StarshipConfig::default(), &[], warnings)
+    }
+
+    fn derive_without(format: &str, disabled: &[&str]) -> Vec<String> {
+        let names: Vec<String> = disabled.iter().map(|name| (*name).to_owned()).collect();
+        super::derive_segments(
+            format,
+            &StarshipConfig::default(),
+            &names,
+            &mut Warnings::new(),
+        )
+    }
+
+    #[test]
+    fn disabled_modules_are_left_out() {
+        assert_eq!(
+            derive_without("$all", &["directory"]),
+            vec!["clock", "duration", "language", "git"]
+        );
+        assert_eq!(
+            derive_without("$all", &["time"]),
+            vec!["duration", "language", "directory", "git"]
+        );
+        assert_eq!(
+            derive_without("$directory", &["directory"]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_shared_segment_stays_while_one_of_its_modules_is_enabled() {
+        assert_eq!(
+            derive_without("$git_branch$git_status", &["git_branch"]),
+            vec!["git"]
+        );
+        assert_eq!(
+            derive_without("$git_status$directory", &["git_status"]),
+            vec!["directory"]
+        );
+        assert_eq!(
+            derive_without("$rust$python$directory", &["rust"]),
+            vec!["language", "directory"]
+        );
+        assert_eq!(
+            derive_without("$all", &["git_branch", "git_state"]),
+            derive_without("$all", &[])
+        );
+    }
+
+    #[test]
+    fn all_skips_modules_the_format_names() {
+        assert_eq!(
+            derive_without("$all$directory", &[]),
+            vec!["clock", "duration", "language", "git", "directory"]
+        );
+    }
 
     #[test]
     fn maps_module_groups() {

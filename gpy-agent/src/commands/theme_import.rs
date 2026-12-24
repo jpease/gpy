@@ -4,10 +4,11 @@
 //! constructs become stderr warnings and the import still exits 0.
 
 use crate::commands::output;
-use crate::config::discovery::{shadowed_provider, validate_new_config_name};
+use crate::config::discovery::{Shadowed, shadowed_provider, validate_new_config_name};
 use crate::import::starship::{ImportArtifacts, build, parse};
-use crate::palette::manager::PaletteManager;
+use crate::palette::manager::{BUILTIN_PALETTES, PaletteManager};
 use crate::theme::ThemeManager;
+use crate::theme::manager::BUILTIN_THEMES;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -80,8 +81,10 @@ pub fn run(opts: &ImportOptions<'_>) -> Result<()> {
         print_activation_hints(&artifacts, &name);
     }
 
-    if opts.apply_layout && !artifacts.segments.is_empty() {
-        apply_layout(&artifacts.segments)?;
+    if opts.apply_layout
+        && let Some(segments) = &artifacts.segments
+    {
+        apply_layout(segments)?;
     }
 
     print_warnings(&artifacts);
@@ -165,20 +168,52 @@ fn write_files(artifacts: &ImportArtifacts, name: &str, force: bool) -> Result<(
     Ok(())
 }
 
-/// Refuse a `name` matching a builtin or plugin theme/palette: the user file
-/// would silently replace it (and the live prompt, if it is active).
+/// Refuse a `name` matching a builtin or plugin theme/palette, ignoring case:
+/// the user file would silently replace it (and the live prompt, if it is
+/// active).
 fn refuse_shadowing(name: &str) -> Result<()> {
-    let theme = shadowed_provider(&ThemeManager::discover_available_themes(), name)
-        .map(|provider| format!("{provider} theme"));
-    let palette = shadowed_provider(&PaletteManager::discover_available_palettes(), name)
-        .map(|provider| format!("{provider} palette"));
-    let shadowed: Vec<String> = theme.into_iter().chain(palette).collect();
-    if shadowed.is_empty() {
+    let themes = ThemeManager::discover_available_themes();
+    let palettes = PaletteManager::discover_available_palettes();
+    let shadowed = [
+        (shadowed_provider(&themes, BUILTIN_THEMES, name), "theme"),
+        (
+            shadowed_provider(&palettes, BUILTIN_PALETTES, name),
+            "palette",
+        ),
+    ];
+    refuse_shadowed(name, &shadowed)
+}
+
+/// The import's refusal for whatever `name` would replace; `Ok` when nothing.
+///
+/// # Errors
+/// Returns an error when an entry of `shadowed` is set.
+pub(super) fn refuse_shadowed(name: &str, shadowed: &[(Option<Shadowed<'_>>, &str)]) -> Result<()> {
+    let found = || {
+        shadowed
+            .iter()
+            .filter_map(|(hit, kind)| Some((hit.as_ref()?, *kind)))
+    };
+    let exact: Vec<String> = found()
+        .filter(|(hit, _)| hit.name == name)
+        .map(|(hit, kind)| format!("{} {kind}", hit.provider))
+        .collect();
+    if !exact.is_empty() {
+        return Err(Error::config(format!(
+            "'{name}' is a {}; importing would shadow it. Pass --name <other>, or --force to override",
+            exact.join(" and ")
+        )));
+    }
+    let variants: Vec<String> = found()
+        .map(|(hit, kind)| format!("the {} {kind} '{}'", hit.provider, hit.name))
+        .collect();
+    if variants.is_empty() {
         return Ok(());
     }
     Err(Error::config(format!(
-        "'{name}' is a {}; importing would shadow it. Pass --name <other>, or --force to override",
-        shadowed.join(" and ")
+        "'{name}' differs only in case from {} and would replace it on a case-insensitive \
+         filesystem. Pass --name <other>, or --force to override",
+        variants.join(" and ")
     )))
 }
 
@@ -188,12 +223,8 @@ fn print_activation_hints(artifacts: &ImportArtifacts, name: &str) {
     ));
     output::detail(format_args!("gpy palette use {name}"));
     output::detail(format_args!("gpy theme use {name}"));
-    if !artifacts.segments.is_empty() {
-        let quoted: Vec<String> = artifacts
-            .segments
-            .iter()
-            .map(|s| format!("\"{s}\""))
-            .collect();
+    if let Some(segments) = &artifacts.segments {
+        let quoted: Vec<String> = segments.iter().map(|s| format!("\"{s}\"")).collect();
         output::detail(
             "# recommended segment order (paste into config.toml, or re-run with --apply-layout):",
         );

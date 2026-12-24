@@ -223,45 +223,6 @@ impl Drop for SocketStopper<'_> {
     }
 }
 
-fn process_cwd(pid: &str) -> PathBuf {
-    if cfg!(target_os = "linux") {
-        return std::fs::read_link(format!("/proc/{pid}/cwd")).expect("read /proc cwd");
-    }
-    let output = std::process::Command::new("lsof")
-        .args(["-a", "-p", pid, "-d", "cwd", "-Fn"])
-        .output()
-        .expect("run lsof");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix('n'))
-        .map(PathBuf::from)
-        .expect("lsof reports a cwd")
-}
-
-#[test]
-fn daemon_does_not_keep_the_launch_directory_as_cwd() {
-    let sandbox = AgentSandbox::new();
-    let launch = tempfile::tempdir_in(gpy_test_root().expect("GPY test root")).expect("tempdir");
-    let socket = sandbox.socket_path.to_string_lossy().into_owned();
-    let _reaper = DaemonReaper(sandbox.socket_path.clone());
-
-    let status = sandbox
-        .env
-        .gpy_agent_command()
-        .args(["start", "--socket", &socket])
-        .current_dir(launch.path())
-        .status()
-        .expect("spawn gpy-agent start");
-    assert!(status.success());
-    sandbox.wait_until_responding();
-
-    let daemons = pids_matching(&sandbox.socket_path);
-    let [pid] = daemons.as_slice() else {
-        panic!("expected one daemon, found {daemons:?}");
-    };
-    assert_eq!(process_cwd(pid), PathBuf::from("/"));
-}
-
 /// Start a daemon on the sandbox socket and return its single pid.
 fn start_signal_target(sandbox: &AgentSandbox, socket: &str) -> String {
     let status = sandbox
@@ -593,6 +554,41 @@ fn gpy_stop_fails_when_agent_does_not_answer() {
     let direct = sandbox.gpy_agent(&["stop"]);
     assert_eq!(direct.exit_code, 1_i32, "{direct:?}");
     assert!(direct.stderr.contains("Error:"), "{direct:?}");
+}
+
+/// An acknowledged shutdown is not a stop: the same agent still answers.
+#[test]
+fn gpy_stop_fails_when_the_agent_keeps_answering_after_the_ack() {
+    let sandbox = AgentSandbox::new();
+    let agent = FakeAgent::spawn(&sandbox.socket_path, true, Duration::ZERO);
+
+    let stopped = sandbox.gpy(&["stop"]);
+
+    assert_eq!(stopped.exit_code, 1_i32, "{stopped:?}");
+    assert!(stopped.stderr.contains("did not stop"), "{stopped:?}");
+    assert_eq!(agent.shutdown_requests(), 1);
+}
+
+/// Another shell's agent on the same path is not the one `stop` was asked to
+/// stop: its answers do not make the stop a failure, and it keeps running.
+#[test]
+fn gpy_stop_succeeds_when_a_new_agent_takes_the_socket() {
+    let sandbox = AgentSandbox::new();
+    let next = sandbox.socket_path.with_file_name("next.sock");
+    let replacement = FakeAgent::spawn(&next, true, Duration::ZERO);
+    let _old = FakeAgent::spawn_replaced_on_shutdown(&sandbox.socket_path, &next);
+
+    let started = std::time::Instant::now();
+    let stopped = sandbox.gpy(&["stop"]);
+    let took = started.elapsed();
+
+    stopped.assert_success("gpy stop");
+    assert_eq!(stopped.stdout.trim_end(), "Stopped agent.", "{stopped:?}");
+    assert!(!stopped.stderr.contains("kill"), "{stopped:?}");
+    assert!(took < Duration::from_secs(2), "waited {took:?}");
+    assert_eq!(replacement.shutdown_requests(), 0);
+    let _stream = std::os::unix::net::UnixStream::connect(&sandbox.socket_path)
+        .expect("the replacement keeps its socket");
 }
 
 /// A socket file with nothing listening is "not running", not a

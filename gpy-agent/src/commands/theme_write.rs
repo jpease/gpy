@@ -11,10 +11,15 @@
 use super::output;
 use super::theme_rebase::{header_only, message_of};
 use super::utils::read_config;
-use crate::config::discovery::{Source, validate_config_name, validate_new_config_name};
+use crate::config::discovery::{
+    Source, shadowed_provider, validate_config_name, validate_new_config_name,
+};
 use crate::theme::load::load_named_theme;
+use crate::theme::manager::BUILTIN_THEMES;
 use crate::theme::user_copy::{self, builtin_content};
-use crate::theme::{ChainLink, LoadedTheme, ThemeChain, ThemeConfig, normalised_table, overlay};
+use crate::theme::{
+    ChainLink, LoadedTheme, ThemeChain, ThemeConfig, ThemeManager, normalised_table, overlay,
+};
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -35,6 +40,7 @@ pub fn new(name: &str, from: Option<&str>, full: bool) -> Result<()> {
     if user_copy::user_copy_path(name)?.exists() {
         return Err(already_exists(name));
     }
+    refuse_case_variant(name)?;
 
     let skeleton = header_only(base);
     let as_overlay = check_write(name, skeleton.clone())?;
@@ -93,6 +99,11 @@ pub fn save(name: Option<&str>, full: bool, yes: bool) -> Result<()> {
         return Ok(());
     }
 
+    // An existing file of this name may still be overwritten.
+    if !user_copy::user_copy_path(target)?.exists() {
+        refuse_case_variant(target)?;
+    }
+
     let text = if full {
         let active_chain: Vec<&ChainLink> = active.chain.iter().collect();
         full_text(&active_chain, &active.theme)?
@@ -143,6 +154,24 @@ pub fn save(name: Option<&str>, full: bool, yes: bool) -> Result<()> {
         output::plain(format!("Activate with: gpy theme use {target}"));
     }
     Ok(())
+}
+
+/// Refuse to create a theme whose name differs only in case from a builtin or
+/// plugin theme. The exact name is allowed: a self-named overlay is how a
+/// shipped theme is customised.
+///
+/// # Errors
+/// Returns an error naming the shipped theme.
+fn refuse_case_variant(name: &str) -> Result<()> {
+    let themes = ThemeManager::discover_available_themes();
+    match shadowed_provider(&themes, BUILTIN_THEMES, name) {
+        Some(shipped) if shipped.name != name => Err(Error::invalid(format!(
+            "'{name}' differs only in case from the {} theme '{}' and would replace it on a \
+             case-insensitive filesystem. Choose another name",
+            shipped.provider, shipped.name
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Load `text` as the user theme file `name` will be once written: an

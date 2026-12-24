@@ -10,7 +10,9 @@
 # GPY_DEBUG_LOG.
 #
 # A stub gpy-agent records "<subcommand> GPY_DEBUG_LOG=<value|<unset>>" per
-# call. No real agent is started or stopped.
+# call, and like the real one refuses to start when disabled: the probe must
+# not inherit the GPY_AGENT_ENABLED=0 the script exports. No real agent is
+# started or stopped.
 
 source (dirname (status --filename))/../lib/test_helpers.fish
 
@@ -34,7 +36,8 @@ printf '%s\n' \
     'echo "$1 GPY_DEBUG_LOG=${GPY_DEBUG_LOG:-<unset>}" >> "'"$calls"'"' \
     'case "$1" in' \
     '--version) echo "gpy-agent 0.0.0" ;;' \
-    'start) [ -n "$GPY_DEBUG_LOG" ] && echo "Config hot-reload enabled" >> "$GPY_DEBUG_LOG" ;;' \
+    'start) [ "$GPY_AGENT_ENABLED" = 0 ] || [ -n "$STUB_DISABLED_IN_CONFIG" ] && exit 6' \
+    '  [ -n "$GPY_DEBUG_LOG" ] && echo "Config hot-reload enabled" >> "$GPY_DEBUG_LOG" ;;' \
     esac \
     'exit 0' >"$stub_dir/gpy-agent"
 chmod +x "$stub_dir/gpy-agent"
@@ -44,9 +47,8 @@ touch "$home_dir/.local/share/gpy/fish/conf.d/gpy_init.fish"
 set -l driver "$home_dir/driver.fish"
 printf '%s\n' \
     "cd '$repo_root'" \
-    "set -gx PATH '$safe_path'" \
-    "source install-dev.fish --files-only --allow-shadow >/dev/null 2>&1" \
     "set -gx PATH '$stub_dir' '$safe_path'" \
+    "source install-dev.fish --files-only --allow-shadow >/dev/null 2>&1" \
     _verify_installation >$driver
 
 touch "$marker"
@@ -68,6 +70,15 @@ if string match -q '*Config hot-reload: ENABLED*' -- $out
     pass "hot-reload verification line still prints"
 else
     fail "no 'Config hot-reload: ENABLED' in: $out"
+end
+
+# agent.enabled = false in the config: the start exits 6.
+set -l disabled (env -i HOME=$home_dir XDG_CONFIG_HOME="$home_dir/.config" XDG_DATA_HOME="$home_dir/.local/share" XDG_CACHE_HOME="$home_dir/.cache" \
+    STUB_DISABLED_IN_CONFIG=1 PATH="$stub_dir:$safe_path" fish --no-config $driver 2>&1)
+if string match -q '*disabled in the config*' -- $disabled; and not string match -q '*may not have started*' -- $disabled
+    pass "a config-disabled agent is reported as such"
+else
+    fail "config-disabled agent: $disabled"
 end
 
 set -l stale (find /tmp -maxdepth 1 -name 'gpy-verify-*' -newer "$marker" 2>/dev/null)

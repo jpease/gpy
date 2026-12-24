@@ -18,12 +18,14 @@ mod builder;
 mod common_dir;
 #[cfg(test)]
 mod lifecycle_tests;
+mod replaced;
 #[cfg(test)]
 mod resync_tests;
 mod scope;
 #[cfg(test)]
 mod scope_tests;
 
+use super::dir_identity::{DirIdentity, dir_identity, identity_changed};
 use super::watch_set::WatchMode;
 use super::{WatchCoordinator, WatchRegistry};
 use crate::Result;
@@ -48,8 +50,9 @@ pub const DEFAULT_TEARDOWN_GRACE: Duration = Duration::ZERO;
 struct WatchedRepo {
     git_root: PathBuf,
     git_dir: PathBuf,
-    /// `(dev, ino)` at watch time; a change means `.git` was recreated and the
-    /// OS watch is stale.
+    /// Identities at watch time; a change means the working root or the git
+    /// directory was recreated and its OS watch is stale.
+    git_root_id: DirIdentity,
     git_dir_id: DirIdentity,
     worktree: WorktreeWatch,
     /// Exactly the paths armed for this repo; teardown unwatches only these.
@@ -62,6 +65,14 @@ struct WatchedRepo {
     /// Start of the current watched period: arming, re-arming, or a client
     /// returning to an idle repo. Changes before it were never reported.
     watched_since: Instant,
+}
+
+impl WatchedRepo {
+    /// Whether the directories now at this repo's paths, identified by
+    /// `root_id` and `git_dir_id`, are other ones than the watched.
+    fn was_replaced(&self, root_id: DirIdentity, git_dir_id: DirIdentity) -> bool {
+        identity_changed(self.git_root_id, root_id) || identity_changed(self.git_dir_id, git_dir_id)
+    }
 }
 
 /// Requested vs. effective worktree-watch state; `effective && !requested`
@@ -100,21 +111,6 @@ struct CommonDirWatch {
 }
 
 type ArmedWatches = Vec<(PathBuf, WatchMode)>;
-
-/// `(dev, ino)`; `None` where no portable inode exists (reconcile is the backstop).
-type DirIdentity = Option<(u64, u64)>;
-
-#[cfg(unix)]
-fn dir_identity(path: &Path) -> DirIdentity {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn dir_identity(_path: &Path) -> DirIdentity {
-    None
-}
 
 /// The watch operations [`MultiRepoWatcher`] performs: [`WatchCoordinator`] in
 /// production; tests substitute targets that record or fail watches.
@@ -289,17 +285,13 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
     /// `false` (nothing changed) otherwise, for the `ops_lock` path. A repo
     /// with no clients is never joined here: it may be mid-teardown.
     fn attach_without_arming(&self, pid: u32, target: &RepoTarget) -> bool {
-        let current_id = dir_identity(&target.git_dir);
+        let root_id = dir_identity(&target.git_root);
+        let git_dir_id = dir_identity(&target.git_dir);
         let mut repos = self.watched_repos.lock_or_recover();
         let current = repos.get(&target.git_root).is_some_and(|repo| {
-            // An unknown identity on either side counts as unchanged, as in
-            // `attach_or_rearm_existing_repo`.
-            let same_git_dir = repo.git_dir == target.git_dir
-                && (repo.git_dir_id.is_none()
-                    || current_id.is_none()
-                    || repo.git_dir_id == current_id);
             !repo.clients.is_empty()
-                && same_git_dir
+                && repo.git_dir == target.git_dir
+                && !repo.was_replaced(root_id, git_dir_id)
                 && repo.worktree.requested() == target.watch_worktree
                 && repo.worktree != WorktreeWatch::Degraded
         });
@@ -502,9 +494,9 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
         }
     }
 
-    /// Add a client to an already-tracked repo, re-arming if `.git` was
-    /// recreated/relocated or the requested worktree setting changed, rather
-    /// than waiting for the periodic reconcile. `Ok(false)` if untracked.
+    /// Add a client to an already-tracked repo, re-arming if its root or git
+    /// directory was recreated, the latter was relocated, or the requested
+    /// worktree setting changed. `Ok(false)` if untracked.
     ///
     /// # Errors
     /// Returns an error when re-arming the essential `.git` watch fails.
@@ -515,28 +507,23 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
         git_dir: &Path,
         watch_worktree: bool,
     ) -> Result<bool> {
-        // ops_lock serializes us, so the snapshot cannot go stale.
-        let tracked = {
-            let repos = self.watched_repos.lock_or_recover();
-            repos.get(git_root).map(|repo| {
-                (
-                    repo.git_dir.clone(),
-                    repo.git_dir_id,
-                    repo.worktree.requested(),
-                )
-            })
-        };
-
-        let Some((tracked_git_dir, tracked_id, tracked_requested_worktree)) = tracked else {
+        let root_id = dir_identity(git_root);
+        let git_dir_id = dir_identity(git_dir);
+        // ops_lock serializes us, so the answer cannot go stale.
+        let stale = self
+            .watched_repos
+            .lock_or_recover()
+            .get(git_root)
+            .map(|repo| {
+                repo.git_dir != git_dir
+                    || repo.was_replaced(root_id, git_dir_id)
+                    || repo.worktree.requested() != watch_worktree
+            });
+        let Some(needs_rearm) = stale else {
             return Ok(false);
         };
 
-        let current_id = dir_identity(git_dir);
-        let recreated = tracked_id.is_some() && current_id.is_some() && tracked_id != current_id;
-        let relocated = tracked_git_dir != git_dir;
-        let worktree_setting_changed = tracked_requested_worktree != watch_worktree;
-
-        if recreated || relocated || worktree_setting_changed {
+        if needs_rearm {
             self.rearm_repo_watch(Some(pid), git_root, git_dir, watch_worktree)?;
             return Ok(true);
         }
@@ -576,6 +563,7 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
     ) {
         let mut clients = HashSet::new();
         clients.insert(pid);
+        let git_root_id = dir_identity(&git_root);
         let git_dir_id = dir_identity(&git_dir);
         let root_key = git_root.clone();
 
@@ -587,6 +575,7 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
                 WatchedRepo {
                     git_root,
                     git_dir,
+                    git_root_id,
                     git_dir_id,
                     worktree: repo_watches.worktree,
                     armed: repo_watches.armed,

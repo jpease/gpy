@@ -6,12 +6,15 @@
 
 mod dialect;
 mod entry;
+mod language;
 mod link;
 mod phases;
 mod pill;
 mod script;
 mod session;
+mod slow_probes;
 mod vars;
+mod visible;
 
 #[cfg(test)]
 mod tests;
@@ -20,24 +23,26 @@ pub use dialect::Dialect;
 
 use crate::Result;
 use crate::agent::oneshot::{self, OneshotKind, OneshotRequest};
-use crate::cache::InstantPromptCache;
+use crate::cache::instant_prompt::LangScope;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
-    ColorDepth, DirectoryEnv, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
+    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, SegmentPosition,
     downgrade_sgr,
 };
 use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
 use crate::theme::ThemeConfig;
-use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
-use entry::{lang_marker_present, read_entry, variant_suffix};
+use crate::theme::export::{ScriptSegmentExports, collect_script_segments, resolve_shell_color};
+use entry::{read_entry, variant_suffix};
 use link::{Link, Reply};
 use phases::Phases;
 use pill::Place;
 use script::{Inputs, ScriptArgs, Scripts};
 use serde_json::{Value, json};
+use slow_probes::SlowProbes;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use vars::ShellVars;
 
@@ -126,12 +131,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     // The session decides which warnings show; until it does, they are held.
     let _held = crate::debug::hold_stderr();
     let phases = Phases::begin(args.hook_start_us);
-    let config = phases.time("config_load", || {
-        load_config().unwrap_or_else(|e| {
-            crate::debug::warn_fallback("Config loading", "using defaults", &e);
-            Config::default()
-        })
-    });
+    let config = phases.time("config_load", config_or_default);
     // Plugin discovery reads every manifest: only when a segment needs it.
     let exports = phases.time("plugins", || {
         if config
@@ -164,7 +164,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         ));
         (palette, vars)
     });
-    let pwd = logical_pwd();
+    let (pwd, live) = logical_pwd();
     let scripts = if exports.segments.is_empty() {
         None
     } else {
@@ -189,7 +189,8 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         })
     };
     let (canonical, git_root) = phases.time("fs_probe", || {
-        let canonical = std::fs::canonicalize(&pwd).ok();
+        // Whatever is at a removed directory's path, the shell is not in it.
+        let canonical = live.then(|| std::fs::canonicalize(&pwd).ok()).flatten();
         let git_root = canonical.as_deref().and_then(find_git_root);
         (canonical, git_root)
     });
@@ -204,14 +205,16 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         pwd,
         canonical,
         git_root,
+        reader: language::Reader::from_env(),
+        memo: visible::Memo::default(),
+        slow_probes: RefCell::new(session.take_slow_probes()),
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
         phases: &phases,
     };
-    let compose = phases.start();
-    let rendered = render.prompt().fit(ColorDepth::detect());
-    phases.stop("compose", compose);
+    let rendered = phases.time("compose", || render.prompt().fit(ColorDepth::detect()));
+    session.keep_slow_probes(render.slow_probes.take());
     // After the render, so a cold start never delays this prompt.
     phases.time("session_finish", || {
         session.finish(
@@ -222,26 +225,39 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
                 name: dialect.request_shell(),
                 version: shell_version,
             },
-            &render.pwd.to_string_lossy(),
+            live.then(|| render.pwd.to_string_lossy()).as_deref(),
+            render.git_root.as_deref(),
         );
     });
     phases.finish(dialect.request_shell(), render.args.pid);
     Ok(rendered)
 }
 
-/// `$PWD` when it names the working directory, else the physical one.
-fn logical_pwd() -> PathBuf {
-    let physical = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    std::env::var_os("PWD")
+/// The user's config, else the defaults, with a warning.
+fn config_or_default() -> Config {
+    load_config().unwrap_or_else(|e| {
+        crate::debug::warn_fallback("Config loading", "using defaults", &e);
+        Config::default()
+    })
+}
+
+/// `$PWD` when it names the working directory, else the physical one; and
+/// whether the working directory exists. A removed one has no physical
+/// path, so an absolute `$PWD` is taken as given, and `/` stands in for none.
+fn logical_pwd() -> (PathBuf, bool) {
+    let pwd = std::env::var_os("PWD")
         .map(PathBuf::from)
-        .filter(|pwd| {
-            pwd.is_absolute()
-                && std::fs::canonicalize(pwd)
-                    .ok()
-                    .zip(std::fs::canonicalize(&physical).ok())
-                    .is_some_and(|(a, b)| a == b)
-        })
-        .unwrap_or(physical)
+        .filter(|pwd| pwd.is_absolute());
+    let Ok(physical) = std::env::current_dir() else {
+        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false);
+    };
+    let same = |named: &PathBuf| {
+        std::fs::canonicalize(named)
+            .ok()
+            .zip(std::fs::canonicalize(&physical).ok())
+            .is_some_and(|(a, b)| a == b)
+    };
+    (pwd.filter(same).unwrap_or(physical), true)
 }
 
 /// A non-empty environment value.
@@ -280,6 +296,12 @@ struct Render<'a> {
     /// `$PWD` with symlinks resolved, when it resolves.
     canonical: Option<PathBuf>,
     git_root: Option<PathBuf>,
+    /// Whose language entries this shell reads.
+    reader: language::Reader,
+    /// What this render worked out before placing its segments.
+    memo: visible::Memo,
+    /// The version probes this shell leaves out for now.
+    slow_probes: RefCell<SlowProbes>,
     /// The script segments after this prompt's run.
     scripts: Option<Scripts>,
     /// One in-process oneshot per render (`__gpy_oneshot_claim`).
@@ -290,18 +312,16 @@ struct Render<'a> {
     phases: &'a Phases,
 }
 
-/// What a segment printed and whether it fell back to oneshot.
+/// What a segment printed, and the background it was drawn with when the
+/// drawing itself knows it (`None`: [`Render::segment_bg`] says).
 struct Drawn {
     text: String,
-    oneshot: bool,
+    bg: Option<String>,
 }
 
 impl Drawn {
     const fn plain(text: String) -> Self {
-        Self {
-            text,
-            oneshot: false,
-        }
+        Self { text, bg: None }
     }
 }
 
@@ -328,9 +348,9 @@ impl Render<'_> {
             let drawn = self.segment(segment, place, &prev_bg);
             if !drawn.text.is_empty() {
                 out.push_str(&drawn.text);
-                let bg = self
-                    .phases
-                    .time("segment_bg", || self.segment_bg(segment, drawn.oneshot));
+                let bg = drawn
+                    .bg
+                    .unwrap_or_else(|| self.phases.time("segment_bg", || self.segment_bg(segment)));
                 if !bg.is_empty() {
                     prev_bg = bg;
                 }
@@ -414,58 +434,6 @@ impl Render<'_> {
         line
     }
 
-    /// `__gpy_segment_would_render`: detect, then omit.
-    fn would_render(&self, segment: &str) -> bool {
-        match segment {
-            "directory" | "clock" | "status" => true,
-            "duration" => self
-                .args
-                .duration_ms
-                .is_some_and(|ms| ms >= self.duration_threshold()),
-            // Drawn from the cache, the agent or, when it is off, down or
-            // refuses, the in-process oneshot.
-            "git" => self.git_root.is_some(),
-            "language" => {
-                if !self.phases.time("lang_detect", || lang_detect(&self.pwd)) {
-                    return false;
-                }
-                let present = self
-                    .lang_key()
-                    .is_some_and(|key| lang_marker_present(&key, self.dialect));
-                if !present {
-                    self.refresh(
-                        "lang",
-                        "lang",
-                        "",
-                        Place {
-                            is_last: false,
-                            is_first: false,
-                        },
-                        "",
-                    );
-                }
-                present
-            }
-            _ => self
-                .scripts
-                .as_ref()
-                .is_some_and(|scripts| scripts.visible(segment)),
-        }
-    }
-
-    /// `__duration_threshold_ms`, default 100.
-    fn duration_threshold(&self) -> u64 {
-        self.vars
-            .or_nonempty("__duration_threshold_ms", "100")
-            .parse()
-            .unwrap_or(100)
-    }
-
-    /// The language cache key path: the git root, else the canonical `$PWD`.
-    fn lang_key(&self) -> Option<PathBuf> {
-        self.git_root.clone().or_else(|| self.canonical.clone())
-    }
-
     fn segment(&mut self, segment: &str, place: Place, prev_bg: &str) -> Drawn {
         match segment {
             "directory" => Drawn::plain(self.render_response(
@@ -488,9 +456,15 @@ impl Render<'_> {
                 prev_bg,
             )),
             "git" => self.git(place, prev_bg),
-            "language" => Drawn::plain(self.language(place, prev_bg)),
+            "language" => self.language(place, prev_bg),
             _ => Drawn::plain(self.scripts.as_ref().map_or_else(String::new, |scripts| {
-                scripts.pill(&self.vars, self.dialect, segment, place)
+                scripts.pill(
+                    &self.vars,
+                    &self.theme.segments.plugin,
+                    self.dialect,
+                    segment,
+                    place,
+                )
             })),
         }
     }
@@ -499,22 +473,18 @@ impl Render<'_> {
     /// with the shell's live `\D{…}` or `%D{…}`, or Fish's time now.
     fn clock(&self, place: Place, prev_bg: &str) -> String {
         let spec = pill::clock_time_spec(&self.vars);
-        if self.vars.is_set("__clock_format") {
-            let rendered = self.render_response(
-                &Response::Clock {
-                    shell: self.dialect.shell(),
-                },
-                place,
-                prev_bg,
-            );
-            if !rendered.is_empty() {
-                // Fish's pill carries the bare spec where the time goes.
-                return if self.dialect == Dialect::Fish {
-                    rendered.replacen(&spec, &self.dialect.clock_token(&spec), 1)
-                } else {
-                    rendered
-                };
-            }
+        // A template that failed at a middle place fails here too: the
+        // local pill, without a second warning.
+        if let Some(rendered) = self.clock_template().and_then(|_| {
+            let shell = self.dialect.shell();
+            self.try_render_response(&Response::Clock { shell }, place, prev_bg)
+        }) {
+            // Fish's pill carries the bare spec where the time goes.
+            return if self.dialect == Dialect::Fish {
+                rendered.replacen(&spec, &self.dialect.clock_token(&spec), 1)
+            } else {
+                rendered
+            };
         }
         let content = format!(
             "{}{}",
@@ -531,14 +501,14 @@ impl Render<'_> {
         )
     }
 
-    /// `__gpy_segment_status`: the theme's template, else the local pill.
+    /// `__gpy_segment_status`: what the theme's template renders, nothing
+    /// included; the local pill when the theme has none or it fails.
     fn status(&self, place: Place, prev_bg: &str) -> String {
         let success = self.args.status == 0_i32;
-        if self.vars.is_set("__status_format") {
-            let rendered = self.render_response(&Response::ExitStatus { success }, place, prev_bg);
-            if !rendered.is_empty() {
-                return rendered;
-            }
+        if let Some(rendered) = self.status_template().and_then(|_| {
+            self.try_render_response(&Response::ExitStatus { success }, place, prev_bg)
+        }) {
+            return rendered;
         }
         let (bg, fg) = if success {
             (
@@ -566,7 +536,14 @@ impl Render<'_> {
             return Drawn::plain(String::new());
         };
         let cache_lap = self.phases.start();
-        let cached = read_entry(&root, &suffix, prev_bg, "git", self.dialect);
+        let cached = read_entry(
+            &root,
+            &suffix,
+            prev_bg,
+            "git",
+            &LangScope::default(),
+            self.dialect,
+        );
         self.phases.stop("git_cache", cache_lap);
         self.phases.tag(
             "git",
@@ -579,7 +556,7 @@ impl Render<'_> {
         );
         let Some(entry) = cached else {
             if !self.link.enabled() {
-                return self.oneshot_git(place);
+                return self.oneshot_git(place, prev_bg);
             }
             let request = self.data_request("git", place, prev_bg, true);
             let cold_lap = self.phases.start();
@@ -589,7 +566,7 @@ impl Render<'_> {
                 Reply::Text(text) => Drawn::plain(text),
                 // Nothing listens, or a refusal for good (a denied cwd) that
                 // a refresh would get too: draw it agent-free.
-                Reply::Unreachable | Reply::Refused(_) => self.oneshot_git(place),
+                Reply::Unreachable | Reply::Refused(_) => self.oneshot_git(place, prev_bg),
                 // A live agent that is late has the request: it fills the
                 // cache, and the next prompt draws it.
                 Reply::Late => {
@@ -616,41 +593,18 @@ impl Render<'_> {
         if self.refresh("git", &suffix, "", place, prev_bg) {
             return Drawn::plain(entry.text);
         }
-        let fresh = self.oneshot_git(place);
+        let fresh = self.oneshot_git(place, prev_bg);
         if fresh.text.is_empty() {
-            Drawn {
-                text: entry.text,
-                oneshot: fresh.oneshot,
-            }
+            Drawn::plain(entry.text)
         } else {
             fresh
         }
     }
 
-    /// `__gpy_segment_language`: cache only; misses and stale or
-    /// wrong-variant entries ask for a background refresh.
-    fn language(&self, place: Place, prev_bg: &str) -> String {
-        let suffix = variant_suffix("lang", place);
-        let Some(entry) = self.lang_key().and_then(|key| {
-            self.phases.time("lang_cache", || {
-                read_entry(&key, &suffix, prev_bg, "lang", self.dialect)
-            })
-        }) else {
-            self.refresh("lang", &suffix, "", place, prev_bg);
-            return String::new();
-        };
-        if entry.variant {
-            let token = InstantPromptCache::prev_bg_token(prev_bg);
-            self.refresh("lang", &suffix, &token, place, prev_bg);
-        }
-        if entry.stale {
-            self.refresh("lang", &suffix, "", place, prev_bg);
-        }
-        entry.text
-    }
-
-    /// The in-process twin of `gpy-agent oneshot git`, once per render.
-    fn oneshot_git(&mut self, place: Place) -> Drawn {
+    /// The in-process twin of `gpy-agent oneshot git`, once per render,
+    /// drawn after a segment with background `prev_bg`. Its background is
+    /// the state it just read, not the one an older cache file recorded.
+    fn oneshot_git(&mut self, place: Place, prev_bg: &str) -> Drawn {
         if self.oneshot_used {
             return Drawn::plain(String::new());
         }
@@ -666,15 +620,26 @@ impl Render<'_> {
             success: None,
         };
         let lap = self.phases.start();
-        let result = oneshot::render_git(&request, self.config, self.theme, self.palette.clone());
+        let result = oneshot::render_git(
+            &request,
+            self.config,
+            self.theme,
+            self.palette.clone(),
+            parse_color(prev_bg).ok(),
+        );
         self.phases.stop("oneshot", lap);
+        let Ok((text, bg)) = result else {
+            return Drawn::plain(String::new());
+        };
         Drawn {
-            text: result.map_or_else(
-                |_| String::new(),
-                |text| text.trim_end_matches('\n').to_owned(),
-            ),
-            oneshot: true,
+            text: text.trim_end_matches('\n').to_owned(),
+            bg: bg.map(|color| self.shell_color(color)),
         }
+    }
+
+    /// `color`, a canonical theme colour, as this shell spells a `prev_bg`.
+    fn shell_color(&self, color: &str) -> String {
+        resolve_shell_color(self.dialect.shell(), &self.palette, color)
     }
 
     /// A git/lang request as `__gpy_build_data_request_into` builds it.
@@ -696,9 +661,9 @@ impl Render<'_> {
                 map.insert("prev_bg".to_owned(), Value::String(prev_bg.to_owned()));
             }
             if op == "lang"
-                && let Some(venv) = forwarded_venv()
+                && let Some(venv) = &self.reader.venv
             {
-                map.insert("virtual_env".to_owned(), Value::String(venv));
+                map.insert("virtual_env".to_owned(), Value::String(venv.clone()));
             }
         }
         request
@@ -714,43 +679,21 @@ impl Render<'_> {
         })
     }
 
-    /// `__gpy_segment_bg`: the background the next chevron starts from.
-    fn segment_bg(&self, segment: &str, git_oneshot: bool) -> String {
-        let var = |name: &str, default: &str| self.vars.or_nonempty(name, default).to_owned();
-        match segment {
-            "git" => {
-                let recorded = (!git_oneshot)
-                    .then_some(self.git_root.as_deref())
-                    .flatten()
-                    .and_then(|root| {
-                        InstantPromptCache::cache_file_for_dir(
-                            root,
-                            "git_bg",
-                            None,
-                            self.dialect.prompt_dialect(),
-                        )
-                        .ok()
-                    })
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .filter(|bg| !bg.is_empty());
-                recorded.unwrap_or_else(|| var("__color_git_clean_bg", ""))
-            }
-            "language" => var("__color_language_bg", ""),
-            "directory" => var("__color_directory_bg", ""),
-            "duration" => var("__color_duration_bg", ""),
-            "clock" => var("__color_clock_bg", ""),
-            "status" if self.args.status == 0_i32 => var("__color_status_ok_bg", "green"),
-            "status" => var("__color_status_fail_bg", "red"),
-            _ => self
-                .scripts
-                .as_ref()
-                .map_or_else(String::new, |scripts| scripts.bg(&self.vars, segment)),
-        }
-    }
-
     /// Render `response` at `place` after a segment with background
     /// `prev_bg`, as the agent's `render_response` does; empty on failure.
     fn render_response(&self, response: &Response, place: Place, prev_bg: &str) -> String {
+        self.try_render_response(response, place, prev_bg)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::render_response`], telling a template that rendered to
+    /// nothing (`Some("")`) from a missing or failed one (`None`).
+    fn try_render_response(
+        &self,
+        response: &Response,
+        place: Place,
+        prev_bg: &str,
+    ) -> Option<String> {
         let format = self.dialect.format();
         let position =
             SegmentPosition::new(IsLast::from(place.is_last), IsFirst::from(place.is_first));
@@ -759,29 +702,6 @@ impl Render<'_> {
             .with_palette(self.palette.clone())
             .with_prev_colors(None, parse_color(prev_bg).ok())
             .with_directory(&directory);
-        create_formatter(format)
-            .render(response, &ctx)
-            .unwrap_or_default()
+        PromptFormatter::new(self.dialect.prompt_dialect()).try_render(response, &ctx)
     }
-}
-
-/// `__gpy_segment_language_detect`: a `.git` or a language marker file in
-/// `$PWD` or an ancestor (the logical path, walked by string).
-fn lang_detect(pwd: &Path) -> bool {
-    let markers = crate::language::metadata::marker_file_names();
-    if markers.is_empty() {
-        return true;
-    }
-    pwd.ancestors().any(|dir| {
-        dir.join(".git").exists() || markers.iter().any(|marker| dir.join(marker).is_file())
-    })
-}
-
-/// `__gpy_forwarded_venv_into`: `$VIRTUAL_ENV`, else a non-base conda prefix.
-fn forwarded_venv() -> Option<String> {
-    env("VIRTUAL_ENV").or_else(|| {
-        let prefix = env("CONDA_PREFIX")?;
-        let name = env("CONDA_DEFAULT_ENV")?;
-        (name != "base").then_some(prefix)
-    })
 }

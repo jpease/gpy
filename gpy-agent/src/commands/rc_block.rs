@@ -3,10 +3,11 @@
 //! The marker lines are the contract `gpy uninstall` removes the block by:
 //! [`BLOCK_START`], a `# <header>` line, the body, then [`BLOCK_END`].
 
+use crate::fs_util::mostly_crlf;
 use crate::{Error, Result};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// First line of the rc-file block; `gpy uninstall` matches on it.
 pub(super) const BLOCK_START: &str = "# >>> gpy-init >>>";
@@ -34,16 +35,13 @@ pub(super) enum BlockChange {
 }
 
 /// What [`remove_blocks`] found and did in one rc file.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "four independent facts the caller reports one by one; an enum per fact would add nothing"
-)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RemoveOutcome {
     /// At least one complete block was removed.
     pub(super) removed: bool,
-    /// The file carried [`CREATED_NOTE`] and was deleted once empty.
-    pub(super) deleted_file: bool,
+    /// The file deleted because it carried [`CREATED_NOTE`] and was left
+    /// empty: the target when the rc path is a symlink.
+    pub(super) deleted_file: Option<PathBuf>,
     /// A [`BLOCK_START`] with no matching [`BLOCK_END`] was left in place.
     pub(super) unmatched_start: bool,
     /// A [`BLOCK_END`] with no [`BLOCK_START`] before it was left in place.
@@ -106,14 +104,6 @@ pub(super) fn append_block(
     Ok(true)
 }
 
-/// Whether most of the line endings in `text` are `\r\n`, so a block appended
-/// to it should end its lines that way too.
-fn mostly_crlf(text: &[u8]) -> bool {
-    let crlf = text.windows(2).filter(|pair| *pair == b"\r\n").count();
-    let lf = text.split(|byte| *byte == b'\n').count().saturating_sub(1);
-    crlf > 0 && crlf >= lf.saturating_sub(crlf)
-}
-
 /// What an rc file holds of the GPY block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BlockState {
@@ -127,13 +117,15 @@ pub(super) enum BlockState {
 
 /// Classify the GPY block in `rc`.
 pub(super) fn block_state(rc: &Path) -> BlockState {
-    let Ok(bytes) = fs::read(rc) else {
-        return BlockState::Missing;
-    };
-    if !has_start(&bytes) {
+    fs::read(rc).map_or(BlockState::Missing, |bytes| block_in(&bytes))
+}
+
+/// Classify the GPY block in the text of an rc file.
+pub(super) fn block_in(bytes: &[u8]) -> BlockState {
+    if !has_start(bytes) {
         return BlockState::Missing;
     }
-    find_block(&bytes)
+    find_block(bytes)
         .and_then(|span| bytes.get(span.body_start..span.body_end))
         .map_or(BlockState::Incomplete, |body| {
             BlockState::Present(String::from_utf8_lossy(body).into_owned())
@@ -210,7 +202,7 @@ pub(super) fn ensure_block(
 
 /// Whether the block body `current` holds the lines of `body`, ignoring each
 /// line's `\r\n` or `\n` ending so a CRLF file matches.
-fn body_lines_match(current: &[u8], body: &str) -> bool {
+pub(super) fn body_lines_match(current: &[u8], body: &str) -> bool {
     let mut have = current.split_inclusive(|byte| *byte == b'\n').map(trim_eol);
     let mut want = body.split('\n').map(str::as_bytes);
     loop {
@@ -227,7 +219,8 @@ fn body_lines_match(current: &[u8], body: &str) -> bool {
 /// [`append_block`] put before it, so the file returns to its pre-setup bytes.
 /// Works on bytes, so any encoding is edited correctly. Orphaned markers stay
 /// in place and are reported. A file tagged [`CREATED_NOTE`] that is left
-/// empty is deleted.
+/// empty is deleted; a symlink to it is the user's and stays, dangling as it
+/// did before setup created the file.
 ///
 /// The file is replaced atomically. Where the rename is refused (a bind-mounted
 /// file, a writable file in a read-only directory) the same bytes are written
@@ -244,9 +237,14 @@ pub(super) fn remove_blocks(rc: &Path) -> Result<RemoveOutcome> {
         return Ok(outcome);
     }
     if stripped.created && stripped.bytes.iter().all(u8::is_ascii_whitespace) {
-        fs::remove_file(rc)
-            .map_err(|err| Error::io_context(format!("removing {}", rc.display()), &err))?;
-        outcome.deleted_file = true;
+        let file = if rc.is_symlink() {
+            fs::canonicalize(rc)
+        } else {
+            Ok(rc.to_path_buf())
+        }
+        .and_then(|file| fs::remove_file(&file).map(|()| file))
+        .map_err(|err| Error::io_context(format!("removing {}", rc.display()), &err))?;
+        outcome.deleted_file = Some(file);
         return Ok(outcome);
     }
     let rewrite_error =
@@ -669,7 +667,7 @@ mod tests {
 
         let outcome = remove_blocks(&rc).unwrap();
 
-        assert!(outcome.removed && !outcome.deleted_file);
+        assert!(outcome.removed && outcome.deleted_file.is_none());
         assert_eq!(fs::read(&rc).unwrap(), b"export A=1\n");
     }
 
@@ -749,7 +747,8 @@ mod tests {
 
         let outcome = remove_blocks(&rc).unwrap();
 
-        assert!(outcome.removed && outcome.deleted_file);
+        assert!(outcome.removed);
+        assert_eq!(outcome.deleted_file.as_deref(), Some(rc.as_path()));
         assert!(!rc.exists());
     }
 

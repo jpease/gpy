@@ -1,7 +1,7 @@
 //! Project-root resolution for language detection.
 //!
 //! Outside git, the nearest marker-holding ancestor stands in for the repo root
-//! so marker-less subdirectories (`docs/`) still match the shell pre-filters.
+//! so marker-less subdirectories (`docs/`) still show the project's languages.
 
 use crate::cache::ttl_map::TtlMap;
 use crate::language::ancestors::{MAX_ANCESTOR_DEPTH, bounded_ancestors, home_dir};

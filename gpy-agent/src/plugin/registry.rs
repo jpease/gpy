@@ -6,6 +6,7 @@ use super::manifest::{
 };
 use super::script::{ScriptSegmentManifest, script_segment_manifest_path};
 use super::script_trust::TrustMemo;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -385,10 +386,7 @@ fn discover_plugins_in_roots(roots: &[(PluginSource, PathBuf)]) -> PluginDiscove
 
     let mut sorted: Vec<DiscoveredPlugin> = winners.into_values().collect();
     sorted.sort_by(|a, b| a.manifest.id.as_str().cmp(b.manifest.id.as_str()));
-    let plugins = reject_token_collisions(
-        reject_duplicate_segment_names(sorted, &mut diagnostics),
-        &mut diagnostics,
-    );
+    let plugins = reject_segment_clashes(sorted, &mut diagnostics);
 
     PluginDiscovery {
         plugins,
@@ -396,122 +394,86 @@ fn discover_plugins_in_roots(roots: &[(PluginSource, PathBuf)]) -> PluginDiscove
     }
 }
 
-/// Drop each non-first-party plugin that provides a segment name another
-/// plugin owns: a user plugin owns it over a bundled one; within one source
-/// the lexically smaller id owns it. Each drop is a diagnostic.
+/// Accept plugins one at a time (first-party, then user, then bundled; by id
+/// within a source) and drop each one that provides a segment name an accepted
+/// plugin owns, or whose shell variable token one already uses: loading both
+/// would let one segment's file and styles shadow the other's. Each drop is a
+/// diagnostic.
 ///
-/// Every consumer (`gpy segments`, `doctor`, `gpy prompt`) then sees one
-/// provider per name instead of each picking its own.
-fn reject_duplicate_segment_names(
-    plugins: Vec<DiscoveredPlugin>,
+/// Only an accepted plugin claims anything, so a dropped one never takes
+/// another down with it. Every consumer (`gpy segments`, `doctor`,
+/// `gpy prompt`) then sees one provider per name instead of each picking its own.
+fn reject_segment_clashes(
+    mut plugins: Vec<DiscoveredPlugin>,
     diagnostics: &mut Vec<PluginDiagnostic>,
 ) -> Vec<DiscoveredPlugin> {
-    let mut visit: Vec<&DiscoveredPlugin> = plugins
-        .iter()
-        .filter(|plugin| plugin.source != PluginSource::FirstParty)
-        .collect();
-    visit.sort_by(|a, b| {
-        b.source
-            .precedence()
-            .cmp(&a.source.precedence())
-            .then_with(|| a.manifest.id.as_str().cmp(b.manifest.id.as_str()))
+    // Stable, so the id order the caller sorted by holds within a source.
+    plugins.sort_by_key(|plugin| {
+        (
+            plugin.source != PluginSource::FirstParty,
+            Reverse(plugin.source.precedence()),
+        )
     });
-
-    let mut claimed: HashMap<&SegmentName, (&PluginId, PluginSource)> = HashMap::new();
-    let mut dropped: Vec<(String, String)> = Vec::new();
-    for plugin in visit {
-        let taken = plugin
-            .manifest
-            .provided_segments
-            .iter()
-            .find_map(|segment| claimed.get(segment).map(|owner| (segment, *owner)));
-        let Some((segment, (owner, owner_source))) = taken else {
-            for segment in &plugin.manifest.provided_segments {
-                claimed.insert(segment, (&plugin.manifest.id, plugin.source));
-            }
-            continue;
-        };
-        let message = if owner_source == plugin.source {
-            format!(
-                "Plugin '{}' ignored: segment '{}' is also provided by plugin '{owner}'",
-                plugin.manifest.id,
-                segment.as_str()
-            )
-        } else {
-            format!(
-                "Plugin '{}' ignored: segment '{}' is provided by {owner_source} plugin '{owner}'",
-                plugin.manifest.id,
-                segment.as_str()
-            )
-        };
-        dropped.push((plugin.manifest.id.as_str().to_owned(), message));
-    }
-
-    let mut accepted = Vec::with_capacity(plugins.len());
+    let mut accepted: Vec<DiscoveredPlugin> = Vec::with_capacity(plugins.len());
     for plugin in plugins {
-        let drop_message = dropped
-            .iter()
-            .find(|(id, _)| id == plugin.manifest.id.as_str())
-            .map(|(_, message)| message);
-        match drop_message {
+        match segment_clash(&plugin, &accepted) {
+            None => accepted.push(plugin),
             Some(message) => diagnostics.push(PluginDiagnostic {
                 plugin_dir: plugin.root.unwrap_or_default(),
                 source: plugin.source,
-                message: message.clone(),
+                message,
             }),
-            None => accepted.push(plugin),
         }
     }
+    accepted.sort_by(|a, b| a.manifest.id.as_str().cmp(b.manifest.id.as_str()));
     accepted
 }
 
-/// Drop each plugin (visited in id order) that provides a segment whose shell
-/// variable token an earlier plugin's differently named segment already uses;
-/// loading both would let one segment's file and styles shadow the other's.
-fn reject_token_collisions(
-    plugins: Vec<DiscoveredPlugin>,
-    diagnostics: &mut Vec<PluginDiagnostic>,
-) -> Vec<DiscoveredPlugin> {
-    let mut accepted: Vec<DiscoveredPlugin> = Vec::with_capacity(plugins.len());
-    for plugin in plugins {
-        let claimed = accepted
+/// Why `plugin` cannot load beside the `accepted` ones, a clash of names
+/// before one of tokens; `None` when it can.
+fn segment_clash(plugin: &DiscoveredPlugin, accepted: &[DiscoveredPlugin]) -> Option<String> {
+    let owner_of = |segment: &SegmentName| {
+        accepted
             .iter()
-            .flat_map(|earlier| earlier.manifest.provided_segments.iter());
-        let Some(collision) =
-            first_token_collision(claimed.chain(&plugin.manifest.provided_segments))
-        else {
-            accepted.push(plugin);
-            continue;
-        };
-        let owner = accepted
-            .iter()
-            .find(|earlier| {
-                earlier
-                    .manifest
-                    .provided_segments
-                    .contains(&collision.first)
-            })
-            .map_or("another plugin", |earlier| earlier.manifest.id.as_str());
-        let message = format!(
-            "Plugin '{}' ignored: {collision} (segment '{}' comes from plugin '{owner}')",
-            plugin.manifest.id, collision.first
-        );
-        diagnostics.push(PluginDiagnostic {
-            plugin_dir: plugin.root.unwrap_or_default(),
-            source: plugin.source,
-            message,
+            .find(|earlier| earlier.manifest.provided_segments.contains(segment))
+    };
+    let id = &plugin.manifest.id;
+    let provided = &plugin.manifest.provided_segments;
+    if let Some((segment, owner)) = provided
+        .iter()
+        .find_map(|segment| owner_of(segment).map(|owner| (segment, owner)))
+    {
+        let (name, owner_id) = (segment.as_str(), &owner.manifest.id);
+        return Some(if owner.source == plugin.source {
+            format!(
+                "Plugin '{id}' ignored: segment '{name}' is also provided by plugin '{owner_id}'"
+            )
+        } else {
+            format!(
+                "Plugin '{id}' ignored: segment '{name}' is provided by {} plugin '{owner_id}'",
+                owner.source
+            )
         });
     }
-    accepted
+    let claimed = accepted
+        .iter()
+        .flat_map(|earlier| earlier.manifest.provided_segments.iter());
+    let collision = first_token_collision(claimed.chain(provided))?;
+    let owner =
+        owner_of(&collision.first).map_or("another plugin", |earlier| earlier.manifest.id.as_str());
+    Some(format!(
+        "Plugin '{id}' ignored: {collision} (segment '{}' comes from plugin '{owner}')",
+        collision.first
+    ))
 }
 
 /// Discover plugins from bundled and user plugin roots.
 ///
 /// Deterministic: precedence user > bundled > first-party, same-source
 /// duplicates resolve lexically, output is sorted by id, a plugin providing a
-/// built-in segment name is dropped with a diagnostic, so is one providing a
-/// segment name another plugin owns (user over bundled, else smaller id), and
-/// so is one whose segment token collides with an earlier plugin's.
+/// built-in segment name is dropped with a diagnostic, and so is one providing
+/// a segment name or shell variable token a loaded plugin already uses (user
+/// over bundled, else smaller id).
 #[must_use]
 pub fn discover_plugins() -> PluginDiscovery {
     let _tally = crate::profiling::Tally::start(crate::profiling::Tallied::PluginDiscovery);
@@ -816,7 +778,6 @@ entry_type = "command"
     }
 
     /// Ids of the discovered plugins other than the first-party metadata.
-    #[cfg(unix)]
     fn loaded_ids(discovery: &PluginDiscovery) -> Vec<&str> {
         discovery
             .plugins
@@ -827,7 +788,6 @@ entry_type = "command"
     }
 
     /// Whether a diagnostic for the plugin directory named `dir_name` holds `text`.
-    #[cfg(unix)]
     fn has_diagnostic(discovery: &PluginDiscovery, dir_name: &str, text: &str) -> bool {
         discovery.diagnostics.iter().any(|diagnostic| {
             diagnostic.plugin_dir.ends_with(dir_name) && diagnostic.message.contains(text)
@@ -1049,6 +1009,51 @@ entry_type = "command"
             "{:?}",
             discovery.diagnostics
         );
+    }
+
+    #[test]
+    fn an_ignored_plugin_does_not_take_a_segment_from_a_bundled_one() {
+        let temp = TempDir::new().expect("tempdir");
+        let user = temp.path().join("user");
+        let bundled = temp.path().join("bundled");
+        write_plugin(&user, "aaa", &provides("aaa", "my-seg"));
+        write_plugin(
+            &user,
+            "zz",
+            &valid_manifest("zz").replace("[\"zz\"]", "[\"hostname\", \"my_seg\"]"),
+        );
+        write_plugin(&bundled, "hostname", &valid_manifest("hostname"));
+
+        let discovery = discover_plugins_in_roots(&[
+            (PluginSource::Bundled, bundled),
+            (PluginSource::User, user),
+        ]);
+
+        assert_eq!(loaded_ids(&discovery), ["aaa", "hostname"]);
+        assert_eq!(
+            discovery.diagnostics.len(),
+            1,
+            "{:?}",
+            discovery.diagnostics
+        );
+        assert!(has_diagnostic(&discovery, "zz", "my_seg"));
+    }
+
+    #[test]
+    fn a_user_plugin_wins_a_token_collision_over_a_bundled_one() {
+        let temp = TempDir::new().expect("tempdir");
+        let user = temp.path().join("user");
+        let bundled = temp.path().join("bundled");
+        write_plugin(&bundled, "aaa", &provides("aaa", "x-y"));
+        write_plugin(&user, "zzz", &provides("zzz", "x_y"));
+
+        let discovery = discover_plugins_in_roots(&[
+            (PluginSource::Bundled, bundled),
+            (PluginSource::User, user),
+        ]);
+
+        assert_eq!(loaded_ids(&discovery), ["zzz"]);
+        assert!(has_diagnostic(&discovery, "aaa", "x_y"));
     }
 
     #[test]

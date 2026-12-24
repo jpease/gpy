@@ -187,7 +187,7 @@ erlang_symbol = ""
 # Only shown when a command runs longer than Starship's default 2s threshold.
 # show_milliseconds = false matches Starship's default humanized output (`took 2s`).
 [segments.duration]
-format = "took [$duration](bold yellow) "
+format = "took [($symbol )$duration](bold yellow) "
 text_color = "yellow"
 bg_color = "transparent"
 show_if_exceeds_ms = 2000

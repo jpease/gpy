@@ -4,7 +4,8 @@
 #
 # scripts/ci-watch.sh re-runs a run only when every unsuccessful job was never
 # assigned a runner (aggregate jobs aside), and at most GPY_CI_WATCH_RERUNS
-# times. Driven by a stub `gh` that serves one JSON file per run attempt.
+# times. Given only a pull request, it watches a run of the PR's head commit.
+# Driven by a stub `gh` that serves one JSON file per run attempt.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -20,7 +21,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# Stub gh: `run view`, `run rerun`, and `api` for jobs and annotations.
+# Stub gh: `pr view`, `run list`, `run view`, `run rerun`, and `api` for jobs
+# and annotations.
 state="$GH_STUB_STATE"
 query=""
 prev=""
@@ -31,6 +33,23 @@ done
 emit() { if [[ -n "$query" ]]; then jq -r "$query"; else cat; fi; }
 attempt="$(cat "$state/attempt")"
 case "$1 $2" in
+"pr view")
+    echo "pr view" >>"$state/lookups"
+    echo '{"headRefName":"fix/x","headRefOid":"NEW"}' | emit
+    ;;
+"run list")
+    # The branch's newest run without --commit; the head commit's run from
+    # call number `appears` on; `[]` otherwise.
+    echo "run list" >>"$state/lookups"
+    calls="$(grep -cx 'run list' "$state/lookups")"
+    if [[ " $* " != *" --commit "* ]]; then
+        emit <"$state/list.branch.json"
+    elif [[ " $* " == *" --commit NEW "* && "$calls" -ge "$(cat "$state/appears")" ]]; then
+        emit <"$state/list.commit.json"
+    else
+        echo '[]' | emit
+    fi
+    ;;
 "run view") emit <"$state/run.$attempt.json" ;;
 "run rerun")
     echo "$((attempt + 1))" >"$state/attempt"
@@ -163,4 +182,47 @@ for args in "" "--run"; do
     fi
 done
 
-test_finish "ci-watch.sh re-runs only never-acquired jobs, at most three times"
+# head_state NAME APPEARS: the branch already has a green run of an older
+# commit; the head commit's run shows up on lookup number APPEARS.
+head_state() {
+    new_state "$1"
+    attempt 1 success
+    : >"$state/lookups"
+    echo '[{"databaseId":111}]' >"$state/list.branch.json"
+    echo '[{"databaseId":222}]' >"$state/list.commit.json"
+    echo "$2" >"$state/appears"
+}
+
+# watch_pr ARGS...: run ci-watch.sh on the current scenario; sets `out`, `rc`.
+watch_pr() {
+    out="$(PATH="$tmp/bin:$PATH" GH_STUB_STATE="$state" GPY_CI_WATCH_POLL=0 \
+        "$ROOT/scripts/ci-watch.sh" "$@" 2>&1)"
+    rc=$?
+}
+
+head_state late_run 2
+watch_pr 1
+if [[ "$rc" -eq 0 && "$out" == *"watching run 222 (PR 1)"* ]]; then
+    pass "the run of the PR's head commit is watched once it appears"
+else
+    fail "late head run: rc=$rc: $out"
+fi
+
+head_state no_run 99
+watch_pr 1
+if [[ "$rc" -eq 1 && "$out" == *"PR 1 at NEW"* && "$out" != *succeeded* &&
+    "$(grep -cx 'run list' "$state/lookups")" -eq 12 ]]; then
+    pass "a head commit that never gets a run fails after 12 lookups, naming the commit"
+else
+    fail "no head run: rc=$rc lookups=$(grep -cx 'run list' "$state/lookups"): $out"
+fi
+
+head_state explicit_run 1
+watch_pr 1 4242
+if [[ "$rc" -eq 0 && ! -s "$state/lookups" ]]; then
+    pass "an explicit run ID looks nothing up"
+else
+    fail "explicit run ID: rc=$rc lookups=$(cat "$state/lookups"): $out"
+fi
+
+test_finish "ci-watch.sh watches the head commit's run and re-runs only never-acquired jobs, at most three times"

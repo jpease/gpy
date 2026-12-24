@@ -136,6 +136,19 @@ fn detect_for_mode_content_matches_default_detector() {
 }
 
 #[test]
+fn hybrid_mode_counts_every_source_extension_marker_mode_knows() {
+    for (files, language) in [
+        ([("CMakeLists.txt", 50), ("main.cc", 200)], "cpp"),
+        ([("package.json", 50), ("index.mjs", 200)], "node"),
+    ] {
+        let dir = create_test_repo(&files);
+        let detected = Detector::detect_directory_for_mode(dir.path(), DetectionMode::Hybrid);
+        let names: Vec<&str> = detected.iter().map(|lang| lang.name.as_str()).collect();
+        assert_eq!(names, [language]);
+    }
+}
+
+#[test]
 fn bounded_content_detection_falls_back_to_markers_outside_a_git_repo() {
     // Outside a git repo the bounded scan must fall back to Markers (flat 1.0)
     // instead of the unbounded content scan (~0.95 here).

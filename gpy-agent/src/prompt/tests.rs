@@ -38,6 +38,9 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         pwd: PathBuf::from("/"),
         canonical: None,
         git_root: None,
+        reader: super::language::Reader::default(),
+        memo: super::visible::Memo::default(),
+        slow_probes: std::cell::RefCell::default(),
         scripts: None,
         oneshot_used: false,
         is_root,
@@ -54,6 +57,106 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         "black",
     );
     (render.prompt().prompt, character)
+}
+
+/// Draw `segments` after a command that exited with `status`, in `/`, with
+/// the values `theme` exports to the shells and no leading newline.
+fn draw_segments(theme: &ThemeConfig, segments: &[&str], status: i32) -> String {
+    draw_with_icons(theme, segments, status, false)
+}
+
+/// [`draw_segments`] with `ui.show_icons` as given: the caps are icons.
+fn draw_with_icons(theme: &ThemeConfig, segments: &[&str], status: i32, icons: bool) -> String {
+    let mut config = Config::default();
+    config.ui.enabled_segments = segments.iter().map(|&name| name.to_owned()).collect();
+    config.ui.transient_prompt = false;
+    config.ui.show_icons = icons;
+    let palette = Palette::default();
+    let mut values = crate::theme::export::prompt_shell_values(theme, &config, &palette);
+    values.insert("__gpy_add_newline".to_owned(), "0".to_owned());
+    let mut render = Render {
+        dialect: Dialect::Fish,
+        link: Link::new(false, 1),
+        config: &config,
+        theme,
+        palette,
+        vars: ShellVars::new(values),
+        args: PromptArgs {
+            status,
+            duration_ms: None,
+            pid: 1,
+            cmd: String::new(),
+            instance: String::new(),
+            hook_start_us: None,
+        },
+        pwd: PathBuf::from("/"),
+        canonical: None,
+        git_root: None,
+        reader: super::language::Reader::default(),
+        memo: super::visible::Memo::default(),
+        slow_probes: std::cell::RefCell::default(),
+        scripts: None,
+        oneshot_used: false,
+        is_root: false,
+        phases: &super::phases::Phases::off(),
+    };
+    render.prompt().prompt
+}
+
+/// The default theme with `[segments.status]` taking `format`, and an
+/// empty `ok_icon`.
+fn theme_with_status(format: &str) -> ThemeConfig {
+    let mut theme = (*crate::theme::ThemeManager::builtin("default")
+        .expect("the default builtin theme loads")
+        .get())
+    .clone();
+    theme.segments.status.format = Some(format.to_owned());
+    theme.segments.status.ok_icon = Some(String::new().parse().expect("an empty icon"));
+    theme
+}
+
+/// A status format whose conditional group holds only the symbol.
+const QUIET_STATUS: &str = "([ $symbol]($style))";
+
+/// A `status` template that renders to nothing draws nothing: no blank
+/// pill after a successful command, and the failure symbol after a failed
+/// one.
+#[test]
+fn a_status_format_that_renders_to_nothing_hides_the_segment() {
+    let theme = theme_with_status(QUIET_STATUS);
+
+    let ok = draw_segments(&theme, &["status"], 0);
+    assert_eq!(ok, draw_segments(&theme, &[], 0), "a blank pill was drawn");
+
+    let failed = draw_segments(&theme, &["status"], 1);
+    assert_ne!(failed, draw_segments(&theme, &[], 1));
+    assert!(failed.contains("err"), "no failure symbol: {failed:?}");
+}
+
+/// A `status` template that fails still shows the exit status, as the
+/// local pill, and warns once.
+#[test]
+fn a_status_format_that_fails_draws_the_local_pill_and_warns_once() {
+    let theme = theme_with_status("[$symbol](nope)");
+
+    let (drawn, warnings) =
+        crate::debug::capture_warnings(|| draw_segments(&theme, &["status"], 1));
+
+    assert_ne!(drawn, draw_segments(&theme, &[], 1), "nothing drawn");
+    assert!(drawn.contains("err"), "no failure symbol: {drawn:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+/// A hidden `status` takes no place: the segment before it is the last one
+/// and closes with the last-segment cap.
+#[test]
+fn a_hidden_status_leaves_the_last_cap_to_its_neighbour() {
+    let theme = theme_with_status(QUIET_STATUS);
+
+    let hidden = draw_with_icons(&theme, &["directory", "status"], 0, true);
+
+    assert_eq!(hidden, draw_with_icons(&theme, &["directory"], 0, true));
+    assert!(hidden.contains('\u{e0b4}'), "no last cap: {hidden:?}");
 }
 
 /// As root the prompt ends in the theme's root symbol in its root colour

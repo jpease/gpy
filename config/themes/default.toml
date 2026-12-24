@@ -69,7 +69,7 @@ icon = ""
 icon = ""
 
 [segments.duration]
-format = "([$sep_open](fg:$bg bg:default))[ $duration]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
+format = "([$sep_open](fg:$bg bg:default))[ ($symbol )$duration]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
 icon = "󰑧"
 text_color = "white"
 bg_color = "black"

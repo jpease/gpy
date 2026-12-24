@@ -536,11 +536,14 @@ load1() {
 }
 
 cpu_model() {
+    local model=""
     if [[ "$OS" == macos ]]; then
-        sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m
+        model="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)"
     else
-        sed -n '/^model name/{s/.*: *//p;q;}' /proc/cpuinfo 2>/dev/null || uname -m
+        model="$(sed -n '/^model name/{s/.*: *//p;q;}' /proc/cpuinfo 2>/dev/null || true)"
     fi
+    # arm64 Linux has no `model name`, and `sed` still exits 0.
+    printf '%s\n' "${model:-$(uname -m)}"
 }
 
 power_source() {

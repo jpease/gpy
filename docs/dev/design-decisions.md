@@ -52,7 +52,7 @@ With `git.ci_enabled`, the agent asks the forge's own command-line client for th
 
 ### Language detection (Linguist tables)
 
-Linguist's matcher tables (filenames, path globs, extensions, interpreters, content heuristics) classify mixed-language projects without per-language configuration. They live in-tree as `gpy-agent/src/language/linguist/table.rs`, generated once by `scripts/gen-language-table.py` from `gengo-language` 0.15.1's `languages.yaml`; refreshing them is a manual regeneration.
+Linguist's matcher tables (filenames, path globs, extensions, interpreters, content heuristics) classify mixed-language projects without per-language configuration. They live in-tree as `gpy-agent/src/language/linguist/table.rs`, generated once by `scripts/gen-language-table.py` from `gengo-language` 0.15.1's `languages.yaml`; refreshing them is a manual regeneration. The script's `SUPPLEMENT` adds the few entries that data lacks, such as the `.cc` and `.mjs` extensions that `markers` mode also knows, and content heuristics that tell F# from Forth (`.fs`) and Objective-C from Wolfram (`.m`). It stops with an error once a newer `languages.yaml` has an entry of its own, which is then removed from `SUPPLEMENT`.
 
 - The `gengo-language` crate itself was dropped (#171): its build script parsed the YAML through `serde_yaml` and the unmaintained `unsafe-libyaml`, and it was the only runtime user of `regex` and `glob`. Heuristics now run on `regex-automata`, which `ignore` already brings in.
 - The directory walk stays GPY's own: the `gengo` wrapper crate's `Gengo::analyze` reads every file in the tree, which does not fit the `language_detection` budget (200 ms max), and its default features pull in `gix`.

@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::debug_log;
 use crate::git::RepositoryStatus;
 use crate::git::cache::GitStatusCache;
+use crate::git::incremental::affects_other_paths;
 use crate::git::native::NativeGitBackend;
 use crate::git::status::GitBackend;
 use crate::ipc::ClientDirectory;
@@ -129,9 +130,9 @@ pub fn handle_file_event(ctx: &AgentContext, event: &DebouncedEvent, config: &Co
 
 /// Pathspec hint for an incremental scan of a git event, or `None` for a full scan.
 ///
-/// Escalates the whole burst on `.gitignore`, any `.git` path component (git
-/// never reports on `.git` internals, so an empty result would read as clean),
-/// the repo root or paths outside it, and [`GitPaths::WholeRepo`].
+/// Escalates the whole burst on a path that affects others
+/// ([`affects_other_paths`]), the repo root or paths outside it, and
+/// [`GitPaths::WholeRepo`].
 fn git_paths_hint(paths: &GitPaths, git_root: &Path) -> Option<Vec<PathBuf>> {
     let candidates = paths.as_slice()?;
     if candidates.is_empty() {
@@ -139,12 +140,7 @@ fn git_paths_hint(paths: &GitPaths, git_root: &Path) -> Option<Vec<PathBuf>> {
     }
 
     for path in candidates {
-        let relative = incremental_relative_path(path, git_root)?;
-        if relative.components().any(|c| c.as_os_str() == ".git") {
-            return None;
-        }
-        // Reclassifies files the pathspec would never name.
-        if relative.ends_with(".gitignore") {
+        if affects_other_paths(incremental_relative_path(path, git_root)?) {
             return None;
         }
     }
@@ -229,7 +225,9 @@ fn refresh_language_for(
 /// cache dropped is not written ([`CachedDetection`]). `extra_prev_bg` seeds
 /// a render context no shell has requested yet; it names a file only, so one
 /// read from an older theme costs an unused entry, never a wrong one. Known
-/// contexts are always refreshed.
+/// contexts are always refreshed, for every reader recorded for the project,
+/// each with the virtualenv it forwarded
+/// ([`LanguageReaders::Recorded`](crate::cache::instant_prompt::LanguageReaders)).
 fn publish_detected_languages(
     ctx: &AgentContext,
     paths: LanguagePaths<'_>,
@@ -246,12 +244,13 @@ fn publish_detected_languages(
     let wrote = match ctx.instant_cache.publish_language(
         cache_path,
         &[None, extra_prev_bg],
+        crate::cache::instant_prompt::LanguageReaders::Recorded,
         cached,
         config,
         &ctx.theme_manager,
         &ctx.palette_cache,
-        |render_config, theme, languages| {
-            background_display_info(languages, theme, &render_config.language, root)
+        |render_config, theme, languages, venv| {
+            background_display_info(languages, theme, &render_config.language, root, venv)
         },
     ) {
         Ok(changed) => changed,
@@ -566,11 +565,15 @@ fn refresh_repo_status_with<B: GitBackend>(
     // later (an IPC-side job) and discards this one if the entry was
     // invalidated after it started.
     let started = Instant::now();
+    // Read after `started`: a reload adopts its config before it notes the
+    // change that discards the scans begun under the old one.
+    let adopted = ctx.instant_cache.adopted_config();
+    let git = &adopted.as_deref().unwrap_or(config).git;
     match backend.complete_status(
         git_root,
-        config.git.max_ahead_behind,
-        config.git.stash_enabled,
-        Duration::from_secs(config.git.timeout_seconds.get()),
+        git.max_ahead_behind,
+        git.stash_enabled,
+        Duration::from_secs(git.timeout_seconds.get()),
     ) {
         Ok(Some(scan)) => {
             let board = ctx.instant_cache.ci();

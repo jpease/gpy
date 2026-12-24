@@ -45,4 +45,17 @@ check "the user's SH_GLOB is still set afterwards" 1 "$(field shglob)"
 check "the user's ERR_RETURN is still set afterwards" 1 "$(field errreturn)"
 check "the user's PROMPT_BANG is still set afterwards" 1 "$(field bang)"
 
+# A successful command is no error: the first one of a shell must not reach
+# the user's TRAPZERR through the hook's own arithmetic.
+out=$(env -i HOME="$SANDBOX/home" PATH="$SANDBOX/bin:/usr/bin:/bin" ROOT="$ROOT" \
+    zsh -f -c '
+        source "$ROOT/zsh/gpy.zsh" >/dev/null 2>&1
+        zerr=0
+        TRAPZERR() { zerr=$((zerr + 1)) }
+        __gpy_preexec x
+        __gpy_preexec x
+        print -r -- "zerr=$zerr"
+    ' 2>&1)
+check "TRAPZERR does not fire for a counted command" 0 "$(field zerr)"
+
 test_finish "precmd renders under hostile user options"

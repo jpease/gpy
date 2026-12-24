@@ -15,8 +15,13 @@ use tempfile::TempDir;
 
 mod common;
 #[cfg(unix)]
+#[path = "common/dir_change.rs"]
+mod dir_change;
+#[cfg(unix)]
 use common::sigurg::SigurgCounter;
 use common::wait::wait_until_async;
+#[cfg(unix)]
+use dir_change::DIR_CHANGES;
 
 /// How long a signalled reload gets to reach this process.
 #[cfg(unix)]
@@ -479,4 +484,145 @@ async fn symlinked_config_retarget_hot_reloads() {
     );
 
     manager.stop_watching();
+}
+
+/// Config text that sets `git.show_upstream`, the value these tests follow.
+#[cfg(unix)]
+fn show_upstream(value: bool) -> String {
+    format!("[git]\nshow_upstream = {value}\n")
+}
+
+/// Edits keep reloading after the whole config directory is moved, relinked
+/// or replaced: `FSEvents` follows the old path and inotify the old inode.
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+async fn edits_reload_after_the_config_directory_is_replaced() {
+    for change in &DIR_CHANGES {
+        let temp_dir = TempDir::new().expect("create temp dir");
+        let base = fs::canonicalize(temp_dir.path()).expect("canonical base");
+        let gpy_dir = base.join("config").join("gpy");
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&gpy_dir).expect("create config dir");
+        fs::create_dir_all(&elsewhere).expect("create elsewhere");
+        let config_path = gpy_dir.join("config.toml");
+        fs::write(&config_path, show_upstream(true)).expect("write config");
+        (change.prepare)(&gpy_dir, &elsewhere);
+
+        let manager = ConfigManager::from_path(&config_path).expect("create manager");
+        manager
+            .start_watching(Duration::from_millis(100))
+            .expect("start watching");
+        let edit = |value| {
+            let path = config_path.clone();
+            move || fs::write(&path, show_upstream(value)).expect("edit config")
+        };
+        assert!(
+            wait_for_show_upstream(&manager, false, edit(false)).await,
+            "{}: the watch must be live before the change",
+            change.name
+        );
+
+        (change.apply)(&gpy_dir, &elsewhere);
+        // Past the change's own reload, so only a followed watch sees the edit.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let before = manager.get().git.show_upstream;
+        assert!(
+            wait_for_show_upstream(&manager, !before, edit(!before)).await,
+            "{}: an edit after the change must reload",
+            change.name
+        );
+        manager.stop_watching();
+    }
+}
+
+/// A config directory that stays deleted means defaults; recreating it, here
+/// as a link, reloads and is watched again.
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+async fn a_config_directory_recreated_later_reloads() {
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let base = fs::canonicalize(temp_dir.path()).expect("canonical base");
+    let gpy_dir = base.join("config").join("gpy");
+    fs::create_dir_all(&gpy_dir).expect("create config dir");
+    let config_path = gpy_dir.join("config.toml");
+    fs::write(&config_path, show_upstream(true)).expect("write config");
+    let manager = ConfigManager::from_path(&config_path).expect("create manager");
+    manager
+        .start_watching(Duration::from_millis(100))
+        .expect("start watching");
+    let edit = |value| {
+        let path = config_path.clone();
+        move || fs::write(&path, show_upstream(value)).expect("edit config")
+    };
+    assert!(wait_for_show_upstream(&manager, false, edit(false)).await);
+
+    let moved = base.join("moved");
+    fs::rename(&gpy_dir, &moved).expect("move the directory away");
+    assert!(
+        wait_for_show_upstream(&manager, true, || {}).await,
+        "a deleted directory means defaults"
+    );
+    assert!(!gpy_dir.exists(), "a reload must not recreate it");
+
+    std::os::unix::fs::symlink(&moved, &gpy_dir).expect("link it back");
+    assert!(
+        wait_for_show_upstream(&manager, false, || {}).await,
+        "the returned directory must reload"
+    );
+    assert!(
+        wait_for_show_upstream(&manager, true, edit(true)).await,
+        "and later edits too"
+    );
+    manager.stop_watching();
+}
+
+/// The config directory's parent is watched only for the directory itself:
+/// another file there runs no reload.
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+async fn an_unrelated_file_beside_the_config_directory_runs_no_reload() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let base = fs::canonicalize(temp_dir.path()).expect("canonical base");
+    let gpy_dir = base.join("gpy");
+    fs::create_dir_all(&gpy_dir).expect("create config dir");
+    let config_path = gpy_dir.join("config.toml");
+    fs::write(&config_path, show_upstream(true)).expect("write config");
+    let manager = ConfigManager::from_path(&config_path).expect("create manager");
+    let reloads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reloads);
+    manager.set_reload_callback(Arc::new(move |_old, _new| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    manager
+        .start_watching(Duration::from_millis(100))
+        .expect("start watching");
+    let edit = |value| {
+        let path = config_path.clone();
+        move || fs::write(&path, show_upstream(value)).expect("edit config")
+    };
+    assert!(wait_for_show_upstream(&manager, false, edit(false)).await);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let settled = reloads.load(Ordering::SeqCst);
+    fs::write(base.join("other.toml"), "a = 1\n").expect("write an unrelated file");
+    fs::write(base.join("package.json"), "{}\n").expect("write a language marker");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after = reloads.load(Ordering::SeqCst);
+
+    assert!(
+        wait_for_show_upstream(&manager, true, edit(true)).await,
+        "the watch must still be live"
+    );
+    manager.stop_watching();
+    assert_eq!(after, settled, "an unrelated file must run no reload");
 }

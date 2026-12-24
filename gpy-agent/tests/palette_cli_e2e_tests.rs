@@ -309,3 +309,98 @@ fn palette_use_warns_about_each_segment_that_would_render_empty() {
     let shown = env.run_gpy(&["palette", "show"]).expect("spawn gpy");
     assert_eq!(shown.stdout.trim(), "nord", "it still switches: {shown:?}");
 }
+
+#[test]
+fn palette_use_warns_about_a_theme_color_the_palette_lacks() {
+    let env = CliTestEnv::with_config("[ui]\ntheme = \"mine\"\npalette = \"default\"\n")
+        .expect("create isolated CLI test env");
+    std::fs::create_dir_all(env.themes_dir()).expect("themes dir");
+    std::fs::write(
+        env.themes_dir().join("mine.toml"),
+        "extends = \"default\"\n\n[segments.directory]\nbg_color = \"orange\"\ntext_color = \"orange\"\n",
+    )
+    .expect("write theme");
+    let palettes = env.config_dir().join("palettes");
+    std::fs::create_dir_all(&palettes).expect("palettes dir");
+    std::fs::write(
+        palettes.join("mini.toml"),
+        "name = \"mini\"\n[colors]\nred = \"#ff0000\"\n",
+    )
+    .expect("write palette");
+
+    let result = env.run_gpy(&["palette", "use", "mini"]).expect("spawn gpy");
+
+    result.assert_success("gpy palette use mini");
+    let warnings: Vec<&str> = result
+        .stdout
+        .lines()
+        .filter(|line| line.contains("orange"))
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("one warning per segment: {result:?}");
+    };
+    assert!(
+        warning.contains("segments.directory.bg_color") && warning.contains("palette mini"),
+        "{warning}"
+    );
+    let shown = env.run_gpy(&["palette", "show"]).expect("spawn gpy");
+    assert_eq!(shown.stdout.trim(), "mini", "it still switches: {shown:?}");
+}
+
+#[test]
+fn import_refuses_a_case_variant_of_a_builtin_palette_without_force() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let fixture = tokyo_night_fixture();
+    let import = [
+        "palette",
+        "import",
+        fixture.to_str().unwrap(),
+        "--name",
+        "Nord",
+    ];
+    let dest = env.config_dir().join("palettes").join("Nord.toml");
+
+    let refused = env.run_gpy(&import).expect("spawn gpy");
+    assert_error_names(&refused, "builtin palette 'nord'", "import as Nord");
+    assert!(refused.stderr.contains("--name"), "{refused:?}");
+    assert!(!dest.exists(), "no palette file written");
+
+    env.run_gpy(&[&import[..], &["--force"]].concat())
+        .expect("spawn gpy")
+        .assert_success("import --name Nord --force");
+    assert!(dest.exists(), "--force writes the palette");
+}
+
+#[test]
+fn import_of_a_name_with_no_ascii_letters_asks_for_a_name() {
+    let env = CliTestEnv::new().expect("create isolated CLI test env");
+    let slots = (0_u8..16_u8).fold(String::new(), |mut acc, slot| {
+        writeln!(acc, "base0{slot:X}: \"112233\"").expect("write to String");
+        acc
+    });
+    let scheme = env.root().join("s.yaml");
+    let write = |name: &str| {
+        std::fs::write(&scheme, format!("scheme: \"{name}\"\n{slots}")).expect("write scheme");
+    };
+    let import = |extra: &[&str]| {
+        let mut args = vec!["palette", "import", scheme.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        env.run_gpy(&args).expect("spawn gpy")
+    };
+    let palettes = env.config_dir().join("palettes");
+
+    for name in ["夜", "---"] {
+        write(name);
+        assert_error_names(&import(&[]), "--name", name);
+        let written = std::fs::read_dir(&palettes).map_or(0, Iterator::count);
+        assert_eq!(written, 0, "{name}: no palette written");
+    }
+
+    write("夜");
+    import(&["--name", "yoru"]).assert_success("import --name yoru");
+    assert!(palettes.join("yoru.toml").exists());
+
+    write("Tokyo 夜");
+    import(&[]).assert_success("import Tokyo 夜");
+    assert!(palettes.join("tokyo.toml").exists());
+}

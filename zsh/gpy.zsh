@@ -32,7 +32,8 @@ function __gpy_bin_into() {
 function __gpy_preexec() {
     emulate -L zsh
     __gpy_cmd_start=$((EPOCHREALTIME * 1000))
-    (( __gpy_cmd_count++ ))
+    # Pre-increment: `(( 0 ))` is a failure, which the user's TRAPZERR sees.
+    (( ++__gpy_cmd_count ))
 }
 
 # Set PROMPT and __gpy_transient from one `gpy prompt zsh`. Under

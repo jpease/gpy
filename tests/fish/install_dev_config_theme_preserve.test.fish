@@ -44,6 +44,9 @@ function __gpy_run_install_dev --argument-names home_dir safe_path extra_flag
     mkdir -p "$home_dir/.local/bin"
     printf '#!/bin/sh\nexit 0\n' >"$home_dir/.local/bin/gpy"
     chmod +x "$home_dir/.local/bin/gpy"
+    # The stub `gpy setup` installs nothing; the script checks for this file.
+    mkdir -p "$home_dir/.local/share/gpy/fish/conf.d"
+    printf '' >"$home_dir/.local/share/gpy/fish/conf.d/gpy_init.fish"
     set -l flags --files-only
     if test -n "$extra_flag"
         set -a flags $extra_flag
