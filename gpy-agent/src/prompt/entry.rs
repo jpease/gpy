@@ -28,8 +28,18 @@ pub(super) enum Presence {
     Unknown,
     /// Answered with nothing to draw; `stale` past the shell-side TTL.
     Absent { stale: bool },
-    /// Entries to draw.
-    Present,
+    /// Entries to draw; `stale` past the shell-side TTL.
+    Present { stale: bool },
+}
+
+impl Presence {
+    /// Whether the answer is missing or old enough to ask for again.
+    pub(super) const fn is_due(self) -> bool {
+        matches!(
+            self,
+            Self::Unknown | Self::Absent { stale: true } | Self::Present { stale: true }
+        )
+    }
 }
 
 /// Whether the agent's language entries under `key` for the readers in
@@ -44,7 +54,8 @@ pub(super) fn language_presence(key: &Path, scope: &LangScope, dialect: Dialect)
     }
     match read_entry(key, "lang", "", "lang", scope, dialect) {
         Some(entry) if entry.text.is_empty() => Presence::Absent { stale: entry.stale },
-        _ => Presence::Present,
+        Some(entry) => Presence::Present { stale: entry.stale },
+        None => Presence::Present { stale: false },
     }
 }
 

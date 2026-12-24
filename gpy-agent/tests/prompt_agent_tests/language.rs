@@ -210,8 +210,9 @@ fn shells_in_one_project_draw_their_own_virtualenv_version() {
         let entry = shell.lang_file(&project, "lang_first_last", Some("black"), active);
         let written = || std::fs::metadata(&entry).and_then(|m| m.modified()).ok();
         let before = written().expect("a warm entry");
-        draw(pid, active, "0");
-        let refreshed = wait_until(LANDING, Duration::from_millis(20), || {
+        // Drawn until it lands: a refresh within 500 ms of the last is held.
+        let refreshed = wait_until(LANDING, Duration::from_millis(50), || {
+            draw(pid, active, "0");
             written().is_some_and(|now| now > before)
         });
         assert!(refreshed, "the agent never refreshed {}", entry.display());

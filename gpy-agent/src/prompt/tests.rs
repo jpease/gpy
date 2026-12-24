@@ -39,6 +39,7 @@ fn draw(theme: &ThemeConfig, is_root: bool, status: i32) -> (String, String) {
         canonical: None,
         git_root: None,
         reader: super::language::Reader::default(),
+        language: std::cell::OnceCell::new(),
         scripts: None,
         oneshot_used: false,
         is_root,

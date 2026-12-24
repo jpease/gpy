@@ -5,9 +5,9 @@ use crate::config::{Config, loader::load_config};
 use crate::formatter::{
     DirectoryEnv, Format, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
 };
-use crate::ipc::Response;
+use crate::ipc::{LanguageInfo, Response};
 use crate::language::detector::Detector;
-use crate::language::display::{DisplayRequest, Versions, display_info};
+use crate::language::display::background_display_info;
 use crate::template::Palette;
 use crate::theme::{ThemeConfig, load::load_theme};
 use serde::{Deserialize, Serialize};
@@ -201,22 +201,32 @@ fn language_response(
     config: &Config,
     theme: &ThemeConfig,
 ) -> Option<Response> {
-    if !config.segment_enabled("language") {
-        return None;
-    }
-
-    // Resolve the project root like the agent's lang handler so answers match.
-    let root = crate::language::project_root(Path::new(&request.path)).into_path();
-    let detected_languages =
-        Detector::detect_directory_bounded(&root, config.language.detection_mode);
-    if detected_languages.is_empty() {
-        return None;
-    }
-
-    let display_request = DisplayRequest::new(&detected_languages, theme, &config.language)
-        .with_cwd(Some(root.as_path()));
-    let languages = display_info(&display_request, Versions::Probe).unwrap_or_default();
+    let languages = detect_languages(Path::new(&request.path), config, theme, None);
     (!languages.is_empty()).then_some(Response::Language { languages })
+}
+
+/// The display entries of the project holding `path`, detected and probed in
+/// this process as the agent's language handler would for a shell
+/// forwarding `forwarded_venv`: a bounded detection, then one version probe
+/// per language shown when `language.show_versions` is on, each bounded by
+/// its own timeout. Empty when the language segment is off or nothing is
+/// detected.
+pub(crate) fn detect_languages(
+    path: &Path,
+    config: &Config,
+    theme: &ThemeConfig,
+    forwarded_venv: Option<&Path>,
+) -> Vec<LanguageInfo> {
+    if !config.segment_enabled("language") {
+        return Vec::new();
+    }
+    // Resolve the project root like the agent's lang handler so answers match.
+    let root = crate::language::project_root(path).into_path();
+    let detected = Detector::detect_directory_bounded(&root, config.language.detection_mode);
+    if detected.is_empty() {
+        return Vec::new();
+    }
+    background_display_info(&detected, theme, &config.language, &root, forwarded_venv)
 }
 
 /// The output for a language request with nothing to show.

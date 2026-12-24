@@ -208,6 +208,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         canonical,
         git_root,
         reader: language::Reader::from_env(),
+        language: std::cell::OnceCell::new(),
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
@@ -289,6 +290,8 @@ struct Render<'a> {
     git_root: Option<PathBuf>,
     /// Whose language entries this shell reads.
     reader: language::Reader,
+    /// What the language segment draws, decided once per render.
+    language: std::cell::OnceCell<language::Plan>,
     /// The script segments after this prompt's run.
     scripts: Option<Scripts>,
     /// One in-process oneshot per render (`__gpy_oneshot_claim`).
