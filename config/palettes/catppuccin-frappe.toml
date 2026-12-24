@@ -2,6 +2,7 @@ name = "catppuccin-frappe"
 description = "Imported base scheme: Catppuccin Frappe (dark)"
 
 [colors]
+# Surface 0. The imported Surface 1 is too light for text on red.
 black = "#414559"
 blue = "#8caaee"
 bright_black = "#626880"

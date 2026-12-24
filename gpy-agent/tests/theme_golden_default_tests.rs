@@ -207,8 +207,8 @@ fn in_progress_git_uses_magenta_background() {
     };
     let output = render_git(&theme, &status, true);
     assert!(
-        output.contains("37;45m"),
-        "in-progress git text must use fg white on bg magenta; got: {output:?}"
+        output.contains("30;45m"),
+        "in-progress git text must use fg black on bg magenta; got: {output:?}"
     );
     assert!(
         output.contains("35;49m"),
