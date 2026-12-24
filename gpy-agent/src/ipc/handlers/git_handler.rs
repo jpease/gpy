@@ -39,11 +39,11 @@ const UNWATCHED_TRUST_TTL: Duration = Duration::from_secs(2);
 type FailureCache = TtlMap<PathBuf, String>;
 
 /// The agent's lazily-set repository watcher.
-type WatcherSlot = Arc<Mutex<Option<Arc<MultiRepoWatcher>>>>;
+pub(super) type WatcherSlot = Arc<Mutex<Option<Arc<MultiRepoWatcher>>>>;
 
 /// What keeps a repository's cached status current.
 #[derive(Clone, Copy)]
-enum Watch {
+pub(super) enum Watch {
     /// No watcher was wired in ([`GitHandler::with_watcher`]): the TTL alone
     /// decides, as for embedders and handler tests.
     Untracked,
@@ -58,7 +58,11 @@ enum Watch {
 
 /// What keeps `git_root`'s cached status current, given the handler's
 /// `watcher` slot (`None`: none wired in); see [`Watch`].
-fn watch_state(watcher: Option<&WatcherSlot>, git_root: &Path, config: &Config) -> Watch {
+pub(super) fn watch_state(
+    watcher: Option<&WatcherSlot>,
+    git_root: &Path,
+    config: &Config,
+) -> Watch {
     let Some(slot) = watcher else {
         return Watch::Untracked;
     };

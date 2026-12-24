@@ -198,11 +198,14 @@ impl EndpointHandle {
                 .with_watcher(Arc::clone(&deps.watcher_slot))
                 .with_language_cache(deps.language_cache.clone()),
         );
-        let language_handler = Arc::new(LanguageHandler::new(
-            render.clone(),
-            deps.language_cache.clone(),
-            Arc::clone(&deps.git_cache),
-        ));
+        let language_handler = Arc::new(
+            LanguageHandler::new(
+                render.clone(),
+                deps.language_cache.clone(),
+                Arc::clone(&deps.git_cache),
+            )
+            .with_watcher(Arc::clone(&deps.watcher_slot)),
+        );
         let client_handler = Arc::new(ClientHandler::new(
             render,
             Arc::clone(&git_handler),

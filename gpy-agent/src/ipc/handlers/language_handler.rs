@@ -1,5 +1,6 @@
 //! IPC handler for language detection requests; detection lives in [`crate::language`].
 
+use super::git_handler::{Watch, WatcherSlot, watch_state};
 use super::{HandlerError, RenderDeps, notify_if_changed, spawn_detached};
 use crate::cache::instant_prompt::CachedDetection;
 use crate::config::Config;
@@ -27,6 +28,8 @@ pub struct LanguageHandler {
     in_flight: SingleFlight<PathBuf, Detection>,
     /// Version probes running off the request path, one per [`ProbeKey`].
     probes_in_flight: SingleFlight<ProbeKey, ()>,
+    /// Tells whether change events keep a repository's detection current.
+    watcher: Option<WatcherSlot>,
 }
 
 /// What a version probe renders for: a request for anything else must not
@@ -67,7 +70,17 @@ impl LanguageHandler {
             git_cache,
             in_flight: SingleFlight::new(),
             probes_in_flight: SingleFlight::new(),
+            watcher: None,
         }
+    }
+
+    /// Ask `watcher` whether a repository has a live watch: a stale hit in
+    /// one without re-detects in the background; see
+    /// [`Self::revalidate_stale_hit`].
+    #[must_use]
+    pub fn with_watcher(mut self, watcher: WatcherSlot) -> Self {
+        self.watcher = Some(watcher);
+        self
     }
 
     /// Handle language detection for a given path.
@@ -288,11 +301,14 @@ impl LanguageHandler {
     }
 
     /// Start a background re-detection for a cache hit older than
-    /// [`LANGUAGE_REFRESH_INTERVAL`] in a directory the watcher does not cover:
+    /// [`LANGUAGE_REFRESH_INTERVAL`] in a directory no watch covers:
     /// outside a git repository, in one the git gate excludes (`git` unlisted
-    /// or under a `git.skip_paths` entry), or with `agent.live_updates` off,
-    /// when no watcher runs at all. The job publishes under `cache_path`, the
-    /// key the requesting shell reads. Never awaited.
+    /// or under a `git.skip_paths` entry), with `agent.live_updates` off, or
+    /// in a repository without a live watch ([`Watch::Unwatched`]: the
+    /// watcher is disabled or failed to start, the watch could not be armed,
+    /// or no shell is registered there). A handler with no watcher slot takes
+    /// a repository as watched. The job publishes under `cache_path`, the key
+    /// the requesting shell reads. Never awaited.
     fn revalidate_stale_hit(
         &self,
         repo_root: &Path,
@@ -300,10 +316,18 @@ impl LanguageHandler {
         in_git_repo: bool,
         age: Duration,
     ) {
+        if age < LANGUAGE_REFRESH_INTERVAL {
+            return;
+        }
         let config = self.render.config_manager.get();
-        let unwatched =
-            !in_git_repo || !config.git_enabled_for(repo_root) || !config.agent.live_updates;
-        if unwatched && age >= LANGUAGE_REFRESH_INTERVAL {
+        let unwatched = !in_git_repo
+            || !config.git_enabled_for(repo_root)
+            || !config.agent.live_updates
+            || matches!(
+                watch_state(self.watcher.as_ref(), repo_root, &config),
+                Watch::Unwatched
+            );
+        if unwatched {
             drop(self.language_detection_job(repo_root, cache_path));
         }
     }
@@ -444,6 +468,7 @@ mod tests {
     use crate::ipc::ClientDirectory;
     use crate::ipc::fixtures::render_deps;
     use crate::language::DetectedLanguage;
+    use std::sync::Mutex;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1054,6 +1079,113 @@ mod tests {
         assert!(
             detected_rust,
             "a stale hit with live updates off must re-detect in the background"
+        );
+    }
+
+    /// Whether `root`'s cached detection comes to list `rust` within 5 s.
+    fn comes_to_detect_rust(handler: &LanguageHandler, root: &Path) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            let found = handler
+                .language_cache
+                .get(root)
+                .is_some_and(|langs| langs.iter().any(|l| l.name == "rust"));
+            if found || started.elapsed() >= Duration::from_secs(5) {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A Rust project in a directory holding `.git`, and a default-config
+    /// handler whose watcher slot is `slot`.
+    fn unwatched_repo(slot: WatcherSlot) -> (tempfile::TempDir, PathBuf, LanguageHandler) {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).expect("git dir");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonicalize");
+        write_rust_project(&root);
+        let (handler, _registry) = make_handler();
+        (temp_dir, root, handler.with_watcher(slot))
+    }
+
+    /// Live updates are on, but no watcher runs (it failed to start, or
+    /// `GPY_DISABLE_WATCHER`): a stale hit re-detects in the background.
+    #[test]
+    fn git_repository_revalidates_when_nothing_watches_it() {
+        let (_temp, root, handler) = unwatched_repo(Arc::new(Mutex::new(None)));
+        seed_stale_empty_entry(&handler, &root);
+
+        detect(&handler, &root, None).expect("stale hit request");
+
+        assert!(
+            comes_to_detect_rust(&handler, &root),
+            "a stale hit in a repository nothing watches must re-detect"
+        );
+    }
+
+    /// A repository with a live watch is left to the watcher: a stale hit
+    /// must not walk it on every request.
+    #[test]
+    fn watched_git_repository_starts_no_detection_on_a_stale_hit() {
+        use crate::watcher::multi_repo::MultiRepoWatcher;
+        use crate::watcher::{DebouncedEvent, WatcherConfig};
+
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let repo_dir = temp_dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).expect("repo dir");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo_dir)
+            .status()
+            .expect("run git init");
+        assert!(init.success(), "git init failed");
+        let root = std::fs::canonicalize(&repo_dir).expect("canonicalize");
+        write_rust_project(&root);
+        let watcher = Arc::new(
+            MultiRepoWatcher::builder()
+                .config(WatcherConfig::default())
+                .callback(Box::new(|_event: DebouncedEvent| {}))
+                .build()
+                .expect("watcher"),
+        );
+        watcher
+            .attach_client(std::process::id(), &root)
+            .expect("attach");
+        assert!(watcher.watched_since(&root).is_some(), "no live watch");
+        let (unwired, _registry) = make_handler();
+        let handler = unwired.with_watcher(Arc::new(Mutex::new(Some(watcher))));
+        seed_stale_empty_entry(&handler, &root);
+
+        detect(&handler, &root, None).expect("stale hit request");
+
+        // Absence window, as in `stale_git_hit_does_not_trigger_redetection`.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            handler
+                .language_cache
+                .get(&root)
+                .is_some_and(|langs| langs.is_empty()),
+            "a watched repository's entry must be left to the watcher"
+        );
+    }
+
+    /// An entry younger than the refresh interval is served as it is, watched
+    /// or not.
+    #[test]
+    fn fresh_entry_in_an_unwatched_repository_is_not_redetected() {
+        let (_temp, root, handler) = unwatched_repo(Arc::new(Mutex::new(None)));
+        handler.language_cache.set(&root, Vec::new());
+
+        detect(&handler, &root, None).expect("fresh hit request");
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            handler
+                .language_cache
+                .get(&root)
+                .is_some_and(|langs| langs.is_empty()),
+            "an entry younger than the refresh interval must not be re-detected"
         );
     }
 
