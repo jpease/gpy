@@ -2,6 +2,7 @@
 //! fork the daemon, and wait for it to answer.
 
 use super::client::AgentClient;
+use super::launcher_fds::LauncherFds;
 use super::liveness::inspect_socket;
 use super::{SocketCheck, StartNotice, StartOutcome};
 use crate::Error;
@@ -162,14 +163,18 @@ impl StartupReport {
 /// An explicit double fork, so the original process outlives the daemon's
 /// startup and can wait for its readiness: the original waits holding
 /// `start_lock`; the intermediate `setsid`s and forks the daemon; the daemon
-/// pipes back its PID, `chdir`s to `/`, binds, then drops the inherited lock
-/// and closes the pipe ([`StartupHandoff`]).
+/// closes `launcher_fds`, pipes back its PID, `chdir`s to `/`, binds, then
+/// drops the inherited lock and closes the pipe ([`StartupHandoff`]).
 ///
 /// # Errors
 /// Returns an error if the pipe or fork fails, the daemon never reports its
 /// PID or reports an invalid one, or it fails or is not ready in time. The
 /// daemon process itself never returns: it exits after the agent stops.
-fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Result<u32> {
+fn fork_agent(
+    socket: &SocketPath,
+    start_lock: crate::fs_util::PathLock,
+    launcher_fds: LauncherFds,
+) -> Result<u32> {
     use std::io::Read;
 
     let (mut reader, writer) = std::io::pipe()
@@ -207,6 +212,7 @@ fn fork_agent(socket: &SocketPath, start_lock: crate::fs_util::PathLock) -> Resu
         Ok(ForkResult::Child) => {
             drop(reader);
             fork_daemon_from_intermediate();
+            launcher_fds.close();
             exit_daemon(
                 announce_daemon(start_lock, writer)
                     .and_then(|startup| run_daemon(startup, socket.clone())),
@@ -359,12 +365,14 @@ fn enter_daemon() -> Result<tokio::runtime::Runtime> {
 }
 
 /// Start the agent in background with race-free socket coordination. Progress
-/// and advisories go to `on_notice`; nothing is printed here.
+/// and advisories go to `on_notice`; nothing is printed here. The daemon
+/// closes `launcher_fds`; the calling process keeps them.
 ///
 /// # Errors
 /// Returns an error if socket operations, forking, or agent initialization fails.
 pub fn start_background_agent(
     socket: &SocketPath,
+    launcher_fds: LauncherFds,
     mut on_notice: impl FnMut(StartNotice),
 ) -> Result<StartOutcome> {
     let (enabled, source) = crate::config::loader::agent_enabled();
@@ -395,7 +403,7 @@ pub fn start_background_agent(
         }
     };
 
-    let pid = fork_agent(socket, start_lock)?;
+    let pid = fork_agent(socket, start_lock, launcher_fds)?;
     Ok(previous.map_or(StartOutcome::Started { pid }, |prior| {
         StartOutcome::Replaced {
             previous: prior,

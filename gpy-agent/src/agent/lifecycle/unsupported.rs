@@ -80,12 +80,25 @@ impl AgentClient {
     }
 }
 
+/// The launcher's descriptors, which no daemon can inherit on this platform.
+#[derive(Debug)]
+pub struct LauncherFds;
+
+impl LauncherFds {
+    /// Nothing to list on this platform.
+    #[must_use]
+    pub const fn capture() -> Self {
+        Self
+    }
+}
+
 /// Start the agent in background (native Windows: not supported).
 ///
 /// # Errors
 /// Always returns an error on this platform.
 pub fn start_background_agent(
     _socket: &SocketPath,
+    _launcher_fds: LauncherFds,
     _on_notice: impl FnMut(StartNotice),
 ) -> Result<StartOutcome> {
     Err(native_windows_unsupported())

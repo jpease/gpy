@@ -207,8 +207,9 @@ an agent already owns the socket, it leaves the socket alone and exits `1`.
 A socket `start` cannot connect to for a reason other than refusal (for example a
 permission error) is left alone and `start` fails with `could not verify whether
 the GPY agent … is running`.
-The daemon runs in `/`, so it never keeps the
-directory you started it from (or its volume) busy; a relative `--socket`,
+The daemon runs in `/` and closes the descriptors it was started with, so it
+never keeps the directory you started it from (or its volume) busy, and
+never holds a lock or pipe the starting script had open; a relative `--socket`,
 [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` or `GPY_DEBUG_LOG` still
 resolves against that directory.
 
