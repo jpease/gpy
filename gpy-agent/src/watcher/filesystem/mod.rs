@@ -402,11 +402,24 @@ impl FileSystemWatcher {
         }
 
         for path in &event.paths {
-            // Additive, not a fallback: the in-tree common dir path classifies
+            // Submodule/linked-worktree metadata lives in an external gitdir that
+            // `should_trigger_update` cannot attribute; use the registration map.
+            let external = registry.attribute_external_gitdir(path);
+            // Linked-worktree roots reading the shared metadata at `path`.
+            let dependents = registry.attribute_common_gitdir(path);
+
+            // Both additive, not fallbacks: the in-tree common dir path classifies
             // (and breaks) below, so a fallback arm would be unreachable.
-            Self::emit_common_gitdir_fanout(path, registry, callback_arc);
-            // Additive for the same reason; cannot double-emit with the above.
-            Self::emit_submodule_parent_fanout(path, registry, callback_arc);
+            Self::emit_submodule_parent_fanout(
+                path,
+                external.as_deref(),
+                &dependents,
+                registry,
+                callback_arc,
+            );
+            for repo in dependents {
+                callback_arc(PendingEvent::git(repo, path.clone()));
+            }
 
             if let Some(pending) = should_trigger_update(path, registry) {
                 if Self::is_unregistered_common_gitdir_wake(&pending.repo, path, registry) {
@@ -418,9 +431,7 @@ impl FileSystemWatcher {
                 break;
             }
 
-            // Submodule/linked-worktree metadata lives in an external gitdir that
-            // `should_trigger_update` cannot attribute; use the registration map.
-            if let Some(repo) = registry.attribute_external_gitdir(path) {
+            if let Some(repo) = external {
                 callback_arc(PendingEvent::git(repo, path.clone()));
                 break;
             }
@@ -503,39 +514,45 @@ impl FileSystemWatcher {
         !registry.root_is_registered(repo) && registry.is_under_registered_common_gitdir(path)
     }
 
-    /// Emit one Git event per linked-worktree root reading the shared metadata `path`.
-    fn emit_common_gitdir_fanout(
-        path: &Path,
-        registry: &WatchRegistry,
-        callback_arc: &Arc<PendingCallback>,
-    ) {
-        for repo in registry.attribute_common_gitdir(path) {
-            callback_arc(PendingEvent::git(repo, path.to_path_buf()));
-        }
-    }
-
     /// Emit one Git event per registered superproject whose gitlink may change via
     /// submodule metadata at `path`; no other arm reaches these. The path names
-    /// the superproject of a git directory under `.git/modules`; for a repository
-    /// with its own `.git`, the relation of the two roots does.
+    /// the superproject of a git directory under `.git/modules`. The relation of
+    /// the roots names those of every other repository whose status `path`
+    /// changes: one with its own `.git`, one whose git directory is elsewhere
+    /// (`external`, and `dependents` for a shared one), and the superprojects
+    /// just named.
     fn emit_submodule_parent_fanout(
         path: &Path,
+        external: Option<&Path>,
+        dependents: &[PathBuf],
         registry: &Arc<WatchRegistry>,
         callback_arc: &Arc<PendingCallback>,
     ) {
-        let owners = if let Some(root) = own_git_dir_root(path) {
-            submodule_links::owners_of_moved_repo(root, registry, callback_arc)
-        } else {
-            let parents = registry.attribute_submodule_parents(path);
-            if parents.is_empty() {
-                return;
+        let parents = registry.attribute_submodule_parents(path);
+        let changed = own_git_dir_root(path)
+            .into_iter()
+            .chain(external)
+            .chain(dependents.iter().chain(&parents).map(PathBuf::as_path));
+        let mut owners: Vec<(PathBuf, &Path)> = Vec::new();
+        for repo in changed {
+            for owner in submodule_links::owners_of_moved_repo(repo, registry, callback_arc) {
+                if !parents.contains(&owner) && !owners.iter().any(|(known, _)| *known == owner) {
+                    owners.push((owner, repo));
+                }
             }
-            // Callbacks must not run under the registry lock.
-            registry.filter_registered_roots(parents)
-        };
+        }
 
-        for repo in owners {
-            callback_arc(PendingEvent::git(repo, path.to_path_buf()));
+        // `path` may be an ordinary file to the owner, which would then scan
+        // that file alone; a `.git` entry gets a full scan.
+        for (owner, repo) in owners {
+            callback_arc(PendingEvent::git(owner, repo.join(".git")));
+        }
+        if parents.is_empty() {
+            return;
+        }
+        // Callbacks must not run under the registry lock.
+        for parent in registry.filter_registered_roots(parents) {
+            callback_arc(PendingEvent::git(parent, path.to_path_buf()));
         }
     }
 
@@ -628,8 +645,8 @@ impl FileSystemWatcher {
 
     /// Watched roots a rescan event affects: the one holding each directory it
     /// names and every one below it, since the OS may name a directory above
-    /// all of them, up to `/`. A pathless event (inotify `IN_Q_OVERFLOW`)
-    /// affects all roots.
+    /// all of them, up to `/`, and those whose git directory is elsewhere and
+    /// lies there. A pathless event (inotify `IN_Q_OVERFLOW`) affects all roots.
     fn affected_rescan_roots(event: &Event, registry: &WatchRegistry) -> Vec<PathBuf> {
         if event.paths.is_empty() {
             return registry.root_snapshot();
@@ -641,6 +658,7 @@ impl FileSystemWatcher {
             .filter_map(|path| attribute_repo(path, registry))
             .collect();
         roots.extend(registry.roots_below(&event.paths));
+        roots.extend(registry.roots_with_gitdir_in(&event.paths));
         roots.sort();
         roots.dedup();
         roots

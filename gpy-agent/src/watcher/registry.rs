@@ -361,6 +361,37 @@ impl WatchRegistry {
         attributed
     }
 
+    /// The working roots whose external or common git directory may have changed
+    /// somewhere in `dirs`: it lies in one of them or holds one. A directory
+    /// inside a common git directory counts only where metadata is shared.
+    pub(crate) fn roots_with_gitdir_in(&self, dirs: &[PathBuf]) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = self
+            .external_gitdirs
+            .read_or_recover()
+            .iter()
+            .filter(|(git_dir, _)| {
+                dirs.iter()
+                    .any(|dir| git_dir.starts_with(dir) || dir.starts_with(git_dir))
+            })
+            .map(|(_, git_root)| git_root.clone())
+            .collect();
+        roots.extend(
+            self.common_gitdirs
+                .read_or_recover()
+                .iter()
+                .filter(|(common_dir, _)| {
+                    dirs.iter().any(|dir| {
+                        common_dir.starts_with(dir)
+                            || dir
+                                .strip_prefix(common_dir)
+                                .is_ok_and(may_hold_shared_metadata)
+                    })
+                })
+                .flat_map(|(_, dependents)| dependents.iter().cloned()),
+        );
+        roots
+    }
+
     /// Whether `path` lies under any registered common git directory.
     pub(crate) fn is_under_registered_common_gitdir(&self, path: &Path) -> bool {
         self.common_gitdirs
@@ -549,6 +580,16 @@ pub(super) fn is_common_gitdir_significant_relative(relative: &Path) -> bool {
             relative.file_name().and_then(std::ffi::OsStr::to_str),
             Some("packed-refs" | "config")
         )
+}
+
+/// Whether `relative`, a path inside a common git directory that dropped events
+/// are reported for, is or may hold what
+/// [`is_common_gitdir_significant_relative`] names.
+fn may_hold_shared_metadata(relative: &Path) -> bool {
+    ["refs", "reftable", "info"]
+        .iter()
+        .any(|shared| relative.starts_with(shared))
+        || is_common_gitdir_significant_relative(relative)
 }
 
 /// Split `path` at its first `.git`/`modules` pair into `(super_root,

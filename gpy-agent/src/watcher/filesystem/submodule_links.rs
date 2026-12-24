@@ -11,7 +11,14 @@
 //! the superproject's `.git/modules`
 //! ([`WatchRegistry::attribute_submodule_parents`]). The same relation answers
 //! for it, watched or not: a repository nobody watches is linked to the watched
-//! ones above it when its git directory first changes.
+//! ones above it when its git directory first changes. It also answers for the
+//! superproject a `.git/modules` path names, whose own superproject shows the
+//! change in turn.
+//!
+//! A submodule whose git directory is elsewhere (`--separate-git-dir`, a linked
+//! worktree) is known by the registration of that directory, so only while it
+//! is watched. Unwatched, its git directory has no watch either, and only its
+//! `.git` file says where that is.
 //!
 //! A link is looked up when either repository is armed and again when the
 //! parent's index changes, the only file that can turn a path into a gitlink or
@@ -343,8 +350,8 @@ fn renew_links(registry: &Arc<WatchRegistry>, outdated: impl Fn(&Path, &Link) ->
     start_lookups(due, registry);
 }
 
-/// The watched repositories to refresh now because the git directory at the
-/// root of `child`, watched or not, changed: [`owners_to_refresh`], after
+/// The watched repositories to refresh now because the git directory of
+/// `child`, watched or not, changed: [`owners_to_refresh`], after
 /// linking `child` to the watched repositories above it. No git and no
 /// filesystem access; a new link is looked up in the background.
 pub(super) fn owners_of_moved_repo(
