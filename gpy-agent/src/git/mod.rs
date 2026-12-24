@@ -152,8 +152,12 @@ fn join_commondir_pointer(git_dir: &Path, contents: &str) -> Option<PathBuf> {
 }
 
 /// Fallback when `commondir` is unreadable: git's (unpromised) layout is
-/// `<common>/worktrees/<name>`.
+/// `<common>/worktrees/<name>`. The `gitdir` backlink distinguishes a linked
+/// worktree's admin directory from an ordinary repository named `worktrees`.
 fn common_dir_from_worktrees_layout(git_dir: &Path) -> Option<PathBuf> {
+    if !git_dir.join("gitdir").is_file() {
+        return None;
+    }
     let parent = git_dir.parent()?;
     if parent.file_name()? != "worktrees" {
         return None;
@@ -383,6 +387,32 @@ impl StatusAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn common_directory_requires_a_worktree_pointer() {
+        let dir = tempfile::TempDir::new().expect("temp directory");
+        let ordinary = dir.path().join("worktrees/.git");
+        fs::create_dir_all(&ordinary).expect("ordinary git directory");
+        assert_eq!(resolve_common_dir(&ordinary), None);
+
+        let bare_common = dir.path().join("main.git");
+        let linked = bare_common.join("worktrees/wt");
+        fs::create_dir_all(&linked).expect("linked admin directory");
+        fs::write(linked.join("gitdir"), "/unused/.git\n").expect("gitdir pointer");
+        assert_eq!(
+            resolve_common_dir(&linked),
+            Some(fs::canonicalize(&bare_common).expect("canonical common directory"))
+        );
+
+        let nested = ordinary.join("worktrees/wt");
+        fs::create_dir_all(&nested).expect("nested admin directory");
+        fs::write(nested.join("gitdir"), "/unused/.git\n").expect("gitdir pointer");
+        fs::write(nested.join("commondir"), "../..\n").expect("commondir pointer");
+        assert_eq!(
+            resolve_common_dir(&nested),
+            Some(fs::canonicalize(&ordinary).expect("canonical ordinary directory"))
+        );
+    }
 
     /// Payloads from older agents without stash/detached/rebase-progress
     /// fields must still deserialize with defaults.
