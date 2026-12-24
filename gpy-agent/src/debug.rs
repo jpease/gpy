@@ -69,11 +69,14 @@ fn ensure_parent(path: &Path) {
     let _ = builder.create(parent);
 }
 
-/// Append `line` to `path`, creating it and its directory; failures are ignored.
+/// Append `line` to `path`, creating it and its directory; failures are
+/// ignored. One `write` per line, newline included (`writeln!` makes two), so
+/// threads and processes logging at once never interleave.
 fn append_to(path: &Path, line: &str) {
     ensure_parent(path);
+    let record = format!("{line}\n");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{line}");
+        let _ = file.write_all(record.as_bytes());
     }
 }
 
@@ -109,18 +112,13 @@ const PROFILE_LOG_NAME: &str = "profile.log";
 /// Append one profiling line to `profile.log` in the cache
 /// root, rotated like the warning log. Not [`warn`]: that path dedups lines,
 /// holds them for the terminal and reads the log tail, none of which a
-/// timing record wants. One `write` per line, so shells running prompts at
-/// once never interleave.
+/// timing record wants.
 pub(crate) fn append_profile_line(line: &str) {
     let Some(path) = crate::paths::cache_root().map(|root| root.join(PROFILE_LOG_NAME)) else {
         return;
     };
     rotate_if_oversized(&path);
-    ensure_parent(&path);
-    let record = format!("{line}\n");
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = file.write_all(record.as_bytes());
-    }
+    append_to(&path, line);
 }
 
 /// Check if debug logging is enabled.
@@ -421,6 +419,37 @@ mod tests {
 
         let contents = fs::read_to_string(&path).expect("read log file");
         assert_eq!(contents, "[1] [test] first line\n[2] [test] second line\n");
+    }
+
+    /// The agent logs from several threads at once, each through its own
+    /// handle: a line must never have another one inside it or glued to it.
+    #[test]
+    fn concurrent_lines_stay_whole() {
+        const WRITERS: usize = 4;
+        const LINES: usize = 200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("debug.log");
+        let together = std::sync::Barrier::new(WRITERS);
+        let (log, barrier) = (path.as_path(), &together);
+
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..LINES {
+                        append_to(log, &format!("from {writer}"));
+                    }
+                });
+            }
+        });
+
+        let contents = fs::read_to_string(&path).expect("read log file");
+        let broken: Vec<&str> = contents
+            .lines()
+            .filter(|line| line.len() != "from 0".len())
+            .collect();
+        assert!(broken.is_empty(), "{} broken: {broken:?}", broken.len());
+        assert_eq!(contents.lines().count(), WRITERS * LINES);
     }
 
     #[test]
