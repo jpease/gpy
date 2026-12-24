@@ -213,7 +213,7 @@ __gpy_debug_trap() {
             # our own entry).
             local pc="${PROMPT_COMMAND-}"
             pc="${pc%%;*}"
-            pc="${pc%%$__gpy_nl*}"
+            pc="${pc%%"$__gpy_nl"*}"
             if [[ $BASH_COMMAND != "${pc% && :}" ]]; then
                 ((__gpy_cmd_count += 1))
                 __gpy_now_into __gpy_cmd_start
@@ -333,8 +333,8 @@ __gpy_keep_arm_last() {
     # has installed itself, __bp_interactive_mode from then on.
     for mark in __bp_trap_string= __bp_install __bp_interactive_mode; do
         if [[ $pc == *$'\n'"$mark"* ]]; then
-            tail="$mark${pc##*$__gpy_nl"$mark"}"
-            pc="${pc%$__gpy_nl"$tail"}"
+            tail="$mark${pc##*"$__gpy_nl$mark"}"
+            pc="${pc%"$__gpy_nl$tail"}"
             break
         elif [[ $pc == *"; $mark"* ]]; then
             tail="$mark${pc##*"; $mark"}"
@@ -356,8 +356,8 @@ __gpy_keep_arm_last() {
 __gpy_precmd_first_into() {
     local __gpy_pf_s="$1" __gpy_pf_h=$__gpy_hook __gpy_pf_lead="" __gpy_pf_t __gpy_pf_l __gpy_pf_r
     if [[ $__gpy_pf_s == __bp_precmd_invoke_cmd*$'\n'* ]]; then
-        __gpy_pf_lead="${__gpy_pf_s%%$__gpy_nl*}$__gpy_nl"
-        __gpy_pf_s="${__gpy_pf_s#*$__gpy_nl}"
+        __gpy_pf_lead="${__gpy_pf_s%%"$__gpy_nl"*}$__gpy_nl"
+        __gpy_pf_s="${__gpy_pf_s#*"$__gpy_nl"}"
     fi
     if [[ $__gpy_pf_s == "$__gpy_debug_oneshot; "* ]]; then
         __gpy_pf_lead="$__gpy_pf_lead$__gpy_debug_oneshot; "

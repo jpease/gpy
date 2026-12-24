@@ -26,7 +26,7 @@ source "$ROOT/bash/gpy.bash"
 shown() {
     local out
     out="$(PS1="@@B@@$1@@E@@" BASH_SILENCE_DEPRECATION_WARNING=1 \
-        "$BASH" --noprofile --norc ${2-} -i </dev/null 2>&1 >/dev/null)"
+        "$BASH" --noprofile --norc ${2:+"$2"} -i </dev/null 2>&1 >/dev/null)"
     out="${out#*@@B@@}"
     out="${out%%@@E@@*}"
     printf '%s' "$out" | python3 -c 'import re,sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;]*m", "", sys.stdin.read()))'
