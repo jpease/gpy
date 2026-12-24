@@ -11,6 +11,13 @@ Standard library only. A session lives in a directory:
     control      a FIFO; bytes written here go to the program's stdin
     pid          the driver's PID (the program's parent)
     exit         written when the program exits, holding its wait status
+    driver.log   the driver's own errors; a failing `wait-for` prints them
+
+The driver holds none of its caller's file descriptors, so a reader of the
+caller's output is never left waiting on a session. If the process that ran
+`start` dies without `stop`, the driver ends the program (SIGHUP, then
+SIGKILL) and exits: run `start` from the shell that uses the session, not from
+a subshell that ends before the session does.
 
 Subcommands:
 
@@ -61,7 +68,33 @@ def paths(directory):
     return {
         name: os.path.join(directory, name)
         for name in ("transcript", "control", "pid", "exit")
-    } | {"times": os.path.join(directory, "transcript.times")}
+    } | {
+        "times": os.path.join(directory, "transcript.times"),
+        "log": os.path.join(directory, "driver.log"),
+    }
+
+
+def is_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # another user's process (a container's PID 1), but running
+    return True
+
+
+def detach_descriptors(log):
+    """Replace stdin and stdout with /dev/null and stderr with `log`, and close
+    every other descriptor the caller passed down."""
+    null = os.open(os.devnull, os.O_RDWR)
+    errors = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.dup2(errors, 2)
+    # Up to the highest one open: walking to SC_OPEN_MAX (a million on some
+    # Macs) delays the transcript a test polls for.
+    os.closerange(3, max(map(int, os.listdir("/dev/fd"))) + 1)
 
 
 def record_chunk(transcript, times, chunk, end):
@@ -81,6 +114,7 @@ def start(directory, command):
             os.unlink(stale)
     if not os.path.exists(p["control"]):
         os.mkfifo(p["control"])
+    caller = os.getppid()
 
     # Double fork so the caller's shell never waits on the driver.
     if os.fork():
@@ -89,6 +123,7 @@ def start(directory, command):
     if os.fork():
         os._exit(0)
 
+    detach_descriptors(p["log"])
     with open(p["pid"], "w") as f:
         f.write(str(os.getpid()))
     transcript = open(p["transcript"], "ab", buffering=0)
@@ -106,6 +141,7 @@ def start(directory, command):
 
     signal.signal(signal.SIGTERM, stop_child)
     status = None
+    kill_at = None  # set once the caller is gone
     while status is None:
         try:
             ready, _, _ = select.select([master, control], [], [], 0.5)
@@ -132,6 +168,12 @@ def start(directory, command):
         done, code = os.waitpid(pid, os.WNOHANG)
         if done:
             status = code
+        elif kill_at is None:
+            if not is_alive(caller):
+                stop_child()
+                kill_at = time.monotonic() + 1
+        elif time.monotonic() >= kill_at:
+            os.kill(pid, signal.SIGKILL)  # it ignored the hang-up
     # Drain whatever the program wrote before it exited.
     while True:
         try:
@@ -166,12 +208,16 @@ def send(directory, text):
     return 0
 
 
-def read_transcript(directory):
+def read_file(path):
     try:
-        with open(paths(directory)["transcript"], "rb") as f:
+        with open(path, "rb") as f:
             return f.read()
     except FileNotFoundError:
         return b""
+
+
+def read_transcript(directory):
+    return read_file(paths(directory)["transcript"])
 
 
 def wait_for(directory, pattern, timeout, offset):
@@ -188,6 +234,9 @@ def wait_for(directory, pattern, timeout, offset):
                 "pty_session: no match for %r after %ss (from offset %d); transcript tail:\n%s\n"
                 % (pattern, timeout, offset, tail)
             )
+            errors = read_file(paths(directory)["log"]).decode("utf-8", "replace")
+            if errors:
+                sys.stderr.write("pty_session: driver errors:\n%s" % errors)
             return 1
         time.sleep(0.05)
 
@@ -236,9 +285,7 @@ def stop(directory):
             return 0
         for _ in range(20):
             time.sleep(0.05)
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+            if not is_alive(pid):
                 return 0
     return 0
 
