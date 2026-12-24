@@ -43,7 +43,7 @@ fn prompt_after(shell: &Shell, dir: &Path, before: &str, agent: &str) -> Command
 #[serial]
 fn deleted_directory_still_shows_its_path() {
     let (shell, gone) = shell_with_gone();
-    let run = Shell::run(&mut prompt_after(&shell, &gone, r#"rmdir "$PWD""#, "0"));
+    let run = Shell::run(&mut prompt_after(&shell, &gone, r#"rm -r "$PWD""#, "0"));
     assert!(run.stdout.contains("gone"), "{:?}", run.stdout);
 }
 
@@ -56,7 +56,7 @@ fn deleted_and_recreated_directory_still_shows_its_path() {
     let run = Shell::run(&mut prompt_after(
         &shell,
         &gone,
-        r#"rmdir "$PWD" && mkdir "$PWD""#,
+        r#"rm -r "$PWD" && mkdir "$PWD""#,
         "0",
     ));
     assert!(run.stdout.contains("gone"), "{:?}", run.stdout);
@@ -69,7 +69,7 @@ fn deleted_and_recreated_directory_still_shows_its_path() {
 fn deleted_directory_without_a_usable_pwd_still_draws() {
     for pwd in ["unset PWD", "PWD=relative/gone"] {
         let (shell, gone) = shell_with_gone();
-        let before = format!(r#"rmdir "$PWD" && {pwd} && export PWD"#);
+        let before = format!(r#"rm -r "$PWD" && {pwd} && export PWD"#);
         let run = Shell::run(&mut prompt_after(&shell, &gone, &before, "0"));
         assert!(!run.stdout.is_empty(), "{pwd}: a prompt is drawn");
         assert!(!run.stdout.contains("gone"), "{pwd}: {:?}", run.stdout);
@@ -108,9 +108,10 @@ fn deleted_directory_is_not_reported_until_it_is_live_again() {
     shell.prompt(&gone, &[]);
     assert_eq!(agent.ops(), registered, "control: registered in gone");
 
-    Shell::run(&mut prompt_after(&shell, &gone, r#"rmdir "$PWD""#, "1"));
+    // `rm -r`: a coverage build of the prompt above left a profile in it.
+    Shell::run(&mut prompt_after(&shell, &gone, r#"rm -r "$PWD""#, "1"));
     std::fs::create_dir_all(&gone).expect("mkdir gone again");
-    Shell::run(&mut prompt_after(&shell, &gone, r#"rmdir "$PWD""#, "1"));
+    Shell::run(&mut prompt_after(&shell, &gone, r#"rm -r "$PWD""#, "1"));
     assert_eq!(agent.ops(), registered, "a removed directory sends nothing");
 
     std::fs::create_dir_all(&gone).expect("mkdir gone again");
