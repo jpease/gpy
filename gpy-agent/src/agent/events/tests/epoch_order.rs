@@ -57,6 +57,7 @@ fn a_refresh_publishing_after_a_newer_scan_leaves_the_newer_status() {
     let cached = CachedStatus {
         status: &scanned,
         newest: &newest,
+        as_of: None,
     };
     ctx.instant_cache
         .publish_git(

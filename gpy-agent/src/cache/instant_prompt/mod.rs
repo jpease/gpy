@@ -238,6 +238,7 @@ impl InstantPromptCache {
         let rendering = GitRendering {
             generation: None,
             newest: None,
+            as_of: None,
             ci: self.ci.shown(path),
             config,
             theme,
@@ -294,9 +295,21 @@ impl InstantPromptCache {
     /// needs waking.
     #[must_use]
     pub fn touch_git(&self, path: &Path, prev_bg: Option<&str>) -> bool {
+        self.visit_git(path, prev_bg, Some(SystemTime::now()))
+    }
+
+    /// [`Self::touch_git`] without refreshing any mtime: for a request
+    /// answered from a status nothing has confirmed since its scan. An entry
+    /// it finds stale stays stale, so shells keep asking until a scan runs.
+    #[must_use]
+    pub(crate) fn holds_git(&self, path: &Path, prev_bg: Option<&str>) -> bool {
+        self.visit_git(path, prev_bg, None)
+    }
+
+    /// The files of [`Self::touch_git`], each given `mtime` if there is one.
+    fn visit_git(&self, path: &Path, prev_bg: Option<&str>, mtime: Option<SystemTime>) -> bool {
         let key = path_to_cache_key(&find_project_root(path));
         let contexts = self.known_contexts(&key, prev_bg);
-        let now = SystemTime::now();
 
         // Held for the whole call, as in `write_cache_file` and `remove_git`.
         let mut cache = self.last_written.lock_or_recover();
@@ -311,7 +324,7 @@ impl InstantPromptCache {
                 token: NO_PREV_BG_TOKEN,
                 dialect,
             };
-            if !self.touch_cache_file(&mut cache, &bg_name, now) {
+            if !self.visit_cache_file(&mut cache, &bg_name, mtime) {
                 return false;
             }
         }
@@ -329,7 +342,7 @@ impl InstantPromptCache {
                         token: &token,
                         dialect,
                     };
-                    if !self.touch_cache_file(&mut cache, &name, now) {
+                    if !self.visit_cache_file(&mut cache, &name, mtime) {
                         return false;
                     }
                 }
@@ -339,28 +352,29 @@ impl InstantPromptCache {
         true
     }
 
-    /// Set `name`'s mtime to `now` and bump its record's tick; `false` when
-    /// the file cannot be opened or stamped (a missing file is the usual cause).
-    fn touch_cache_file(
+    /// Set `name`'s mtime to `mtime`, if any, and bump its record's tick;
+    /// `false` when the file cannot be opened or stamped (a missing file is
+    /// the usual cause).
+    fn visit_cache_file(
         &self,
         cache: &mut LastWritten,
         name: &CacheFileName<'_>,
-        now: SystemTime,
+        mtime: Option<SystemTime>,
     ) -> bool {
         let tail = name.tail();
         let (dir, file_name) = cache_file_parts(&self.cache_dir, name.key, &tail);
-        let touched = std::fs::set_times(
-            dir.join(file_name),
-            std::fs::FileTimes::new().set_modified(now),
-        )
-        .is_ok();
-        if touched {
+        let file = dir.join(file_name);
+        let visited = mtime.map_or_else(
+            || file.is_file(),
+            |at| std::fs::set_times(&file, std::fs::FileTimes::new().set_modified(at)).is_ok(),
+        );
+        if visited {
             let tick = cache.next_tick();
             if let Some(written) = cache.entries.get_mut(&format!("{}.{tail}", name.key)) {
                 written.tick = tick;
             }
         }
-        touched
+        visited
     }
 
     /// Write every language variant, dialect and known `prev_bg` context;
@@ -582,7 +596,8 @@ impl InstantPromptCache {
     /// written. A write `gate` refuses is skipped: one rendered in another
     /// render epoch than the current one, or from a git status the status
     /// cache no longer holds ([`WriteGate`]). The record notes the epoch the
-    /// content was written or confirmed in.
+    /// content was written or confirmed in. The file's mtime is when its git
+    /// status was last known to be current ([`CachedStatus::as_of`]), else now.
     /// # Errors
     /// Returns an error if the cache file cannot be written.
     fn write_cache_file(
@@ -609,15 +624,18 @@ impl InstantPromptCache {
         if gate.is_some_and(|checks| !checks.admits(generation)) {
             return Ok(false);
         }
+        let as_of = gate
+            .and_then(|checks| checks.status)
+            .and_then(|cached| cached.as_of);
         if cache
             .entries
             .get(&map_key)
             .is_some_and(|written| written.content == content)
         {
-            // Unchanged: bump mtime for the shells' TTL; a vanished file is rewritten.
+            // Unchanged: set the mtime for the shells' TTL; a vanished file is rewritten.
             match std::fs::set_times(
                 &cache_file,
-                std::fs::FileTimes::new().set_modified(SystemTime::now()),
+                std::fs::FileTimes::new().set_modified(as_of.unwrap_or_else(SystemTime::now)),
             ) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(()) | Err(_) => {
@@ -640,6 +658,10 @@ impl InstantPromptCache {
                 write_atomic(&dir, &file_name, content)?;
             }
             result => result?,
+        }
+        if let Some(at) = as_of {
+            // Best-effort: at worst the entry looks current for one TTL.
+            let _ = std::fs::set_times(&cache_file, std::fs::FileTimes::new().set_modified(at));
         }
 
         let tick = cache.next_tick();

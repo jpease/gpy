@@ -601,6 +601,7 @@ pub(super) fn rerender_git(
     let cached = CachedStatus {
         status,
         newest: &newest,
+        as_of: ctx.cache.unwatched_as_of(key),
     };
     // prev_bg for git under the new theme: the directory segment drawn before it.
     for prev_bg in [None, Some(theme.segments.directory.bg_color.as_str())] {

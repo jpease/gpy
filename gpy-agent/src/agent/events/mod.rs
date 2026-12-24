@@ -667,6 +667,7 @@ fn write_status_caches(
         CachedStatus {
             status,
             newest: &newest,
+            as_of: None,
         },
         config,
         &ctx.theme_manager,

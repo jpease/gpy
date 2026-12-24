@@ -68,6 +68,43 @@ fn theme_change_regenerates_git_caches_for_active_path() {
     );
 }
 
+/// With nothing watching the repository, a reload draws the last status in
+/// the new theme but does not pass it off as current: its entries keep the
+/// age of the scan, so the next prompt still asks for a new one (#332).
+#[test]
+fn theme_change_keeps_the_age_of_an_unwatched_status() {
+    use crate::git::RepositoryState;
+    use std::time::{Duration, SystemTime};
+    const AGE: Duration = Duration::from_mins(10);
+
+    let (_tmp, repo) = create_temp_repo();
+    let cache_tmp = tempdir().expect("cache dir");
+    let ctx = make_hermetic_ctx(cache_tmp.path());
+    ctx.registry.register(4321, Some(repo.clone()));
+    let clean = status(0, RepositoryState::Clean);
+    ctx.cache
+        .apply_unwatched_full_scan(&repo, Instant::now(), clean, HashMap::new())
+        .expect("the scan is cached");
+    ctx.cache.age_entry_for_test(&repo, AGE, AGE);
+
+    regenerate_instant_caches_for_theme_change(
+        &ctx,
+        &Config::default(),
+        LanguageRefreshMode::CachedOnly,
+    );
+
+    let half_age_ago = SystemTime::now().checked_sub(AGE / 2).expect("minutes ago");
+    let names = cache_file_names(cache_tmp.path());
+    assert!(!names.is_empty(), "control: the entries are rendered");
+    for name in names {
+        let modified = fs::metadata(cache_tmp.path().join(&name)).and_then(|meta| meta.modified());
+        assert!(
+            modified.expect("mtime") < half_age_ago,
+            "{name} is as old as its scan"
+        );
+    }
+}
+
 /// A repo cached before it was skipped must not get its git cache republished on reload.
 #[test]
 fn theme_change_does_not_publish_git_caches_for_skipped_repo() {

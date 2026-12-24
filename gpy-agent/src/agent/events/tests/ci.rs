@@ -320,6 +320,7 @@ fn a_result_landing_during_a_theme_rerender_is_not_put_back() {
             CachedStatus {
                 status: &status,
                 newest: &newest,
+                as_of: None,
             },
             &setup.config,
             &setup.ctx.theme_manager.get(),
