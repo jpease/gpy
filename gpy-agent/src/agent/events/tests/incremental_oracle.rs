@@ -231,7 +231,7 @@ fn incremental_refresh_matches_full_git_status_oracle() {
 }
 
 /// Parent repo with a committed submodule `sub`; the first `TempDir` must outlive use.
-fn repo_with_submodule() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+pub(super) fn repo_with_submodule() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
     let (source_tmp, source) = create_temp_repo();
     fs::write(source.join("s.txt"), "s\n").expect("write s.txt");
     commit_all(&source);

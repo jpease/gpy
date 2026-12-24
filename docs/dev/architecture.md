@@ -48,7 +48,7 @@ GPY is a **two-process system** for fast, live-updating shell prompts across Fis
 - Runs as a background daemon (`gpy-agent start`)
 - Serves IPC requests over a Unix domain socket
 - Watches the filesystem for git changes and keeps the instant prompt cache fresh
-- Sends SIGURG to registered shells when a rendered cache entry changed
+- Sends SIGURG to the shells a changed cache entry is drawn in ([which shells](#live-updates-across-shells))
 
 ### Request/Response Flow
 
@@ -164,7 +164,7 @@ Debouncer waits 100ms (coalesce rapid changes)
       ↓
 Agent runs git status, updates cache
       ↓
-Agent sends SIGURG to all registered shell PIDs in that repo
+Agent sends SIGURG to the registered shells whose own repository that is
       ↓
 Terminal B (Zsh/Fish): the handler re-runs gpy prompt and repaints
 ```
@@ -172,6 +172,10 @@ Terminal B (Zsh/Fish): the handler re-runs gpy prompt and repaints
 **Terminal A gets two updates**:
 1. Immediate: Prompt renders after command (shows stale cache)
 2. Async: ~200ms later, receives SIGURG and updates to fresh status
+
+**Which shells ring**: a change of a repository rings the shells whose nearest enclosing worktree it is. A shell in a repository nested in it, in a linked worktree of it or in a directory above it is not rung, and does not count as its subscriber: `ClientDirectory::has_subscriber`, which decides whether a watcher event is scanned and whether CI is asked, uses the same rule. A superproject's shell still rings when a submodule changes, because the watcher sends the superproject an event of its own. Outside a worktree (a plain directory, a bare repository) a shell rings for a change at or above its directory. A shell registered without a directory rings for everything.
+
+The registry resolves a shell's repository when the shell registers or reports its directory, not per event. A repository created around a shell rings it from its first scan. One deleted around it rings it from the refresh that finds the root is no longer a repository, whatever git would report there from a repository above. The prompt that follows reports the directory again, which moves the shell and its watch.
 
 ### Testing Multi-Shell Compatibility
 
@@ -506,7 +510,7 @@ DebouncedEvent → callback
 agent::events::handle_file_event():
   - Check if cache is fresh (cooldown window)
   - If stale: run git status, update cache
-  - Ring registered clients with SIGURG only if the agent's rendered cache output changed
+  - Ring the repository's own shells with SIGURG only if the agent's rendered cache output changed
   ↓
 Shells receive SIGURG (no flag file)
   ↓

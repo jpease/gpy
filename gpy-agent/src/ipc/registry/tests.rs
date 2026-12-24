@@ -1,12 +1,14 @@
 #[cfg(unix)]
 use super::IDENTITY_TRUST;
-use super::{ClientDirectory, ClientInfo, PidIdentity};
+use super::{ClientDirectory, ClientInfo, PidIdentity, Workspace};
 use crate::sync_ext::MutexExt;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 impl ClientDirectory {
@@ -15,7 +17,8 @@ impl ClientDirectory {
         self.inner
             .lock_or_recover()
             .get(&pid)
-            .and_then(|info| info.cwd.clone())
+            .and_then(|info| info.workspace.as_ref())
+            .map(|workspace| workspace.cwd.clone())
     }
 
     /// Registered PIDs.
@@ -35,7 +38,7 @@ impl ClientDirectory {
         self.inner.lock_or_recover().insert(
             pid,
             ClientInfo {
-                cwd,
+                workspace: cwd.map(Workspace::resolve),
                 started_at,
                 verified_at: None,
             },
@@ -74,6 +77,22 @@ impl ClientDirectory {
         };
         directory.register(std::process::id(), None);
         (directory, rings)
+    }
+
+    /// An empty directory whose doorbell records the PIDs it rings instead of
+    /// signalling, so tests can register made-up ones.
+    #[cfg(unix)]
+    pub(crate) fn recording_rings() -> (Self, Arc<Mutex<BTreeSet<u32>>>) {
+        let rung = Arc::new(Mutex::new(BTreeSet::new()));
+        let recorder = Arc::clone(&rung);
+        let directory = Self {
+            doorbell: Box::new(move |pid| {
+                recorder.lock_or_recover().insert(pid);
+                Ok(())
+            }),
+            ..Self::new()
+        };
+        (directory, rung)
     }
 }
 
@@ -331,7 +350,7 @@ fn prune_dead_clients_keeps_live_pid_without_recorded_start_time() {
 
 #[test]
 #[cfg(unix)]
-/// `paths_related` assumes canonical inputs, so symlinked cwds are canonicalized at registration.
+/// Notify targets are canonical, so symlinked cwds are canonicalized at registration.
 fn register_canonicalizes_symlinked_cwd() {
     use std::fs;
 
@@ -354,7 +373,7 @@ fn register_canonicalizes_symlinked_cwd() {
         "register must store the canonical cwd, not the raw symlink path"
     );
     assert!(
-        ClientDirectory::paths_related(&stored, &canonical),
+        directory.has_subscriber(&canonical),
         "a canonical notify target for the real dir must match the stored cwd"
     );
 

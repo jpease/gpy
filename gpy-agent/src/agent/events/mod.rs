@@ -337,6 +337,14 @@ struct RepoRefresh {
     cache_write: CacheWriteOutcome,
 }
 
+impl RepoRefresh {
+    /// No status, and no write attempted.
+    const NOTHING: Self = Self {
+        status: None,
+        cache_write: CacheWriteOutcome::NotAttempted,
+    };
+}
+
 /// Recompute a repo's git status, refresh caches, and notify clients when the
 /// status changed or a cache write recovered. A `Failed` write suppresses the
 /// repaint (the shell would re-read a stale file); the next refresh retries.
@@ -473,28 +481,23 @@ fn try_incremental_update_with<B: GitBackend>(
     config: &Config,
     changed: &[PathBuf],
 ) -> RepoRefresh {
-    let not_attempted = RepoRefresh {
-        status: None,
-        cache_write: CacheWriteOutcome::NotAttempted,
-    };
-
     let mut relative_paths: Vec<PathBuf> = Vec::with_capacity(changed.len());
     for path in changed {
         let Some(relative) = incremental_relative_path(path, git_root) else {
-            return not_attempted;
+            return RepoRefresh::NOTHING;
         };
         let scan_path = nested_worktree_root(relative, git_root);
         // Index may use another Unicode normalization (NFC vs NFD on macOS),
         // so the pathspec could match nothing; fall back to a full scan.
         if !scan_path.to_str().is_some_and(str::is_ascii) {
-            return not_attempted;
+            return RepoRefresh::NOTHING;
         }
         if !relative_paths.contains(&scan_path) {
             relative_paths.push(scan_path);
         }
     }
     if relative_paths.is_empty() {
-        return not_attempted;
+        return RepoRefresh::NOTHING;
     }
 
     match backend.pathspec_status(
@@ -509,7 +512,7 @@ fn try_incremental_update_with<B: GitBackend>(
                 &scan.files,
                 scan.ignore_case,
             ) else {
-                return not_attempted;
+                return RepoRefresh::NOTHING;
             };
             debug_log!(
                 "agent",
@@ -525,7 +528,7 @@ fn try_incremental_update_with<B: GitBackend>(
         }
         Err(e) => {
             debug_log!("agent", "Incremental check failed: {}", e);
-            not_attempted
+            RepoRefresh::NOTHING
         }
     }
 }
@@ -549,6 +552,10 @@ fn refresh_repo_status_with<B: GitBackend>(
     config: &Config,
     paths_hint: Option<&[PathBuf]>,
 ) -> RepoRefresh {
+    // Git would answer here with the status of a repository above, if any.
+    if !crate::git::is_repo_root(git_root) {
+        return repository_gone(ctx, git_root);
+    }
     if let Some(paths) = paths_hint
         && !paths.is_empty()
     {
@@ -590,10 +597,7 @@ fn refresh_repo_status_with<B: GitBackend>(
             else {
                 // Invalidated while scanning: this scan predates the change,
                 // so publish nothing; the next request or event rescans.
-                return RepoRefresh {
-                    status: None,
-                    cache_write: CacheWriteOutcome::NotAttempted,
-                };
+                return RepoRefresh::NOTHING;
             };
             ctx.language_cache.note_head(git_root, scan.head.as_deref());
             let cache_write = write_status_caches(ctx, git_root, config, &status);
@@ -603,19 +607,7 @@ fn refresh_repo_status_with<B: GitBackend>(
                 cache_write,
             }
         }
-        Ok(None) => {
-            debug_log!(
-                "agent",
-                "Repository state unavailable for: {}",
-                git_root.display()
-            );
-            // No longer a repository: nothing about the old status is true.
-            ctx.cache.invalidate_canonical(git_root);
-            RepoRefresh {
-                status: None,
-                cache_write: CacheWriteOutcome::NotAttempted,
-            }
-        }
+        Ok(None) => repository_gone(ctx, git_root),
         Err(error) => {
             debug_log!(
                 "agent",
@@ -628,15 +620,23 @@ fn refresh_repo_status_with<B: GitBackend>(
     }
 }
 
+/// `git_root` is no longer a repository: nothing about the old status is true.
+fn repository_gone(ctx: &AgentContext, git_root: &Path) -> RepoRefresh {
+    debug_log!(
+        "agent",
+        "Repository state unavailable for: {}",
+        git_root.display()
+    );
+    ctx.cache.invalidate_canonical(git_root);
+    RepoRefresh::NOTHING
+}
+
 /// After a failed full scan, serve and publish the cached status with its
 /// upstream counts marked unknown (`↑?`) instead of leaving a stale segment
 /// that looks current. Without a cached status nothing is invented.
 fn publish_stale_status(ctx: &AgentContext, git_root: &Path, config: &Config) -> RepoRefresh {
     let Some(stale) = ctx.cache.mark_stale_error(git_root, None) else {
-        return RepoRefresh {
-            status: None,
-            cache_write: CacheWriteOutcome::NotAttempted,
-        };
+        return RepoRefresh::NOTHING;
     };
     let cache_write = write_status_caches(ctx, git_root, config, &stale);
     RepoRefresh {

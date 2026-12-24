@@ -76,6 +76,15 @@ pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
     find_worktree_root(path).or_else(|| find_repo_root_bare_and_relative_aware(path))
 }
 
+/// Whether canonical `root`, once resolved as a repository root, still is one:
+/// it holds a `.git` entry (one stat) or is a bare repository. A stat that
+/// fails for another reason (permissions, a stalled mount) proves nothing, so
+/// the scan that follows decides.
+#[must_use]
+pub(crate) fn is_repo_root(root: &Path) -> bool {
+    root.join(".git").try_exists().unwrap_or(true) || is_bare_repo_dir(root)
+}
+
 /// Resolve `target` against `base` unless absolute. No filesystem access.
 #[must_use]
 pub(crate) fn resolve_relative_to(base: &Path, target: &Path) -> PathBuf {
