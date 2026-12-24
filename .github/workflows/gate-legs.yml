@@ -57,7 +57,12 @@ jobs:
       - name: Install shells and shell-suite prerequisites
         uses: ./.github/actions/install-shells
 
+      # The gate's one release build. macOS builds release-dist for the check
+      # below; Linux stays on release, whose dependencies pr-gate.yml's perf
+      # job restores from the cache main saves.
       - name: Rust toolchain gate
+        env:
+          GPY_GATE_RELEASE_PROFILE: ${{ runner.os == 'macOS' && 'release-dist' || 'release' }}
         run: just check-rust
 
       # dyld loads every linked framework at exec, so one a dependency pulls
@@ -65,9 +70,7 @@ jobs:
       # Only a fat-LTO build drops dead references, hence release-dist.
       - name: Check gpy links only libSystem (macOS)
         if: runner.os == 'macOS'
-        run: |
-          cargo build --locked --profile release-dist --bin gpy --manifest-path gpy-agent/Cargo.toml
-          ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
+        run: ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
 
   shell:
     name: Shell gate (${{ matrix.os }}, ${{ matrix.parts }})

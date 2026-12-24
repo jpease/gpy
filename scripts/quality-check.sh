@@ -359,6 +359,13 @@ run_rust_deep_checks() {
     run_check "Unused dependencies" "with_tool cargo-machete cargo machete --with-metadata" || true
 }
 
+# The gate's release build, of both binaries. CI's macOS leg sets
+# GPY_GATE_RELEASE_PROFILE=release-dist, so that one build also feeds its
+# libSystem check.
+run_release_build() {
+    run_check "Release build" "cargo build --locked --profile \"\${GPY_GATE_RELEASE_PROFILE:-release}\"" || true
+}
+
 finish_report() {
     echo
     echo "$1 summary: $CHECKS_PASSED passed, $CHECKS_FAILED failed"
@@ -384,7 +391,7 @@ main() {
     # The release build is the slowest leg; --rust-only (and CI) always
     # runs it, the local full gate only under CI or GPY_GATE_RELEASE=1.
     if [[ -n "${CI:-}" || -n "${GPY_GATE_RELEASE:-}" ]]; then
-        run_check "Release build" "cargo build --release" || true
+        run_release_build
     else
         warn "skipping release build (set GPY_GATE_RELEASE=1 to run it)"
     fi
@@ -415,6 +422,9 @@ cargo-audit and cargo-deny. The repo part also needs yq (mikefarah, >= 4.52.4).
 A missing fish_indent, shellcheck or cargo-machete (and, under --rust-only,
 cargo-audit or cargo-deny) is skipped locally and fails under CI or when
 GPY_GATE_STRICT=1 is set (\`just check\` sets it).
+
+GPY_GATE_RELEASE_PROFILE names the Cargo profile of the release build
+(default: release).
 EOF
 }
 
@@ -463,7 +473,7 @@ case "${1:-}" in
         pushd gpy-agent >/dev/null
         run_rust_lint_and_tests --no-fail-fast
         run_rust_deep_checks
-        run_check "Release build" "cargo build --release" || true
+        run_release_build
         popd >/dev/null
         finish_report "Rust"
         ;;

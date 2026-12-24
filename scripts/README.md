@@ -37,7 +37,10 @@ It checks:
   the second without the `test-support` and `heap-profile` features),
   nextest, doc tests, `cargo audit`, `cargo deny`, `cargo machete` and a release
   build (always with `--rust-only`; with the full gate only under CI or
-  `GPY_GATE_RELEASE=1`).
+  `GPY_GATE_RELEASE=1`). The build covers `gpy` and `gpy-agent` with
+  `--locked`, in the Cargo profile `GPY_GATE_RELEASE_PROFILE` names (default
+  `release`; the CI macOS leg sets `release-dist` and checks that build's
+  `gpy` with `check-macos-dylibs.sh`).
 
 Required: the pinned Rust toolchain with clippy and rustfmt, `cargo-nextest`,
 `fish`, `zsh` (for the `zsh` part), `cargo-audit`, `cargo-deny` and, for the
