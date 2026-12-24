@@ -46,7 +46,14 @@ its superproject. A change to only the submodule's refs or index, such as
 submodule. The agent reads the relation from the superproject's index: when
 either is first watched, when that index changes, and after dropped file events. A
 submodule of a submodule reaches the outermost prompt only while a shell is also open
-in the one between them.
+in the one between them. The exception is a change to the refs or index of one whose
+git directory lies in the `.git/modules` of a repository above it, as
+`git submodule add` puts it.
+
+A submodule whose git directory is somewhere else, made with
+`git clone --separate-git-dir` or checked out as a linked worktree, needs a shell open
+in it for a change to its refs or index to count. Without one the agent does not watch
+that directory, and the superproject shows the change at its next rescan.
 
 **Recreated repositories.** A repository deleted and created again at the same path is
 watched as soon as a shell enters it, and within about a minute for shells already
