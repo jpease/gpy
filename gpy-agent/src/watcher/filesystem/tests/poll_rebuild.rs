@@ -251,6 +251,35 @@ fn poll_backend_rebuilds_its_expansion_after_dropped_events() {
     assert!(armed, "dropped events must rebuild the expansion");
 }
 
+/// A registered reload path is polled whatever the ignore rules say, when it
+/// is armed and when a rule change rebuilds the expansion.
+#[test]
+fn poll_backend_never_prunes_a_reload_path_for_ignore_rules() {
+    let poll = PollRepo::forced_poll(POLL_INTERVAL);
+    let palettes = poll.root.join("gpy").join("palettes");
+    let out = poll.root.join("out");
+    std::fs::create_dir_all(&palettes).expect("create gpy/palettes");
+    std::fs::create_dir_all(&out).expect("create out");
+    let gitignore = poll.root.join(".gitignore");
+    std::fs::write(&gitignore, "gpy/\n").expect("write .gitignore");
+    let _spellings = poll
+        .watcher
+        .registry
+        .register_reload_path(&poll.root.join("gpy"), crate::watcher::ReloadKind::Config);
+    poll.watcher.watch(&poll.root).expect("watch repo");
+    let armed_at_first = armed_dirs(&poll.watcher).contains(&palettes);
+
+    // `out` leaving shows that the rebuild for the new rules has run.
+    let rebuilt = rewrite_until(&gitignore, "*\n", || {
+        !armed_dirs(&poll.watcher).contains(&out)
+    });
+    let kept = armed_dirs(&poll.watcher).contains(&palettes);
+
+    assert!(armed_at_first, "an ignored reload path must be armed");
+    assert!(rebuilt, "the rule change must rebuild the expansion");
+    assert!(kept, "the rebuild must keep the reload path");
+}
+
 /// What joins a submodule's expansion changed unseen for its superproject's
 /// gitlink too.
 #[test]

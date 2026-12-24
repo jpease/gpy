@@ -18,6 +18,16 @@ fn dir_canonical_spelling(path: &Path) -> Option<PathBuf> {
     Some(std::fs::canonicalize(path.parent()?).ok()?.join(name))
 }
 
+/// Register the `gpy` directory `dir` as a reload path, as spelled and with
+/// its parent's links resolved; returns the spellings stored.
+fn register_gpy_dir(registry: &WatchRegistry, dir: &Path) -> Vec<PathBuf> {
+    [Some(dir.to_path_buf()), dir_canonical_spelling(dir)]
+        .iter()
+        .flatten()
+        .flat_map(|path| registry.register_reload_path(path, ReloadKind::Config))
+        .collect()
+}
+
 /// A dedicated `gpy` directory, watched recursively, and shallowly from its
 /// parent, which alone reports that it was moved, relinked or replaced.
 #[derive(Debug)]
@@ -113,6 +123,8 @@ impl ConfigWatches {
     /// so a `GPY_CONFIG_PATH` in `$HOME` or `/tmp` never arms a recursive
     /// watch there. A recursively watched directory is registered as a reload
     /// path, so git ignore rules and `git.watch_worktree` never hide an edit.
+    /// It is registered before it is armed: the polling backend decides while
+    /// arming which directories below it to leave out as ignored.
     ///
     /// # Errors
     /// Returns an error if `dir` cannot be watched.
@@ -122,7 +134,11 @@ impl ConfigWatches {
         }
         let state = DirState::read(dir)
             .ok_or_else(|| Error::config(format!("{} is not a directory", dir.display())))?;
-        coordinator.watch_directory(&state.canonical)?;
+        let spellings = register_gpy_dir(&self.registry, dir);
+        if let Err(e) = coordinator.watch_directory(&state.canonical) {
+            self.unregister_unused(&spellings);
+            return Err(e);
+        }
         if let Some(parent) = dir.parent()
             && let Err(e) = coordinator.watch_directory_shallow(parent)
         {
@@ -136,9 +152,23 @@ impl ConfigWatches {
         self.gpy_dirs.push(GpyDir {
             path: dir.to_path_buf(),
             armed: Some(state),
-            spellings: Vec::new(),
+            spellings,
         });
         Ok(())
+    }
+
+    /// Drop the reload spellings among `stale` that no `gpy` directory holds
+    /// now; two directories may share a target.
+    fn unregister_unused(&self, stale: &[PathBuf]) {
+        for spelling in stale {
+            if !self
+                .gpy_dirs
+                .iter()
+                .any(|dir| dir.spellings.contains(spelling))
+            {
+                self.registry.unregister_reload_path(spelling);
+            }
+        }
     }
 
     /// Register the candidates and the `gpy` directories under the spellings
@@ -160,24 +190,10 @@ impl ConfigWatches {
 
         let mut dir_stale = Vec::new();
         for dir in &mut self.gpy_dirs {
-            let own = [Some(dir.path.clone()), dir_canonical_spelling(&dir.path)];
-            let spellings = own
-                .iter()
-                .flatten()
-                .flat_map(|path| self.registry.register_reload_path(path, ReloadKind::Config))
-                .collect();
+            let spellings = register_gpy_dir(&self.registry, &dir.path);
             dir_stale.append(&mut std::mem::replace(&mut dir.spellings, spellings));
         }
-        // Compared with every directory's spellings: two may share a target.
-        for spelling in &dir_stale {
-            if !self
-                .gpy_dirs
-                .iter()
-                .any(|dir| dir.spellings.contains(spelling))
-            {
-                self.registry.unregister_reload_path(spelling);
-            }
-        }
+        self.unregister_unused(&dir_stale);
     }
 
     /// Point the recursive watch of each `gpy` directory that was moved,
@@ -186,13 +202,13 @@ impl ConfigWatches {
     /// re-armed without a change: each added path rebuilds the `FSEvents`
     /// stream on macOS.
     fn follow_dirs(&mut self, coordinator: &mut WatchCoordinator) {
-        let mut moved = false;
-        for dir in &mut self.gpy_dirs {
+        // Each moved directory, with what is there now.
+        let mut moved: Vec<(usize, Option<DirState>)> = Vec::new();
+        for (index, dir) in self.gpy_dirs.iter_mut().enumerate() {
             let now = DirState::read(&dir.path);
             if !DirState::moved(dir.armed.as_ref(), now.as_ref()) {
                 continue;
             }
-            moved = true;
             if let Some(old) = dir.armed.take()
                 && let Err(e) = coordinator.unwatch_directory(&old.canonical)
             {
@@ -202,21 +218,31 @@ impl ConfigWatches {
                     old.canonical.display()
                 );
             }
-            if let Some(state) = now {
-                match coordinator.watch_directory(&state.canonical) {
-                    Ok(()) => dir.armed = Some(state),
-                    Err(e) => {
-                        crate::warn_log!(
-                            "config",
-                            "Cannot watch {} for config changes: {e}",
-                            state.canonical.display()
-                        );
+            moved.push((index, now));
+        }
+        if moved.is_empty() {
+            return;
+        }
+        // Before arming, as in `watch_dir`.
+        self.register_paths();
+        for (index, now) in moved {
+            let Some(state) = now else {
+                continue;
+            };
+            match coordinator.watch_directory(&state.canonical) {
+                Ok(()) => {
+                    if let Some(dir) = self.gpy_dirs.get_mut(index) {
+                        dir.armed = Some(state);
                     }
                 }
+                Err(e) => {
+                    crate::warn_log!(
+                        "config",
+                        "Cannot watch {} for config changes: {e}",
+                        state.canonical.display()
+                    );
+                }
             }
-        }
-        if moved {
-            self.register_paths();
         }
     }
 
@@ -322,4 +348,73 @@ fn ensure_config_directory_exists(parent: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::ConfigWatches;
+    use crate::watcher::WatchCoordinator;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A `gpy` directory at `path` whose own `.gitignore` ignores everything
+    /// in it; returns its `palettes` directory, canonical.
+    fn ignored_gpy_dir(path: &Path) -> PathBuf {
+        std::fs::create_dir_all(path.join("palettes")).expect("palettes dir");
+        std::fs::write(path.join(".gitignore"), "*\n").expect("write .gitignore");
+        std::fs::canonicalize(path.join("palettes")).expect("canonical palettes dir")
+    }
+
+    fn polling_coordinator() -> WatchCoordinator {
+        WatchCoordinator::new_polling(
+            Duration::from_millis(50),
+            Box::new(|_event| {}),
+            Duration::from_secs(60),
+        )
+        .expect("coordinator")
+    }
+
+    fn is_polled(coordinator: &WatchCoordinator, dir: &Path) -> bool {
+        coordinator.held_watches().1.contains_key(dir)
+    }
+
+    /// The polling backend arms each directory on its own and leaves out the
+    /// ignored ones, which must not cost the palettes their reload.
+    #[test]
+    fn polled_gpy_directory_keeps_its_ignored_subdirectories() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let gpy = temp_dir.path().join("gpy");
+        let palettes = ignored_gpy_dir(&gpy);
+        let mut coordinator = polling_coordinator();
+        let candidates: Arc<[PathBuf]> = Arc::from([gpy.join("config.toml")]);
+
+        let _watches = ConfigWatches::arm(&mut coordinator, &candidates, Some(&gpy), "mine")
+            .expect("arm the config watches");
+
+        assert!(is_polled(&coordinator, &palettes));
+    }
+
+    /// The same for the directory a relinked `gpy` leads to afterwards.
+    #[test]
+    fn polled_gpy_directory_keeps_its_ignored_subdirectories_after_a_relink() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let gpy = temp_dir.path().join("gpy");
+        let first = temp_dir.path().join("first");
+        let second = temp_dir.path().join("second");
+        ignored_gpy_dir(&first);
+        let palettes = ignored_gpy_dir(&second);
+        std::os::unix::fs::symlink(&first, &gpy).expect("link gpy");
+        let mut coordinator = polling_coordinator();
+        let candidates: Arc<[PathBuf]> = Arc::from([gpy.join("config.toml")]);
+        let mut watches = ConfigWatches::arm(&mut coordinator, &candidates, Some(&gpy), "mine")
+            .expect("arm the config watches");
+
+        std::fs::remove_file(&gpy).expect("unlink gpy");
+        std::os::unix::fs::symlink(&second, &gpy).expect("relink gpy");
+        watches.follow_dirs(&mut coordinator);
+
+        assert!(is_polled(&coordinator, &palettes));
+    }
 }

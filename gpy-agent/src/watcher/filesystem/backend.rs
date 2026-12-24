@@ -659,7 +659,9 @@ pub(super) fn poll_targets_from(
 
 /// Whether `root`'s poll expansion skips `path`: git noise ([`is_git_noise_path`],
 /// or the same subtrees below a `root` that is itself a git directory), or a
-/// gitignored path outside `.git` (ignore rules never apply inside it).
+/// gitignored path outside `.git` (ignore rules never apply inside it). A
+/// registered reload path is never skipped for being ignored: its changes
+/// reload the config or theme whatever git makes of them.
 pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry>) -> bool {
     if is_git_noise_path(path) {
         return true;
@@ -668,7 +670,9 @@ pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry
     {
         return true;
     }
-    !is_in_git_dir(path) && path_is_gitignored(root, path, registry)
+    !is_in_git_dir(path)
+        && registry.reload_kind(path).is_none()
+        && path_is_gitignored(root, path, registry)
 }
 
 /// Keep the poll expansion in step with the tree: `PollWatcher` scans one

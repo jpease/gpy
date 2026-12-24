@@ -25,6 +25,29 @@ impl WatchCoordinator {
         )
     }
 
+    /// A coordinator on the polling backend from the start, scanning every
+    /// `poll_interval`.
+    pub(crate) fn new_polling(
+        debounce: Duration,
+        callback: super::EventCallback,
+        poll_interval: Duration,
+    ) -> crate::Result<Self> {
+        Self::over(
+            debounce,
+            callback,
+            None,
+            |raw, registry, delay, schedule| {
+                filesystem::FileSystemWatcher::new_polling(
+                    raw,
+                    registry,
+                    delay,
+                    schedule,
+                    poll_interval,
+                )
+            },
+        )
+    }
+
     /// Act as if the OS had dropped events without saying which.
     pub(crate) fn report_dropped_events(&self) {
         if let Some(watcher) = &self.watcher {

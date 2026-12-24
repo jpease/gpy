@@ -36,6 +36,18 @@ impl FileSystemWatcher {
         }
     }
 
+    /// A watcher on the polling backend from the start.
+    pub(crate) fn new_polling(
+        callback: PendingCallback,
+        registry: Option<Arc<WatchRegistry>>,
+        followup_delay: Duration,
+        schedule_delayed: DelayedEventScheduler,
+        poll_interval: Duration,
+    ) -> Result<Self> {
+        let policy = FallbackPolicy::ForcePoll { poll_interval };
+        Self::with_fallback_policy(callback, registry, followup_delay, schedule_delayed, policy)
+    }
+
     /// Queue what the backend sends when it dropped events and cannot say which.
     pub(crate) fn report_dropped_events(&self) {
         if let Some(event_tx) = self.event_tx.as_ref() {
