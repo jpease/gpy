@@ -29,6 +29,26 @@ const DEFAULT_MODULES: [&str; 6_usize] = [
 /// order lacks their segments. In Starship's order.
 const BUNDLED_MODULES: [&str; 2_usize] = ["username", "hostname"];
 
+/// The format to derive the segment order from: the source's own, else `$all`
+/// (Starship's default) when `disabled = true` hides a module GPY draws by
+/// default. `None` leaves the user's layout alone.
+#[must_use]
+pub fn layout_format(model: &StarshipConfig) -> Option<&str> {
+    model.format.as_deref().or_else(|| {
+        DEFAULT_MODULES
+            .into_iter()
+            .chain(language_modules())
+            .any(|name| {
+                model
+                    .module_table(name)
+                    .and_then(|table| table.get("disabled"))
+                    .and_then(toml::Value::as_bool)
+                    == Some(true)
+            })
+            .then_some("$all")
+    })
+}
+
 /// Whether `format` references `$line_break` or `$all` (escaped refs don't count).
 #[must_use]
 pub fn has_line_break(format: &str) -> bool {

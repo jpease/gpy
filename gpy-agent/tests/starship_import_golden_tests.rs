@@ -496,3 +496,46 @@ fn a_language_style_leaves_the_palette_color_of_the_same_name() {
         Some("red")
     );
 }
+
+/// Without a `format`, disabling a module GPY draws suggests what `$all` would.
+#[test]
+fn a_disabled_default_module_suggests_the_dollar_all_layout_without_a_format() {
+    for disabled in [
+        "[git_branch]\ndisabled = true\n[git_status]\ndisabled = true\n[git_state]\ndisabled = true\n",
+        "[git_status]\ndisabled = true\n",
+        "[directory]\ndisabled = true\n",
+        "[cmd_duration]\ndisabled = true\n",
+        "[rust]\ndisabled = true\n",
+        "[time]\ndisabled = true\n",
+        "[directory]\ndisabled = true\n[hostname]\n",
+    ] {
+        let suggested = build_inline(disabled).segments;
+        let from_all = build_inline(&format!("format = \"$all\"\n{disabled}")).segments;
+        assert!(suggested.is_some(), "{disabled}");
+        assert_eq!(suggested, from_all, "{disabled}");
+    }
+
+    let git_off = build_inline(
+        "[git_branch]\ndisabled = true\n[git_status]\ndisabled = true\n[git_state]\ndisabled = true\n",
+    );
+    assert_eq!(
+        git_off.segments.unwrap(),
+        vec!["duration", "language", "directory"]
+    );
+}
+
+#[test]
+fn a_source_without_format_that_disables_nothing_drawn_suggests_no_layout() {
+    for source in [
+        "",
+        "[git_branch]\nsymbol = \"b \"\n",
+        "[time]\ndisabled = false\n",
+        "[username]\ndisabled = true\n",
+        "[hostname]\ndisabled = true\n",
+        "[line_break]\ndisabled = true\n",
+        "[aws]\ndisabled = true\n",
+        "[directory]\ndisabled = false\n",
+    ] {
+        assert_eq!(build_inline(source).segments, None, "{source}");
+    }
+}

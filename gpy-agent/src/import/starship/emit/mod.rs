@@ -25,7 +25,8 @@ pub struct ImportArtifacts {
     /// The translated palette.
     pub palette: PaletteConfig,
     /// Recommended `enabled_segments` order; `None` without a top-level
-    /// `format`, empty when the format names no GPY segment.
+    /// `format` unless a module GPY draws by default is disabled, empty when
+    /// the format names no GPY segment.
     pub segments: Option<Vec<String>>,
     /// Non-fatal warnings collected during translation.
     pub warnings: Warnings,
@@ -106,9 +107,8 @@ pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
     let mut palette = translate_palette(name, selected, &language.palette_colors, &mut warnings);
     add_preset_language_roles(&mut palette, &theme.segments.language, &preset.palette);
 
-    let segments_order = enabled
-        .format
-        .as_deref()
+    // From `model`: `enabled` no longer has the disabled tables.
+    let segments_order = layout::layout_format(model)
         .map(|format| layout::derive_segments(format, enabled, &disabled, &mut warnings));
     if enabled
         .modules
