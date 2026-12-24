@@ -84,6 +84,69 @@ fn ref_only_submodule_checkout_refreshes_unregistered_parent() {
     );
 }
 
+/// Linked superprojects own a separate modules tree under their resolved admin dir.
+#[test]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn ref_only_submodule_checkout_refreshes_linked_parent_only() {
+    let temp = tempdir().unwrap();
+    let fixture = create_submodule_fixture(temp.path(), "sm_linked");
+    let linked_dir = temp.path().join("linked");
+    git(
+        &fixture.super_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "linked",
+            linked_dir.to_str().unwrap(),
+        ],
+    );
+    git(
+        &linked_dir,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    );
+    let linked = fs::canonicalize(linked_dir).unwrap();
+    let sub = linked.join("sub");
+    let admin = PathBuf::from(git_stdout(&linked, &["rev-parse", "--absolute-git-dir"]).trim());
+    let sub_admin = PathBuf::from(git_stdout(&sub, &["rev-parse", "--absolute-git-dir"]).trim());
+    assert_eq!(sub_admin, admin.join("modules/sub"));
+    assert_eq!(
+        rev_parse(&sub, "HEAD^{tree}"),
+        rev_parse(&sub, &format!("{}^{{tree}}", fixture.identical_tree_sha))
+    );
+    assert_eq!(
+        git_stdout(&linked, &["status", "--porcelain", "--", "sub"]),
+        ""
+    );
+
+    let (watcher, events) = recording_watcher();
+    watcher.attach_client(std::process::id(), &linked).unwrap();
+    watcher
+        .attach_client(std::process::id() + 1, &fixture.super_root)
+        .unwrap();
+    arm_watch(&events, &[&linked, &fixture.super_root]);
+    git(&sub, &["checkout", &fixture.identical_tree_sha]);
+    assert_eq!(
+        git_stdout(&linked, &["status", "--porcelain", "--", "sub"]),
+        " M sub\n"
+    );
+    assert!(wait_for_repo(&events, &linked, Duration::from_secs(20)));
+    thread::sleep(ABSENCE_WINDOW);
+    assert_eq!(wake_count(&events, &fixture.super_root), 0);
+    assert_eq!(wake_count(&events, &sub), 0);
+
+    arm_watch(&events, &[&linked, &fixture.super_root]);
+    fs::write(sub_admin.join("description"), "unrelated metadata\n").unwrap();
+    assert!(!wait_for_repo(&events, &linked, ABSENCE_WINDOW));
+    assert_eq!(wake_count(&events, &fixture.super_root), 0);
+}
+
 /// With both registered, a submodule branch switch refreshes both.
 #[test]
 #[serial_test::file_serial(watcher_fsevents_bootstrap)]

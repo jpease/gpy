@@ -366,28 +366,25 @@ impl WatchRegistry {
 
     /// Parent repository roots whose gitlink status can change because
     /// submodule metadata at `path` changed; empty outside submodule gitdirs.
-    /// Includes registered intermediate parents for nested submodules.
+    /// Includes registered intermediate parents for nested submodules. External
+    /// admin ownership is resolved at registration, replaced on re-arm, and
+    /// removed at teardown; no git or filesystem lookup runs on this path.
+    /// The owner's recursive admin watch covers `modules/` even without a
+    /// registered child, including linked-worktree admin directories.
     pub(crate) fn attribute_submodule_parents(&self, path: &Path) -> Vec<PathBuf> {
-        let Some((super_root, modules_root)) = split_at_git_dir_modules(path) else {
-            return Vec::new();
-        };
+        let mut parents = Vec::new();
+        if let Some((super_root, modules_root)) = split_at_git_dir_modules(path)
+            && owning_submodule_gitdir(path, &modules_root).is_some()
+        {
+            parents.push(super_root);
+        }
 
-        let Some(owning_gitdir) = owning_submodule_gitdir(path, &modules_root) else {
-            return Vec::new();
-        };
-
-        let mut parents = vec![super_root];
         let guard = self.external_gitdirs.read_or_recover();
-        parents.extend(
-            guard
-                .iter()
-                .filter(|(git_dir, _)| {
-                    // Proper ancestor only: the owning gitdir is delivered by
-                    // `attribute_external_gitdir`.
-                    owning_gitdir.starts_with(git_dir) && git_dir.as_path() != owning_gitdir
-                })
-                .map(|(_, git_root)| git_root.clone()),
-        );
+        parents.extend(guard.iter().filter_map(|(git_dir, git_root)| {
+            let relative = path.strip_prefix(git_dir).ok()?;
+            owning_submodule_gitdir(relative, Path::new("modules"))?;
+            Some(git_root.clone())
+        }));
         drop(guard);
         parents
     }
@@ -527,7 +524,7 @@ pub(super) fn split_at_git_dir_modules(path: &Path) -> Option<(PathBuf, PathBuf)
 /// for internal churn. Submodule names may contain `/`, so ancestors are
 /// scanned deepest-first for one whose remainder is git-significant. A
 /// `<gitdir>/logs` match is tolerated: reflog writes coalesce with the ref update.
-fn owning_submodule_gitdir(path: &Path, modules_root: &Path) -> Option<PathBuf> {
+fn owning_submodule_gitdir<'path>(path: &'path Path, modules_root: &Path) -> Option<&'path Path> {
     for ancestor in path.ancestors().skip(1) {
         if ancestor == modules_root || !ancestor.starts_with(modules_root) {
             return None;
@@ -535,8 +532,52 @@ fn owning_submodule_gitdir(path: &Path, modules_root: &Path) -> Option<PathBuf> 
         if let Ok(relative) = path.strip_prefix(ancestor)
             && is_git_significant_relative(relative)
         {
-            return Some(ancestor.to_path_buf());
+            return Some(ancestor);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod submodule_tests {
+    use super::*;
+
+    #[test]
+    fn external_admin_submodule_metadata_routes_only_to_its_owner() {
+        let registry = WatchRegistry::new();
+        let admin = Path::new("/common/worktrees/linked");
+        let owner = Path::new("/linked");
+        registry.register_external_gitdir(admin, owner);
+        registry.register_external_gitdir(
+            Path::new("/common/worktrees/sibling"),
+            Path::new("/sibling"),
+        );
+        for relative in [
+            "modules/sub/HEAD",
+            "modules/libs/sub/index",
+            "modules/sub/modules/nested/refs/heads/main",
+        ] {
+            assert_eq!(
+                registry.attribute_submodule_parents(&admin.join(relative)),
+                vec![owner.to_path_buf()]
+            );
+        }
+        for relative in [
+            "HEAD",
+            "index",
+            "modules/sub/objects/aa/bb",
+            "modules/sub/description",
+            "modules/sub/refs/tags/v1",
+        ] {
+            assert_eq!(
+                registry.attribute_submodule_parents(&admin.join(relative)),
+                Vec::<PathBuf>::new()
+            );
+        }
+        registry.unregister_external_gitdir(admin);
+        assert_eq!(
+            registry.attribute_submodule_parents(&admin.join("modules/sub/HEAD")),
+            Vec::<PathBuf>::new()
+        );
+    }
 }
