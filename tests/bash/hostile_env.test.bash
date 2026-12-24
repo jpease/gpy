@@ -339,6 +339,53 @@ exit'
         "$(printf '%s\n' "$CHILD_OUT" | grep -c '^posix-bye$')"
 }
 
+# An IFS holding characters of the hooks' function names must not split them.
+scenario_ifs_splits_no_hook() {
+    run_child '' 'PROMPT_COMMAND="$PROMPT_COMMAND; "'"'"'echo "post=[$?]"'"'"'
+IFS=_
+(exit 42)
+PS1=stale
+echo "ps1=[$([[ $PS1 == stale ]] && echo stale || echo drawn)]"
+IFS=0123456789
+(exit 42)
+exit'
+    if [[ "$CHILD_OUT" == *"command not found"* || "$CHILD_OUT" == *"numeric argument"* ]]; then
+        fail "IFS split one of gpy's hooks or its status:"
+        printf '%s\n' "$CHILD_OUT"
+    else
+        pass "IFS=_ splits no gpy hook"
+    fi
+    check "the prompt is still drawn under IFS=_" drawn "$(field ps1)"
+    check "a PROMPT_COMMAND entry after gpy sees the status under IFS=_" "0 0 42 0 0 0 42 " \
+        "$(printf '%s\n' "$CHILD_OUT" | sed -n 's/^post=\[\(.*\)\]$/\1/p' | tr '\n' ' ')"
+}
+
+# gpy.bash sourced over the hooks an earlier version left: the unquoted
+# expansion, and the bare name of 0.16. Each is respelled in place, so none is
+# doubled or split, and the precmd hook still moves back to the front.
+scenario_resource_respells_hooks() {
+    # One line: a prompt between the two would run the new functions on the
+    # old spelling, which no real shell does.
+    local form
+    for form in 'PROMPT_COMMAND=${PROMPT_COMMAND//\"/}' \
+        'PROMPT_COMMAND=${PROMPT_COMMAND//[\"$\{\}]/}; PROMPT_COMMAND=${PROMPT_COMMAND//__gpy_instance:+/}; PROMPT_COMMAND=${PROMPT_COMMAND// && :/}'; do
+        run_child '' "fresh=\$PROMPT_COMMAND
+$form; [[ \$PROMPT_COMMAND != \"\$fresh\" ]] && echo 'old=[yes]'; source \"\$GPY_TEST_ROOT/bash/gpy.bash\"
+[[ \$PROMPT_COMMAND == \"\$fresh\" ]] && echo 'same=[yes]'
+PROMPT_COMMAND=\"true; \$PROMPT_COMMAND\"
+[[ \$PROMPT_COMMAND == \"\$__gpy_hook; true\"* ]] && echo 'front=[yes]'
+IFS=_
+exit"
+        check "the hooks were in an earlier spelling" yes "$(field old)"
+        check "re-sourcing restores the current hooks" yes "$(field same)"
+        check "the respelled hook moves back to the front" yes "$(field front)"
+        [[ "$CHILD_OUT" != *"command not found"* ]] || {
+            fail "a respelled hook was split:"
+            printf '%s\n' "$CHILD_OUT"
+        }
+    done
+}
+
 modes=("")
 ps0_path && modes+=(debug)
 for PREEXEC in "${modes[@]}"; do
@@ -356,6 +403,8 @@ for PREEXEC in "${modes[@]}"; do
     run_scenario prompt_command_wrapper
     run_scenario exported_prompt_command
     run_scenario posix_mode
+    run_scenario ifs_splits_no_hook
+    run_scenario resource_respells_hooks
 done
 
 test_finish

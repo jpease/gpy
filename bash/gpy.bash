@@ -61,10 +61,11 @@ fi
 # `$?` still gets through. A PROMPT_COMMAND the user exported carries them
 # into every child bash, where these functions do not exist: there the
 # never-exported `__gpy_instance` is unset and the name expands to nothing.
+# The name is quoted, or an IFS holding one of its characters would split it.
 # shellcheck disable=SC2016
-__gpy_hook='${__gpy_instance:+__gpy_precmd} && :'
+__gpy_hook='${__gpy_instance:+"__gpy_precmd"} && :'
 # shellcheck disable=SC2016
-__gpy_arm_hook='${__gpy_instance:+__gpy_arm} && :'
+__gpy_arm_hook='${__gpy_instance:+"__gpy_arm"} && :'
 
 __gpy_cmd_start=""
 __gpy_ps0_start=""
@@ -185,7 +186,7 @@ __gpy_arm() {
     else
         __gpy_armed=1
     fi
-    return $s
+    return "$s"
 }
 
 # Installed as `__gpy_debug_trap "$_"`: the trap's own command resets `$_`,
@@ -272,6 +273,40 @@ __gpy_pc_has() {
     else
         [[ ${PROMPT_COMMAND-} == *"$1"* ]]
     fi
+}
+
+# Command string $1 with the hooks as an earlier gpy.bash, sourced in this
+# shell before, spelled them (the unquoted expansion, or the bare name)
+# respelled as $__gpy_hook and $__gpy_arm_hook, into variable $2.
+__gpy_respelled_into() {
+    local __gpy_rs_s="$1" __gpy_rs_n __gpy_rs_h __gpy_rs_o
+    for __gpy_rs_n in __gpy_precmd __gpy_arm; do
+        __gpy_rs_h="\${__gpy_instance:+\"$__gpy_rs_n\"} && :"
+        [[ $__gpy_rs_s != *"$__gpy_rs_h"* ]] || continue
+        for __gpy_rs_o in "\${__gpy_instance:+$__gpy_rs_n} && :" "$__gpy_rs_n"; do
+            [[ $__gpy_rs_s == *"$__gpy_rs_o"* ]] || continue
+            __gpy_rs_s="${__gpy_rs_s%%"$__gpy_rs_o"*}$__gpy_rs_h${__gpy_rs_s#*"$__gpy_rs_o"}"
+            break
+        done
+    done
+    printf -v "$2" '%s' "$__gpy_rs_s"
+}
+
+# Respell the hooks in a PROMPT_COMMAND that holds them: the functions below
+# find them by their current text.
+__gpy_pc_respell() {
+    local fixed i
+    if __gpy_pc_is_array; then
+        for i in "${!PROMPT_COMMAND[@]}"; do
+            __gpy_respelled_into "${PROMPT_COMMAND[i]}" fixed
+            [[ $fixed == "${PROMPT_COMMAND[i]}" ]] || PROMPT_COMMAND[i]="$fixed"
+        done
+        return 0
+    fi
+    # shellcheck disable=SC2128
+    __gpy_respelled_into "$PROMPT_COMMAND" fixed
+    # shellcheck disable=SC2128,SC2178
+    [[ $fixed == "$PROMPT_COMMAND" ]] || PROMPT_COMMAND="$fixed"
 }
 
 # The DEBUG-trap path treats PROMPT_COMMAND as a string: the Bash it serves
@@ -393,7 +428,9 @@ fi
 trap '__gpy_handle_exit' EXIT
 unset __gpy_existing_exit
 
-if ! __gpy_pc_has __gpy_precmd; then
+if __gpy_pc_has __gpy_precmd; then
+    __gpy_pc_respell
+else
     # Bash >= 5.1 array form: the hook is prepended to element 0.
     # shellcheck disable=SC2128,SC2178
     PROMPT_COMMAND="$__gpy_hook${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
