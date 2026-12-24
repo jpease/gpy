@@ -27,8 +27,9 @@ concurrency:
 
 jobs:
   gate-legs:
-    # The Rust and shell legs; cross-platform-test.yml runs the same legs
-    # after merge. This PR run restores the cache that run saves on main.
+    # The Rust and shell legs; cross-platform-test.yml runs them again after
+    # merge (without the macOS shell shards when this run proved the tree).
+    # This PR run restores the cache that run saves on main.
     uses: ./.github/workflows/gate-legs.yml
     with:
       cache: true

@@ -100,7 +100,11 @@ script-segment deadline test).
 
 The Rust and shell legs run through the reusable `gate-legs.yml`, so their
 checks are named `gate-legs / …`, and `cross-platform-test.yml` calls the same
-workflow after a merge. The one check to require in the branch ruleset is
+workflow after a merge. There, a push to `main` skips the three macOS shell
+shards when `scripts/release-gate-proven.sh` proves that the PR gate passed on
+the same tree; if it cannot, they run. The macOS Rust leg, the Linux legs and
+the Windows leg always run, and so does every leg of the weekly and manual
+runs. The one check to require in the branch ruleset is
 `gate-result`, which fails unless every one of those jobs succeeded. The PR
 gate runs on pull requests from forks with a read-only token and no secrets.
 

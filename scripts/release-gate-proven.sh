@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Decide whether the PR gate (Rust + shell legs, Windows leg, fresh install)
-# already passed on exactly the code being released, so release.yml's
-# `gate-legs`, `windows-gate` and `fresh-install` jobs can be skipped. The
-# end-to-end performance budgets are not covered by `gate-result`; release.yml's
-# `perf` job runs them every time.
+# already passed on exactly the code of a commit on main. Two callers:
+#   - release.yml skips its `gate-legs`, `windows-gate` and `fresh-install`
+#     jobs for a proven release commit. The end-to-end performance budgets are
+#     not covered by `gate-result`; release.yml's `perf` job runs them every time.
+#   - cross-platform-test.yml skips only the macOS shell shards on a proven push
+#     to main.
 #
-# A release is tagged on a commit on main made by a squash merge. The PR gate
-# ran on the PR head commit: a different SHA, but usually the identical git
-# TREE. The proof holds only when ALL of these are true:
-#   1. exactly one merged PR into main has the tagged commit as its
-#      merge_commit_sha (a squash or merge-commit landing of that PR)
-#   2. that PR's head commit has the same tree SHA as the tagged commit
+# A commit on main is made by a squash merge. The PR gate ran on the PR head
+# commit: a different SHA, but usually the identical git TREE. The proof holds
+# only when ALL of these are true:
+#   1. exactly one merged PR into main has the commit as its merge_commit_sha
+#      (a squash or merge-commit landing of that PR)
+#   2. that PR's head commit has the same tree SHA as the commit
 #   3. a `pr-gate.yml` pull_request run on that head commit has a `gate-result`
 #      job whose conclusion is `success`
 # Anything else, including any API or git error, is "not proven": the caller

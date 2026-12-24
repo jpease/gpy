@@ -11,11 +11,15 @@
 #   (c) the shell job's shards (in gate-legs.yml, which pr-gate.yml calls as
 #       its `gate-legs` job) run every `quality-check.sh --shell-only` part
 #       exactly once on Linux, and every part but `checks` (platform
-#       independent) exactly once on macOS, so sharding cannot drop a suite
+#       independent) exactly once on macOS, so sharding cannot drop a suite;
+#       with skip-macos-shell the Linux shards are the same and macOS has none
 #   (d) release.yml's build, package, smoke and create-release jobs carry
 #       `!cancelled()`, so a proven gate (skipped legs) still builds and publishes
 #   (e) rerun-unacquired.yml watches exactly the cross-platform run on main,
 #       once per run, and names it as that workflow does
+#   (f) only cross-platform-test.yml sets skip-macos-shell, and only to true for
+#       a push whose tree release-gate-proven.sh proved; the Rust and shell
+#       jobs run for every caller
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -88,25 +92,44 @@ fi
 
 echo "--- (c) the shell shards cover every --shell-only part once per OS ---"
 all_parts="$(sed -n 's/^SHELL_PARTS_ALL="\(.*\)"$/\1/p' scripts/quality-check.sh)"
-# The matrix is a bare `include` list, one entry per job. Another key would add
-# or remove jobs in a way not computed here.
+# The matrix is a bare `include` of two JSON job lists picked by
+# skip-macos-shell. Another key or shape would add or remove jobs in a way not
+# computed here.
 matrix_keys="$(yq '.jobs.shell.strategy.matrix | keys | join(",")' "$GATE_LEGS")"
-shard_oses="$(yq '.jobs.shell.strategy.matrix.include[].os' "$GATE_LEGS" | LC_ALL=C sort -u | tr '\n' ' ')"
+include="$(yq '.jobs.shell.strategy.matrix.include' "$GATE_LEGS")"
+read -r shape <<'EOF'
+^\$\{\{ fromJSON\(inputs\.skip-macos-shell && '([^']*)' \|\| '([^']*)'\) \}\}$
+EOF
 if [[ -z "$all_parts" ]]; then
     fail "could not read SHELL_PARTS_ALL from quality-check.sh"
-elif [[ "$matrix_keys" != include || "$shard_oses" != "macos-latest ubuntu-latest " ]]; then
-    fail "the shell matrix in gate-legs.yml must be an include list for ubuntu-latest and macos-latest: keys [$matrix_keys], systems [$shard_oses]"
+elif [[ "$matrix_keys" != include || ! "$include" =~ $shape ]]; then
+    fail "the shell matrix in gate-legs.yml must be one include: fromJSON(inputs.skip-macos-shell && '...' || '...'): keys [$matrix_keys], include $include"
 else
-    for os in ubuntu-latest macos-latest; do
-        want="$(tr ',' '\n' <<<"$all_parts" | LC_ALL=C sort)"
-        [[ "$os" != macos-latest ]] || want="$(grep -vx checks <<<"$want")"
-        have="$(os="$os" yq '.jobs.shell.strategy.matrix.include[] | select(.os == strenv(os)) | .parts' "$GATE_LEGS" |
-            tr ',' '\n' | LC_ALL=C sort)"
-        if [[ "$have" == "$want" ]]; then
-            pass "the $os shards run each of $(tr '\n' ' ' <<<"$want")exactly once"
-        else
-            fail "the $os shards run [$(tr '\n' ' ' <<<"$have")] but must run each of [$(tr '\n' ' ' <<<"$want")] exactly once"
+    skipped_list="${BASH_REMATCH[1]}"
+    full_list="${BASH_REMATCH[2]}"
+    for skip in false true; do
+        list="$full_list"
+        oses="macos-latest ubuntu-latest "
+        if [[ "$skip" == true ]]; then
+            list="$skipped_list"
+            oses="ubuntu-latest "
         fi
+        shard_oses="$(yq -p=json -o=yaml '.[].os' <<<"$list" | LC_ALL=C sort -u | tr '\n' ' ')"
+        if [[ "$shard_oses" != "$oses" ]]; then
+            fail "skip-macos-shell=$skip must run shards on [$oses], runs them on [$shard_oses]"
+            continue
+        fi
+        for os in $oses; do
+            want="$(tr ',' '\n' <<<"$all_parts" | LC_ALL=C sort)"
+            [[ "$os" != macos-latest ]] || want="$(grep -vx checks <<<"$want")"
+            have="$(os="$os" yq -p=json -o=yaml '.[] | select(.os == strenv(os)) | .parts' <<<"$list" |
+                tr ',' '\n' | LC_ALL=C sort)"
+            if [[ "$have" == "$want" ]]; then
+                pass "skip-macos-shell=$skip: the $os shards run each of $(tr '\n' ' ' <<<"$want")exactly once"
+            else
+                fail "skip-macos-shell=$skip: the $os shards run [$(tr '\n' ' ' <<<"$have")] but must run each of [$(tr '\n' ' ' <<<"$want")] exactly once"
+            fi
+        done
     done
 fi
 
@@ -148,5 +171,81 @@ else
         fail "the rerun job must be limited to a failed first attempt: $rerun_if"
     fi
 fi
+
+echo "--- (f) only a proven push to main drops the macOS shell shards ---"
+XPLAT=".github/workflows/cross-platform-test.yml"
+
+# expect LABEL WANT WORKFLOW YQ_EXPRESSION
+expect() {
+    local got
+    got="$(yq "$4" "$3")"
+    if [[ "$got" == "$2" ]]; then
+        pass "$1"
+    else
+        fail "$1: $3 $4 is '$got', not '$2'"
+    fi
+}
+
+expect "skip-macos-shell defaults to running every shard" false "$GATE_LEGS" \
+    '.on.workflow_call.inputs."skip-macos-shell".default'
+expect "the Rust job runs on both systems" ubuntu-latest,macos-latest "$GATE_LEGS" \
+    '.jobs.rust.strategy.matrix.os | join(",")'
+expect "no caller input can skip the Rust or shell job" "" "$GATE_LEGS" \
+    '[.jobs.rust.if, .jobs.shell.if] | map(select(. != null)) | join(",")'
+
+callers=0
+for wf in .github/workflows/*.yml; do
+    while IFS=' ' read -r job sets; do
+        [[ -n "$job" ]] || continue
+        callers=$((callers + 1))
+        if [[ "$sets" == true && "$wf" != "$XPLAT" ]]; then
+            fail "$wf job $job sets skip-macos-shell; only $XPLAT may"
+        else
+            pass "$wf job $job may call gate-legs.yml with skip-macos-shell set: $sets"
+        fi
+    done < <(yq '.jobs | to_entries | .[] | select((.value.uses // "") | test("/gate-legs\.yml")) |
+        .key + " " + ((.value.with // {}) | has("skip-macos-shell") | tostring)' "$wf")
+done
+[[ "$callers" -ge 3 ]] || fail "found $callers callers of gate-legs.yml, expected pr-gate, release and cross-platform-test"
+
+# shellcheck disable=SC2016 # literal GitHub expressions, not shell expansions
+{
+    expect "it skips them only for a proven tree" \
+        '${{ needs.proof.result == '\''success'\'' && needs.proof.outputs.proven == '\''true'\'' }}' \
+        "$XPLAT" '.jobs."gate-legs".with."skip-macos-shell"'
+    expect "it runs the legs even when the proof job failed" '${{ !cancelled() }}' \
+        "$XPLAT" '.jobs."gate-legs".if'
+    expect "it waits for the proof" proof "$XPLAT" '.jobs."gate-legs".needs | join(",")'
+    expect "the proof is the proven step's answer" '${{ steps.proven.outputs.proven }}' \
+        "$XPLAT" '.jobs.proof.outputs.proven'
+}
+expect "only a push is ever proven" "github.event_name == 'push'" \
+    "$XPLAT" '.jobs.proof.steps[] | select(.id == "proven") | .if'
+
+# Run the proven step with a stand-in proof script.
+step="$(yq '.jobs.proof.steps[] | select(.id == "proven") | .run' "$XPLAT")"
+sandbox="$(mktemp -d "${TMPDIR:-/tmp}/ci-gate-shape.XXXXXX")"
+trap 'rm -rf "$sandbox"' EXIT
+mkdir "$sandbox/scripts"
+# proof_case LABEL WANT STUB_BODY: the step's `proven` output is WANT.
+proof_case() {
+    local label="$1" want="$2" got rc
+    printf '#!/bin/sh\n%s\n' "$3" >"$sandbox/scripts/release-gate-proven.sh"
+    chmod +x "$sandbox/scripts/release-gate-proven.sh"
+    : >"$sandbox/output"
+    (cd "$sandbox" && GITHUB_SHA=abc REPO=o/r GITHUB_OUTPUT="$sandbox/output" bash -e -c "$step") >/dev/null 2>&1
+    rc=$?
+    got="$(sed -n 's/^proven=//p' "$sandbox/output")"
+    if [[ "$rc" -eq 0 && "$got" == "$want" ]]; then
+        pass "$label: proven=$want"
+    else
+        fail "$label: rc=$rc proven='$got', expected proven=$want"
+    fi
+}
+# shellcheck disable=SC2016 # expands in the stub
+proof_case "a proven commit, asked about by SHA and repository" true \
+    '[ "$*" = "--sha abc --repo o/r" ] && echo proven=true || echo proven=false'
+proof_case "an unproven commit" false 'echo proven=false'
+proof_case "a script that fails after claiming proof" false 'echo proven=true; exit 1'
 
 test_finish "the CI gate keeps its shape"
