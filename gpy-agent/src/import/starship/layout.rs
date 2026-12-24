@@ -7,7 +7,7 @@ use crate::import::starship::modules::{canonical_language, language_modules};
 use crate::import::starship::warn::{WarningKind, Warnings};
 
 /// Starship's newline module; maps to `ui.two_line`, not a segment.
-const LINE_BREAK: &str = "line_break";
+pub const LINE_BREAK: &str = "line_break";
 
 /// Starship's prompt character; GPY always draws it and it is not listed.
 const CHARACTER: &str = "character";

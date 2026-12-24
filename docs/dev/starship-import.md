@@ -80,7 +80,7 @@ hostname, username, and language formats. The preset's `[ui]` and
 | `username` | `username` (script segment) | `style_user` → the pill's `text_color`/`bg_color` (default `bold yellow`); `style_root` → `root_text_color`/`root_bg_color` (default `bold red`). `format` has no equivalent: warning `format is not available to script segments; drawn as a pill`. `show_always = true` warns with the command to run: `gpy config set plugin.username.show_always true`. |
 | `hostname` | `hostname` (script segment) | `style` → the pill's `text_color`/`bg_color` (default `bold dimmed green`); `ssh_symbol` → `ssh_icon` (Starship's default `🌐 ` when unset). `format` warns as for `username`. `ssh_only = false` and a `trim_at` other than `.` warn with the `gpy config set plugin.hostname.…` command, since a theme cannot hold them. |
 | any module with `disabled = true` | — | Skipped with a warning (`module 'X' is disabled ...`) and left out of the layout. |
-| `line_break` | — | Not a segment and never warned about: it sets the theme's `two_line` (see [Layout](#layout)). |
+| `line_break` | — | Not a segment and never warned about, disabled or not: it sets the theme's `two_line` (see [Layout](#layout)). |
 | `kubernetes`, `aws`, `docker_context`, `package`, `memory_usage`, `battery`, custom modules, and everything else | — | Skipped with a warning: `module 'X' has no GPY equivalent; omitted from layout`. |
 
 ## Layout
@@ -90,7 +90,7 @@ The top-level keys that shape the prompt as a whole map onto the theme's `[ui]`:
 | Starship | GPY | Notes |
 |---|---|---|
 | `add_newline` | `ui.add_newline` | Defaults to `true` when absent. |
-| `format` referencing `$line_break` or `$all`, or no `format` at all | `ui.two_line = true` | Starship's default layout is two-line. Escaped references (`\$line_break`) do not count; otherwise `two_line = false`. |
+| `format` referencing `$line_break` or `$all`, or no `format` at all | `ui.two_line = true` | Starship's default layout is two-line. `[line_break] disabled = true` makes it `false`. Escaped references (`\$line_break`) do not count; otherwise `two_line = false`. |
 | `format` | `enabled_segments` | Printed as a suggestion, or written with `--apply-layout`. Module references are mapped through the table above; modules without a GPY segment are skipped with a warning. A segment is listed only when one of its modules is enabled. |
 
 `$all` stands for GPY's default order (`clock`, `duration`, `language`,
