@@ -228,11 +228,17 @@ in [SECURITY.md](../../SECURITY.md#file-system-access).
     how often it is asked, as it would from running the client yourself.
 - Language version probes run the repository-selected toolchain shim
   (`rustup`, `mise`, `go`, and so on), which can execute repo-chosen code.
-  The probe child gets `RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`,
-  `MISE_AUTO_INSTALL=0`, `MISE_EXEC_AUTO_INSTALL=0` and
+  The probe child gets `RUSTUP_AUTO_INSTALL=0`, `GOPROXY=off`,
+  `GONOPROXY=none`, `MISE_AUTO_INSTALL=0`, `MISE_EXEC_AUTO_INSTALL=0` and
   `MISE_NOT_FOUND_AUTO_INSTALL=0`, so a repository cannot trigger a toolchain
   download; an uninstalled toolchain shows no version
   (`gpy-agent/src/language/version.rs`).
+  - `GOTOOLCHAIN` stays as the user set it, so a `go.mod` or `go.work` can
+    make the probe run another Go toolchain that is already on the agent's
+    `PATH` or in the user's module cache, as `go version` does in a shell.
+  - `GONOPROXY=none` is needed beside `GOPROXY=off`: a user's `GOPRIVATE` or
+    `GONOPROXY` that matches `golang.org` would otherwise fetch the toolchain
+    directly.
 - Python version detection reads a project-local `.venv`/`venv` only through
   its `pyvenv.cfg`. A venv's interpreter is run to read its version only for
   the environment your shell activated and forwarded (`VIRTUAL_ENV`, or a

@@ -5,7 +5,7 @@
 # A repository that pins toolchains (rust-toolchain.toml, .mise.toml,
 # .tool-versions, a go.mod `toolchain` line) must not make GPY's language
 # version probes install anything. Stub rustup, rustc, mise and go come first
-# on PATH and log their argv and the five suppression variables; every probe
+# on PATH and log their argv and the six suppression variables; every probe
 # must carry the values SECURITY.md ("Repository-selected code") names, and no
 # stub may be asked to install or download.
 
@@ -16,7 +16,7 @@ source /opt/scenario-lib.sh
 REPO="$WORK/repo"
 STUBS="$WORK/stubs"
 CALLS="$WORK/stub-calls.log"
-SUPPRESS=(RUSTUP_AUTO_INSTALL=0 GOTOOLCHAIN=local MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0)
+SUPPRESS=(RUSTUP_AUTO_INSTALL=0 GOPROXY=off GONOPROXY=none MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0)
 
 step "install $GPY_RELEASE_VERSION from the archive"
 install_new bash
@@ -29,7 +29,7 @@ cat >"$STUBS/stub" <<EOF
 #!/bin/bash
 name="\${0##*/}"
 line="\$name | \$* |"
-for var in RUSTUP_AUTO_INSTALL GOTOOLCHAIN MISE_AUTO_INSTALL MISE_EXEC_AUTO_INSTALL MISE_NOT_FOUND_AUTO_INSTALL; do
+for var in RUSTUP_AUTO_INSTALL GOPROXY GONOPROXY MISE_AUTO_INSTALL MISE_EXEC_AUTO_INSTALL MISE_NOT_FOUND_AUTO_INSTALL; do
     line+=" \$var=\${!var-<unset>}"
 done
 printf '%s\n' "\$line" >>"$CALLS"
@@ -56,7 +56,7 @@ export PATH="$STUBS:$PATH"
 [[ "$(command -v rustc)" == "$STUBS/rustc" ]] || abort "the stub rustc is not first on PATH"
 pass "stubs for rustup, rustc, cargo, mise and go come first on PATH"
 # The user's own environment allows auto-installs; GPY's probes must override it.
-export RUSTUP_AUTO_INSTALL=1 GOTOOLCHAIN=auto MISE_AUTO_INSTALL=1 MISE_EXEC_AUTO_INSTALL=1 MISE_NOT_FOUND_AUTO_INSTALL=1
+export RUSTUP_AUTO_INSTALL=1 GOPROXY=https://proxy.golang.org GONOPROXY='*' MISE_AUTO_INSTALL=1 MISE_EXEC_AUTO_INSTALL=1 MISE_NOT_FOUND_AUTO_INSTALL=1
 
 # `direct_probes` -- rustc and go calls logged so far.
 direct_probes() { if [[ -f "$CALLS" ]]; then grep -c '^rustc \|^go ' "$CALLS" || true; else echo 0; fi; }

@@ -199,9 +199,10 @@ not controls and pass. A script run in `$PWD` may run repository-local tools
   core.fsmonitor=false`, so a repository's `core.fsmonitor` command is never
   run by the agent. Language version probes do execute the toolchain shim the
   repository selects (`rustup`, `mise`, `go`), with `RUSTUP_AUTO_INSTALL=0`,
-  `GOTOOLCHAIN=local`, `MISE_AUTO_INSTALL=0`, `MISE_EXEC_AUTO_INSTALL=0` and
-  `MISE_NOT_FOUND_AUTO_INSTALL=0` set so a repository cannot trigger a
-  download.
+  `GOPROXY=off`, `GONOPROXY=none`, `MISE_AUTO_INSTALL=0`,
+  `MISE_EXEC_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0` set so a
+  repository cannot trigger a download. A `go.mod` or `go.work` can make the
+  probe run another Go toolchain that is already on the machine.
 - **GPY writes to its own paths only**: the instant-prompt
   cache under `~/.cache/gpy/`, its runtime directory, and `config.toml` plus
   theme and palette files under `~/.config/gpy/` (touched by `gpy theme`,

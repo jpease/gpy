@@ -125,10 +125,18 @@ fn spawn_direct_version_command(
 /// uninstalled would otherwise make rustup, the go command or mise download
 /// it from a background daemon, again every time the failed-probe window
 /// ends. The probe then fails and shows no version instead.
+///
+/// Go has no switch for this: `GOTOOLCHAIN=local` would report the base
+/// toolchain rather than the one the module selects. It is left as the user
+/// set it, and `GOPROXY=off` makes a download fail while a toolchain already
+/// on the machine still runs. `GONOPROXY=none` is needed as well: a user's
+/// `GONOPROXY` or `GOPRIVATE` that matches `golang.org` would send the
+/// request past the proxy setting, straight to the network.
 fn suppress_toolchain_auto_install(command: &mut Command) {
     command
         .env("RUSTUP_AUTO_INSTALL", "0")
-        .env("GOTOOLCHAIN", "local")
+        .env("GOPROXY", "off")
+        .env("GONOPROXY", "none")
         .env("MISE_AUTO_INSTALL", "0")
         .env("MISE_EXEC_AUTO_INSTALL", "0")
         .env("MISE_NOT_FOUND_AUTO_INSTALL", "0");
@@ -849,6 +857,27 @@ mod tests {
                 "{relative} must count as mise config"
             );
         }
+    }
+
+    /// Without `GONOPROXY=none`, a user's `GOPRIVATE=*` makes Go bypass
+    /// `GOPROXY=off` and fetch a toolchain directly.
+    #[test]
+    fn probes_forbid_downloads_and_leave_go_to_select_its_toolchain() {
+        let mut command = Command::new("go");
+        suppress_toolchain_auto_install(&mut command);
+        let envs: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+            .collect();
+        let expected = [
+            ("GONOPROXY", "none"),
+            ("GOPROXY", "off"),
+            ("MISE_AUTO_INSTALL", "0"),
+            ("MISE_EXEC_AUTO_INSTALL", "0"),
+            ("MISE_NOT_FOUND_AUTO_INSTALL", "0"),
+            ("RUSTUP_AUTO_INSTALL", "0"),
+        ];
+        assert_eq!(envs, expected.into());
     }
 
     #[test]
