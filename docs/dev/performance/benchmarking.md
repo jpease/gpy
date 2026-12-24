@@ -191,7 +191,8 @@ in-process benchmarks for that reason.
 
 ### IPC and Integration Benchmarks
 
-`./scripts/bench.sh --ci` rebuilds the release agent, runs `cargo bench` and enforces the budgets below.
+`./scripts/bench.sh --ci` rebuilds the release agent, runs `cargo bench` for the budgeted benchmarks only and enforces the budgets below.
+It prints the time of the build, list and measure phases. `just bench-rust` runs every benchmark.
 `./scripts/ci-bench.sh` measures the end-to-end shell path (see below).
 
 ```bash

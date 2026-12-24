@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Minimum age before a cached language entry is re-detected.
 pub(crate) const LANGUAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -63,6 +63,33 @@ pub struct Detection {
     /// The store that made it: unique among the cache's stores, which count
     /// from 1; 0 for the default.
     stored: u64,
+    /// When it was stored; `None` for the default.
+    stored_at: Option<Instant>,
+}
+
+impl Detection {
+    /// Time since it was stored; `None` if it never was.
+    #[must_use]
+    pub fn age(&self) -> Option<Duration> {
+        self.stored_at.map(|at| at.elapsed())
+    }
+
+    /// When it was stored, as a file time; `None` if it never was.
+    #[must_use]
+    pub(crate) fn as_of(&self) -> Option<SystemTime> {
+        SystemTime::now().checked_sub(self.age()?)
+    }
+}
+
+impl DetectionEntry {
+    /// The detection held.
+    fn detection(&self) -> Detection {
+        Detection {
+            languages: self.languages.clone(),
+            stored: self.stored,
+            stored_at: Some(self.last_refresh),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -114,20 +141,15 @@ impl CacheState {
         seen: ContentStamp,
     ) -> Detection {
         self.stores = self.stores.wrapping_add(1);
-        let stored = Detection {
-            languages: results.clone(),
+        let fresh = DetectionEntry {
+            languages: results,
+            last_refresh: Instant::now(),
+            signature,
+            seen,
             stored: self.stores,
         };
-        self.entries.insert(
-            path.to_path_buf(),
-            DetectionEntry {
-                languages: results,
-                last_refresh: Instant::now(),
-                signature,
-                seen,
-                stored: self.stores,
-            },
-        );
+        let stored = fresh.detection();
+        self.entries.insert(path.to_path_buf(), fresh);
         evict_to_capacity(&mut self.entries, DETECTION_CACHE_CAPACITY, |entry| {
             entry.last_refresh
         });
@@ -159,23 +181,7 @@ impl DetectionCache {
     #[must_use]
     pub fn detection(&self, path: &Path) -> Option<Detection> {
         let state = self.state.read_or_recover();
-        state.entries.get(path).map(|entry| Detection {
-            languages: entry.languages.clone(),
-            stored: entry.stored,
-        })
-    }
-
-    /// The detection held for `path` now, plus the time since it was stored.
-    #[must_use]
-    pub fn get_with_age(&self, path: &Path) -> Option<(Detection, Duration)> {
-        let state = self.state.read_or_recover();
-        state.entries.get(path).map(|entry| {
-            let detection = Detection {
-                languages: entry.languages.clone(),
-                stored: entry.stored,
-            };
-            (detection, entry.last_refresh.elapsed())
-        })
+        state.entries.get(path).map(DetectionEntry::detection)
     }
 
     /// Whether the cache holds `detection` for `path`: no store has replaced

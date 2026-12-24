@@ -230,16 +230,16 @@ fn refresh_language_for(
 /// ([`LanguageReaders::Recorded`](crate::cache::instant_prompt::LanguageReaders)).
 fn publish_detected_languages(
     ctx: &AgentContext,
-    paths: LanguagePaths<'_>,
+    LanguagePaths { root, cache_path }: LanguagePaths<'_>,
     config: &Config,
     detected: &Detection,
     extra_prev_bg: Option<&str>,
 ) -> bool {
-    let LanguagePaths { root, cache_path } = paths;
     let cached = CachedDetection {
         detection: detected,
         cache: &ctx.language_cache,
         root,
+        watched: ctx.watches(root, config),
     };
     let wrote = match ctx.instant_cache.publish_language(
         cache_path,

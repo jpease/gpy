@@ -171,6 +171,8 @@ The agent reuses its git status for 30 seconds from its last full scan, and neve
 
 In an unwatched repository only a prompt can find a change. The first prompt drawn 5 seconds or more after the last scan still shows the old git segment and starts a new scan, and the first prompt after that scan shows the change. Prompts drawn sooner can miss a change made just after a scan.
 
+The language segment works the same way where nothing is watched, which includes every directory outside git: its 30 seconds run from the last detection. The first prompt after that still shows the old languages and starts a new detection. The result repaints the prompt when it is ready, or shows at the next prompt with `agent.live_updates = false`.
+
 The agent also rescans watched repositories to catch events the watcher missed. It rescans every 45 seconds until a rescan finds nothing new. Then, while the working tree is watched and nothing is reported, it waits 90 seconds, 3 minutes, and 4.5 minutes from there on. A reported change, or a rescan that finds one, returns it to 45 seconds.
 
 Setting `GPY_RECONCILE_INTERVAL_SECS` rescans every watched repository at that interval, with no slowing down. A prompt still refreshes its own git segment as described above, whatever this interval is.

@@ -208,6 +208,7 @@ fn a_language_write_overtaken_by_a_reload_renders_with_the_reload_config() {
     let cached = CachedDetection {
         detection: &detected,
         cache: &detections,
+        watched: true,
         root: &repo,
     };
 
@@ -285,6 +286,7 @@ fn a_language_write_whose_detection_was_replaced_renders_the_newer_one() {
     let stale = CachedDetection {
         detection: &held,
         cache: &detections,
+        watched: true,
         root: &repo,
     };
 
@@ -350,6 +352,7 @@ fn a_language_write_replaced_by_an_equal_detection_after_writing_reports_its_cha
     let cached = CachedDetection {
         detection: &held,
         cache: &detections,
+        watched: true,
         root: &repo,
     };
 
@@ -396,6 +399,7 @@ fn after_a_restart_a_kept_detection_is_written_and_a_dropped_one_is_not() {
         let cached = CachedDetection {
             detection,
             cache: &detections,
+            watched: true,
             root: repo,
         };
         cache

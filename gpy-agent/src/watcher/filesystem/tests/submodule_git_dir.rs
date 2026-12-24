@@ -40,7 +40,7 @@ fn refreshes_at_once<const N: usize>(
 
 /// How often changes of `changed` refresh `root` by the time every lookup they
 /// start has landed. `while_running` runs before the lookups are waited for.
-fn refreshes_once_settled(
+pub(super) fn refreshes_once_settled(
     registry: &Arc<WatchRegistry>,
     root: &str,
     changed: impl IntoIterator<Item = PathBuf>,
@@ -232,6 +232,17 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// The files below `dir` that `action` creates or changes.
+pub(super) fn written_by(dir: &Path, action: impl FnOnce()) -> Vec<PathBuf> {
+    let before = contents(dir);
+    action();
+    contents(dir)
+        .into_iter()
+        .filter(|(path, content)| before.get(path) != Some(content))
+        .map(|(path, _)| path)
+        .collect()
+}
+
 /// Against real git: what `git reset --soft` writes in a repository with its
 /// own `.git` directory refreshes the one around it only if that one's index
 /// holds it as a submodule.
@@ -257,12 +268,9 @@ fn soft_reset_refreshes_only_a_repository_holding_it_as_a_submodule() {
         let root = outer.to_str().expect("utf-8 path");
         let registry = linked_registry(&[root], Arc::new(NativeGitBackend::holds_gitlink));
 
-        let before = contents(&sub_git_dir);
-        git_in(&sub, &["reset", "-q", "--soft", "HEAD~1"]);
-        let written = contents(&sub_git_dir)
-            .into_iter()
-            .filter(|(path, content)| before.get(path) != Some(content))
-            .map(|(path, _)| path);
+        let written = written_by(&sub_git_dir, || {
+            git_in(&sub, &["reset", "-q", "--soft", "HEAD~1"]);
+        });
 
         let refreshes = refreshes_once_settled(&registry, root, written, || {});
         assert_eq!(refreshes > 0, is_submodule, "refreshes: {refreshes}");

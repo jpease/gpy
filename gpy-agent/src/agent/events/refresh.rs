@@ -45,6 +45,15 @@ pub(crate) fn git_segment_bg<'a>(
 }
 
 impl AgentContext {
+    /// Whether change events keep what is cached about the project at `root`
+    /// current, for a project a shell is in: the answer the request handlers
+    /// get from the watcher. Outside git nothing is ever watched.
+    pub(super) fn watches(&self, root: &Path, config: &Config) -> bool {
+        config.agent.live_updates
+            && config.git_enabled_for(root)
+            && self.watch_registry.root_is_registered(root)
+    }
+
     /// The CI poller over this context's subsystems.
     pub(in crate::agent) fn ci_poller(&self) -> CiPoller {
         CiPoller {

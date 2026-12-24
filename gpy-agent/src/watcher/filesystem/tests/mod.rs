@@ -330,4 +330,8 @@ mod poll_rebuild;
 mod probe_policy;
 mod rescan;
 mod submodule_git_dir;
+// Real git, whose arguments and pointer files hold no `\\?\` paths, which is
+// what a canonical path is on Windows. The watcher runs on Unix only.
+#[cfg(unix)]
+mod submodule_layouts;
 mod submodule_links;

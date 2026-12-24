@@ -1,9 +1,10 @@
-//! Ends the children of `gpy prompt` with it.
+//! Ends the children of a command with it: `gpy prompt`, `gpy doctor`,
+//! `gpy uninstall` and `gpy-agent oneshot`.
 //!
 //! A child under a time limit leads its own process group, so the limit can
 //! kill everything that child started ([`crate::process`]). A Ctrl-C or a
 //! hang-up goes to the terminal's foreground group, though, and `kill` to one
-//! process: each ended `gpy prompt` and left such a child running, with no one
+//! process: each ended the command and left such a child running, with no one
 //! to enforce its limit (#337).
 //!
 //! After [`end_children_on_interrupt`] the first such child installs a signal
@@ -186,10 +187,6 @@ fn end_process(number: i32) {
 
 /// `SIGKILL` every listed group: these programs only answer a query, so there
 /// is nothing to save, and nobody is left to follow a `SIGTERM` up.
-///
-/// Once is not enough on macOS, where a process being forked meanwhile can
-/// miss the signal. Its parent is in the group until that fork is done, so
-/// the signal is sent again until the group is empty.
 fn kill_groups() {
     let mut leaders = GROUPS.each_ref().map(|slot| {
         let leader = Pid::from_raw(slot.load(SeqCst));
@@ -199,11 +196,30 @@ fn kill_groups() {
         let running = leader.as_raw() != 0_i32 && collect(leader) != Err(Errno::ECHILD);
         running.then_some(leader)
     });
+    kill_until_empty(&mut leaders, |leader| {
+        let _ = collect(leader);
+    });
+}
+
+/// `SIGKILL` the group of each of `leaders` until it is empty, for at most
+/// [`KILL_ROUNDS`]; an entry whose group is empty becomes `None`.
+/// Async-signal-safe if `collect_leader` is.
+///
+/// Once is not enough on macOS, where a process being forked meanwhile can
+/// miss the signal. Its parent is in the group until that fork is done, so
+/// the signal is sent again until the group is empty.
+///
+/// `collect_leader` runs before each signal and collects the leader if it has
+/// exited, unless another thread does: uncollected, a dead leader can still
+/// count as a member.
+///
+/// A group must be the caller's at the first signal. No process gets the ID
+/// of a group that has a member, so it still is a millisecond later.
+pub(crate) fn kill_until_empty(leaders: &mut [Option<Pid>], mut collect_leader: impl FnMut(Pid)) {
     for _ in 0..KILL_ROUNDS {
-        for entry in &mut leaders {
+        for entry in leaders.iter_mut() {
             if let Some(leader) = *entry {
-                // Uncollected, a dead leader still counts as a member.
-                let _ = collect(leader);
+                collect_leader(leader);
                 if killpg(leader, Signal::SIGKILL).is_err() {
                     *entry = None;
                 }
@@ -257,11 +273,52 @@ fn die_by(number: i32) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Signal, end_children_on_interrupt};
+    use super::{Signal, end_children_on_interrupt, kill_until_empty};
     use std::io::Read as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::process::{Command, Stdio};
     use std::time::Duration;
+
+    /// A process that joins the group after the first signal stands in for
+    /// one that missed it while being forked.
+    #[test]
+    fn a_process_that_missed_the_first_kill_is_killed_too() {
+        let sleep_in = |group: i32| {
+            Command::new("sleep")
+                .arg("30")
+                .process_group(group)
+                .spawn()
+                .expect("spawn sleep")
+        };
+        let mut leader = sleep_in(0_i32);
+        let group = i32::try_from(leader.id()).expect("a PID");
+        let mut leaders = [Some(nix::unistd::Pid::from_raw(group))];
+        let mut late = None;
+        let mut signals_sent = 0_u32;
+
+        kill_until_empty(&mut leaders, |_| {
+            if signals_sent == 1 {
+                // The leader is not collected yet, so the group exists.
+                late = Some(sleep_in(group));
+            } else if let Some(child) = late.as_mut() {
+                let _ = child.try_wait();
+                let _ = leader.try_wait();
+            }
+            signals_sent = signals_sent.saturating_add(1);
+        });
+
+        let _ = leader.wait();
+        let mut missed = late.expect("one signal is not enough");
+        let ended = missed.try_wait().expect("query the late process");
+        let _ = missed.kill();
+        let _ = missed.wait();
+        assert_eq!(
+            ended.and_then(|status| status.signal()),
+            Some(libc::SIGKILL),
+            "the late process still runs"
+        );
+        assert_eq!(leaders, [None], "the group is not empty");
+    }
 
     /// The signal arrives before the child has run `exec`, so before its PID
     /// is known here. The process it ends is a second one running this test;

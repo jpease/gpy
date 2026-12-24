@@ -1,7 +1,9 @@
 //! What the event path tells the language detection cache about a
-//! repository: its `HEAD` commit and reported working-tree changes.
+//! repository: its `HEAD` commit and reported working-tree changes; and how
+//! old a detection it renders again looks.
 
 use super::*;
+use crate::agent::events::reload::regen_language_caches;
 
 fn git_event(repo: &Path, paths: GitPaths) -> DebouncedEvent {
     DebouncedEvent {
@@ -82,4 +84,56 @@ fn full_scan_reports_a_moved_head_to_the_detection_cache() {
     refresh_repo_status(&ctx, &repo, &config, None);
 
     assert_ne!(ctx.language_cache.stamp(&repo), before);
+}
+
+/// A reload renders the cached detection again without looking at the files.
+/// Only a live watch makes it current: without one its entries keep the age
+/// of the detection, so the next prompt still asks for a new one (#348).
+#[test]
+fn a_reload_keeps_the_age_of_an_unwatched_detection() {
+    use std::time::{Duration, SystemTime};
+    const AGE: Duration = Duration::from_mins(10);
+
+    for (watched, live_updates, keeps_age) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let (_tmp, repo) = create_temp_repo();
+        let cache_tmp = tempdir().expect("cache dir");
+        let ctx = make_hermetic_ctx(cache_tmp.path());
+        let mut config = Config::default();
+        config.agent.live_updates = live_updates;
+        config.language.show_versions = false;
+        if watched {
+            ctx.watch_registry.insert_root(repo.clone());
+        }
+        let rust = crate::language::DetectedLanguage {
+            name: "rust".to_owned(),
+            confidence: 1.0,
+            file_count: 1,
+            total_bytes: 128,
+        };
+        ctx.language_cache.set(&repo, vec![rust]);
+        ctx.language_cache.age_entry_for_test(&repo, AGE);
+
+        assert!(regen_language_caches(
+            &ctx,
+            &repo,
+            &repo,
+            &config,
+            LanguageRefreshMode::CachedOnly
+        ));
+
+        let half_age_ago = SystemTime::now().checked_sub(AGE / 2).expect("minutes ago");
+        for file in fs::read_dir(cache_tmp.path()).expect("cache dir").flatten() {
+            let modified = file.metadata().and_then(|meta| meta.modified());
+            assert_eq!(
+                modified.expect("mtime") < half_age_ago,
+                keeps_age,
+                "watched {watched}, live updates {live_updates}: {:?}",
+                file.file_name()
+            );
+        }
+    }
 }

@@ -13,6 +13,25 @@ AGENT_DIR="$PROJECT_ROOT/gpy-agent"
 # shellcheck source=scripts/lib/bench-common.sh
 . "$SCRIPT_DIR/lib/bench-common.sh"
 
+# The budgeted benchmarks, "ID BUDGET_VAR LABEL", in the order they are checked.
+# This is what cargo bench is filtered to and what is checked afterwards, so
+# every ID is a full Criterion ID. A BUDGET_VAR of "ratio" bounds the benchmark
+# against lang_detect_5k instead of an absolute budget.
+BUDGETED=(
+  "ipc_roundtrip BUDGET_IPC_RTT IPC Roundtrip"
+  "git_status_cold BUDGET_GIT_COLD Git Status (cold)"
+  "cache_write_new_entry BUDGET_CACHE_WRITE Cache Write"
+  "cache_read_hit BUDGET_CACHE_READ Cache Read"
+  # Cold-start canaries (gpy-agent/benches/agent_startup_bench.rs).
+  "config_load_from_file BUDGET_CONFIG_LOAD Config Load"
+  "theme_manager_load BUDGET_THEME_LOAD Theme Manager Load"
+  "version_command_spawn BUDGET_VERSION_SPAWN Version Command Spawn"
+  # 5k-file corpus (gpy-agent/benches/language_bench.rs).
+  "lang_detect_5k BUDGET_LANG_DETECT Language Detection (5k-file corpus)"
+  # The bounded path the agent calls must cost one walk, not two (#1325).
+  "lang_bounded_5k ratio Bounded Language Detection (5k-file corpus)"
+)
+
 # check_budget OUTPUT BENCH_NAME BUDGET_NS METRIC_NAME
 check_budget() {
   local output="$1"
@@ -106,7 +125,9 @@ if [[ " $* " == *" --ci "* ]]; then
     TOLERANCE_PCT=.regression_thresholds.measurement_variance_percent*1
   echo "Loaded performance budgets from $PERF_BUDGETS_FILE"
 
+  PHASE_START=$SECONDS
   bench_build_release_agent "$AGENT_DIR"
+  echo "Time: build $((SECONDS - PHASE_START))s"
 
   # FAILURES=$((…)), not ((FAILURES++)): the latter returns 1 when FAILURES is
   # 0, and set -e would end the run before the other budgets and the summary.
@@ -116,6 +137,7 @@ if [[ " $* " == *" --ci "* ]]; then
   # Budgets are read by benchmark ID, so an ID registered by two bench targets
   # would make the result depend on target order. Ask criterion what it
   # registers before measuring anything.
+  PHASE_START=$SECONDS
   LIST_STATUS=0
   LIST_OUTPUT=$(cargo bench --quiet -- --list 2>/dev/null) || LIST_STATUS=$?
   if [[ $LIST_STATUS -ne 0 ]]; then
@@ -129,10 +151,18 @@ if [[ " $* " == *" --ci "* ]]; then
     fi
   fi
 
+  echo "Time: list $((SECONDS - PHASE_START))s"
+
+  # Measure only what is budgeted: an anchored alternation of the IDs above.
+  BENCH_IDS=("${BUDGETED[@]%% *}")
+  BENCH_FILTER="^($(IFS='|'; echo "${BENCH_IDS[*]}"))\$"
+
   # A bench that fails to build or panics must fail --ci, even when the
   # benches that did run printed results within budget.
   BENCH_STATUS=0
-  BENCH_OUTPUT=$(cargo bench --quiet 2>&1) || BENCH_STATUS=$?
+  PHASE_START=$SECONDS
+  BENCH_OUTPUT=$(cargo bench --quiet -- "$BENCH_FILTER" 2>&1) || BENCH_STATUS=$?
+  echo "Time: measure $((SECONDS - PHASE_START))s"
   cd "$PROJECT_ROOT"
 
   echo -e "\n--- Benchmark Results ---"
@@ -144,20 +174,14 @@ if [[ " $* " == *" --ci "* ]]; then
     FAILURES=$((FAILURES + 1))
   fi
 
-  check_budget "$BENCH_OUTPUT" "ipc_roundtrip" "$BUDGET_IPC_RTT" "IPC Roundtrip" || FAILURES=$((FAILURES + 1))
-  check_budget "$BENCH_OUTPUT" "git_status_cold" "$BUDGET_GIT_COLD" "Git Status (cold)" || FAILURES=$((FAILURES + 1))
-  check_budget "$BENCH_OUTPUT" "cache_write_new_entry" "$BUDGET_CACHE_WRITE" "Cache Write" || FAILURES=$((FAILURES + 1))
-  check_budget "$BENCH_OUTPUT" "cache_read_hit" "$BUDGET_CACHE_READ" "Cache Read" || FAILURES=$((FAILURES + 1))
-
-  # Cold-start canaries (gpy-agent/benches/agent_startup_bench.rs).
-  check_budget "$BENCH_OUTPUT" "config_load_from_file" "$BUDGET_CONFIG_LOAD" "Config Load" || FAILURES=$((FAILURES + 1))
-  check_budget "$BENCH_OUTPUT" "theme_manager_load" "$BUDGET_THEME_LOAD" "Theme Manager Load" || FAILURES=$((FAILURES + 1))
-  check_budget "$BENCH_OUTPUT" "version_command_spawn" "$BUDGET_VERSION_SPAWN" "Version Command Spawn" || FAILURES=$((FAILURES + 1))
-
-  # 5k-file corpus (gpy-agent/benches/language_bench.rs).
-  check_budget "$BENCH_OUTPUT" "lang_detect_5k" "$BUDGET_LANG_DETECT" "Language Detection (5k-file corpus)" || FAILURES=$((FAILURES + 1))
-  # The bounded path the agent calls must cost one walk, not two (#1325).
-  check_ratio "$BENCH_OUTPUT" "lang_bounded_5k" "lang_detect_5k" "$BOUNDED_PERCENT" "Bounded Language Detection (5k-file corpus)" || FAILURES=$((FAILURES + 1))
+  for entry in "${BUDGETED[@]}"; do
+    read -r bench_id budget_var label <<<"$entry"
+    if [[ "$budget_var" == ratio ]]; then
+      check_ratio "$BENCH_OUTPUT" "$bench_id" "lang_detect_5k" "$BOUNDED_PERCENT" "$label" || FAILURES=$((FAILURES + 1))
+    else
+      check_budget "$BENCH_OUTPUT" "$bench_id" "${!budget_var}" "$label" || FAILURES=$((FAILURES + 1))
+    fi
+  done
 
   if grep -q "budget exceeded" <<<"$BENCH_OUTPUT"; then
     echo "Error: Performance budget exceeded in benchmark output"

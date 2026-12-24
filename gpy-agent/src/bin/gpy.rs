@@ -676,7 +676,11 @@ fn run(command: Commands) -> Result<ExitCode> {
         Commands::Disable { segment } => commands::segments::disable(&segment)?,
         Commands::Segments => commands::segments::list()?,
         Commands::Config { action } => run_config(action)?,
-        Commands::Doctor { verbose } => commands::doctor::run(verbose)?,
+        Commands::Doctor { verbose } => {
+            #[cfg(unix)]
+            gpy_agent::interrupt::end_children_on_interrupt();
+            commands::doctor::run(verbose)?;
+        }
         #[cfg(unix)]
         Commands::Prompt(prompt) => return prompt_cli::run(prompt),
         Commands::Debug { action } => run_debug(action)?,
@@ -696,6 +700,8 @@ fn run(command: Commands) -> Result<ExitCode> {
             refresh_stale: false,
         } => return run_setup(shell, from, non_interactive, check, redetect_icons),
         Commands::Uninstall { yes, purge_config } => {
+            #[cfg(unix)]
+            gpy_agent::interrupt::end_children_on_interrupt();
             return commands::uninstall::run(&commands::uninstall::UninstallOptions {
                 yes,
                 purge_config,

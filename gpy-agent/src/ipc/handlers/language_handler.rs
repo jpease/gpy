@@ -12,9 +12,11 @@ use crate::language::display::{DisplayRequest, Versions, background_display_info
 use crate::language::venv::PythonVenv;
 use crate::language::version::VersionPins;
 use crate::language::{DetectedLanguage, DetectionCache};
+use crate::sync_ext::MutexExt;
 use crate::theme::ThemeConfig;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Handler for programming language detection queries.
@@ -26,6 +28,8 @@ pub struct LanguageHandler {
     /// status refresh does not find the fresh result due and walk again.
     git_cache: Arc<GitStatusCache>,
     in_flight: SingleFlight<PathBuf, Detection>,
+    /// Whom each job in `in_flight` publishes for; see [`AskedFrom`].
+    asked_from: Arc<AskedFrom>,
     /// Version probes running off the request path, one per [`ProbeKey`].
     probes_in_flight: SingleFlight<ProbeKey, ()>,
     /// Tells whether change events keep a repository's detection current.
@@ -56,9 +60,47 @@ struct VersionScope {
     forwarded: Option<String>,
 }
 
+/// The project of one request.
+#[derive(Clone, Copy)]
+struct Project<'a> {
+    /// Where its languages are detected, cached and probed for versions.
+    root: &'a Path,
+    /// Where its entries are published: the path the shell reads them under.
+    cache_path: &'a Path,
+    /// Whether change events keep its detection current; see
+    /// [`LanguageHandler::is_watched`].
+    watched: bool,
+}
+
+impl<'a> Project<'a> {
+    /// `detection` of this project, held by `cache`, to publish.
+    const fn cached(
+        self,
+        detection: &'a Detection,
+        cache: &'a DetectionCache,
+    ) -> CachedDetection<'a> {
+        CachedDetection {
+            detection,
+            cache,
+            root: self.root,
+            watched: self.watched,
+        }
+    }
+}
+
 /// How many version probes one request waits for: a second one when a version
 /// file was edited during the first.
 const PROBE_ROUNDS: u32 = 2;
+
+/// By project root, the paths whose entries its detection job publishes:
+/// every [`Project::cache_path`] a request started or joined the job from.
+/// Outside git the shells of one project read entries under different paths.
+///
+/// Locked while a request adds its path and starts or joins the job, and
+/// while the job frees its slot and takes the paths, so no path is added to
+/// a job that has already taken them. Nothing takes it while holding a lock
+/// of the `in_flight` jobs.
+type AskedFrom = Mutex<HashMap<PathBuf, HashSet<PathBuf>>>;
 
 type LanguageJob = SharedJob<Detection>;
 type LanguageJobGuard = JobGuard<PathBuf, Detection>;
@@ -76,6 +118,7 @@ impl LanguageHandler {
             language_cache,
             git_cache,
             in_flight: SingleFlight::new(),
+            asked_from: Arc::default(),
             probes_in_flight: SingleFlight::new(),
             watcher: None,
         }
@@ -128,6 +171,11 @@ impl LanguageHandler {
         } else {
             request_path
         };
+        let project = Project {
+            root: &repo_root,
+            cache_path,
+            watched: in_git_repo && self.is_watched(&repo_root, &config),
+        };
 
         // Recorded before any job starts, so background writes render this
         // shell's entries too, even when this request times out. Resolved
@@ -140,21 +188,20 @@ impl LanguageHandler {
             crate::language::venv::resolve_python_venv(&repo_root, virtual_env.map(Path::new));
 
         // On a cold miss, wait on the single-flight job only up to a bounded budget.
-        let detected_languages =
-            if let Some((cached, age)) = self.language_cache.get_with_age(&repo_root) {
-                // Never wait here: the stale value is served now and the job's
-                // result reaches the shell through the repaint doorbell.
-                self.revalidate_stale_hit(&repo_root, cache_path, in_git_repo, age);
-                cached
-            } else {
-                let job = self.language_detection_job(&repo_root, cache_path);
-                let Some(detected) = job.wait_timeout(remaining(deadline)) else {
-                    // Error rather than empty success, so a slow scan never
-                    // clobbers a good prompt with a blank one.
-                    return Err(HandlerError::TimedOut("Language detection"));
-                };
-                detected
+        let detected_languages = if let Some(cached) = self.language_cache.detection(&repo_root) {
+            // Never wait here: the stale value is served now and the job's
+            // result reaches the shell through the repaint doorbell.
+            self.revalidate_stale_hit(project, &cached);
+            cached
+        } else {
+            let job = self.language_detection_job(project);
+            let Some(detected) = job.wait_timeout(remaining(deadline)) else {
+                // Error rather than empty success, so a slow scan never
+                // clobbers a good prompt with a blank one.
+                return Err(HandlerError::TimedOut("Language detection"));
             };
+            detected
+        };
 
         // Versions come from the caches; a cold one is probed by a background
         // job, waited on only for what is left of the budget.
@@ -176,13 +223,8 @@ impl LanguageHandler {
             if let Ok(languages) = display_info(&request, Versions::Cached) {
                 break (languages, true);
             }
-            let (probe, started_here) = self.version_probe_job(
-                cache_path,
-                &repo_root,
-                &detected_languages,
-                &scope,
-                prev_bg,
-            );
+            let (probe, started_here) =
+                self.version_probe_job(project, &detected_languages, &scope, prev_bg);
             // Error rather than a version-less render, for the same reason as
             // a slow detection.
             probe
@@ -212,21 +254,14 @@ impl LanguageHandler {
 
         // Refresh the instant cache and repaint other live shells on change.
         if publish {
-            self.publish_request_languages(
-                cache_path,
-                prev_bg,
-                &config,
-                &detected_languages,
-                &repo_root,
-                &scope,
-            );
+            self.publish_request_languages(project, prev_bg, &config, &detected_languages, &scope);
         }
 
         Ok(Response::Language { languages })
     }
 
     /// Publish the entries of `detected`, the detection a request served for
-    /// `repo_root`, under `cache_path` (and `prev_bg`), with the cached
+    /// `project` (and `prev_bg`), with the cached
     /// versions and the request's `scope`. The entries are computed
     /// again for the inputs current at write time: a config reload's config,
     /// which the manager has not stored yet while the reload runs, may
@@ -235,28 +270,22 @@ impl LanguageHandler {
     /// ([`CachedDetection`]).
     fn publish_request_languages(
         &self,
-        cache_path: &Path,
+        project: Project<'_>,
         prev_bg: Option<&str>,
         config: &Config,
         detected: &Detection,
-        repo_root: &Path,
         scope: &VersionScope,
     ) {
-        let cached = CachedDetection {
-            detection: detected,
-            cache: &self.language_cache,
-            root: repo_root,
-        };
         Self::publish_languages(
             &self.render,
-            cache_path,
+            project.cache_path,
             prev_bg,
             LanguageReaders::Request(scope.forwarded.as_deref()),
-            cached,
+            project.cached(detected, &self.language_cache),
             config,
             |render_config, render_theme, languages, _venv| {
                 let display = DisplayRequest::new(languages, render_theme, &render_config.language)
-                    .with_cwd(Some(repo_root))
+                    .with_cwd(Some(project.root))
                     .with_pins(scope.pins.as_ref())
                     .with_venv(scope.venv.as_ref());
                 display_info(&display, Versions::Settled).unwrap_or_default()
@@ -265,29 +294,29 @@ impl LanguageHandler {
     }
 
     /// Probe `detected`'s cold versions off the request path, publish them for
-    /// `cache_path` (and `prev_bg`), repainting on change, then complete. One
+    /// `project` (and `prev_bg`), repainting on change, then complete. One
     /// job per [`ProbeKey`]; a request that finds another request's job
     /// running waits for it, and is `false` in the returned pair. A
     /// detection stored after `detected` is probed and published instead
     /// ([`CachedDetection`]).
     fn version_probe_job(
         &self,
-        cache_path: &Path,
-        repo_root: &Path,
+        project: Project<'_>,
         detected: &Detection,
         scope: &VersionScope,
         prev_bg: Option<&str>,
     ) -> (Arc<SharedJob<()>>, bool) {
         let render = self.render.clone();
         let language_cache = self.language_cache.clone();
-        let cache_path_owned = cache_path.to_path_buf();
-        let repo_root_owned = repo_root.to_path_buf();
+        let cache_path_owned = project.cache_path.to_path_buf();
+        let repo_root_owned = project.root.to_path_buf();
+        let watched = project.watched;
         let detected_owned = detected.clone();
         let scope_owned = scope.clone();
         let prev_bg_owned = prev_bg.map(str::to_owned);
         let mut started = false;
         let job_key = ProbeKey {
-            root: repo_root.to_path_buf(),
+            root: project.root.to_path_buf(),
             venv: scope.venv.as_ref().map(|venv| venv.dir().to_path_buf()),
             pins: scope.pins.as_ref().map(VersionPins::stamp),
         };
@@ -295,17 +324,17 @@ impl LanguageHandler {
             started = true;
             spawn_detached(move || {
                 let config = render.config_manager.get();
-                let cached = CachedDetection {
-                    detection: &detected_owned,
-                    cache: &language_cache,
+                let probed = Project {
                     root: &repo_root_owned,
+                    cache_path: &cache_path_owned,
+                    watched,
                 };
                 Self::publish_languages(
                     &render,
-                    &cache_path_owned,
+                    probed.cache_path,
                     prev_bg_owned.as_deref(),
                     LanguageReaders::Request(scope_owned.forwarded.as_deref()),
-                    cached,
+                    probed.cached(&detected_owned, &language_cache),
                     &config,
                     |render_config, theme, languages, _venv| {
                         let display =
@@ -322,65 +351,77 @@ impl LanguageHandler {
         (job, started)
     }
 
-    /// Start a background re-detection for a cache hit older than
-    /// [`LANGUAGE_REFRESH_INTERVAL`] in a directory no watch covers:
-    /// outside a git repository, in one the git gate excludes (`git` unlisted
-    /// or under a `git.skip_paths` entry), with `agent.live_updates` off, or
-    /// in a repository without a live watch ([`Watch::Unwatched`]: the
-    /// watcher is disabled or failed to start, the watch could not be armed,
-    /// or no shell is registered there). A handler with no watcher slot takes
-    /// a repository as watched. The job publishes under `cache_path`, the key
-    /// the requesting shell reads. Never awaited.
-    fn revalidate_stale_hit(
-        &self,
-        repo_root: &Path,
-        cache_path: &Path,
-        in_git_repo: bool,
-        age: Duration,
-    ) {
-        if age < LANGUAGE_REFRESH_INTERVAL {
-            return;
-        }
-        let config = self.render.config_manager.get();
-        let unwatched = !in_git_repo
-            || !config.git_enabled_for(repo_root)
-            || !config.agent.live_updates
-            || matches!(
-                watch_state(self.watcher.as_ref(), repo_root, &config),
+    /// Whether a live watch reports changes to the git repository at
+    /// `repo_root`, so its detection is current until one does. It is not in
+    /// a repository the git gate excludes (`git` unlisted or under a
+    /// `git.skip_paths` entry), with `agent.live_updates` off, or without a
+    /// live watch ([`Watch::Unwatched`]: the watcher is disabled or failed to
+    /// start, the watch could not be armed, or no shell is registered
+    /// there). A handler with no watcher slot takes a repository as watched.
+    fn is_watched(&self, repo_root: &Path, config: &Config) -> bool {
+        config.agent.live_updates
+            && config.git_enabled_for(repo_root)
+            && !matches!(
+                watch_state(self.watcher.as_ref(), repo_root, config),
                 Watch::Unwatched
-            );
-        if unwatched {
-            drop(self.language_detection_job(repo_root, cache_path));
+            )
+    }
+
+    /// Start a background re-detection when `cached`, which a request is
+    /// about to serve for `project`, is older than
+    /// [`LANGUAGE_REFRESH_INTERVAL`] and no watch covers the project. The job
+    /// publishes for `project`, whose entries stay as old as `cached` until
+    /// then ([`CachedDetection::watched`]). Never awaited.
+    fn revalidate_stale_hit(&self, project: Project<'_>, cached: &Detection) {
+        if !project.watched
+            && cached
+                .age()
+                .is_some_and(|age| age >= LANGUAGE_REFRESH_INTERVAL)
+        {
+            drop(self.language_detection_job(project));
         }
     }
 
-    fn language_detection_job(&self, repo_root: &Path, cache_path: &Path) -> Arc<LanguageJob> {
+    /// Detect the languages of `project` off the request path, one job per
+    /// root, and publish them for each project path that asked meanwhile
+    /// ([`AskedFrom`]).
+    fn language_detection_job(&self, project: Project<'_>) -> Arc<LanguageJob> {
         let language_cache = self.language_cache.clone();
         let git_cache = Arc::clone(&self.git_cache);
         let render = self.render.clone();
-        let repo_root_owned = repo_root.to_path_buf();
-        let cache_path_owned = cache_path.to_path_buf();
+        let repo_root_owned = project.root.to_path_buf();
+        let watched = project.watched;
+        let job_asked_from = Arc::clone(&self.asked_from);
+        let mut asked_from = self.asked_from.lock_or_recover();
+        asked_from
+            .entry(project.root.to_path_buf())
+            .or_default()
+            .insert(project.cache_path.to_path_buf());
         // Fallback if the job panics before finishing: a detection the cache
         // never holds, so publishing it writes nothing.
-        self.in_flight.get_or_start(
+        let job = self.in_flight.get_or_start(
             repo_root_owned.clone(),
             Detection::default(),
             move |guard| {
                 Self::spawn_language_detection_job(
                     repo_root_owned,
-                    cache_path_owned,
+                    watched,
+                    job_asked_from,
                     language_cache,
                     git_cache,
                     render,
                     guard,
                 );
             },
-        )
+        );
+        drop(asked_from);
+        job
     }
 
     fn spawn_language_detection_job(
         repo_root: PathBuf,
-        cache_path: PathBuf,
+        watched: bool,
+        asked_from: Arc<AskedFrom>,
         language_cache: DetectionCache,
         git_cache: Arc<GitStatusCache>,
         render: RenderDeps,
@@ -405,47 +446,46 @@ impl LanguageHandler {
                     detection_mode,
                 )
             });
-            guard.finish(detected.clone());
-            Self::publish_language_status(
-                &render,
-                &language_cache,
-                &repo_root,
-                &cache_path,
-                &detected,
-            );
+            let cache_paths = {
+                let mut asked = asked_from.lock_or_recover();
+                guard.finish(detected.clone());
+                asked.remove(&repo_root).unwrap_or_default()
+            };
+            for cache_path in &cache_paths {
+                let project = Project {
+                    root: &repo_root,
+                    cache_path,
+                    watched,
+                };
+                Self::publish_language_status(&render, &language_cache, project, &detected);
+            }
         };
 
         spawn_detached(job);
     }
 
-    /// Write the instant-prompt cache under `cache_path`, for every reader
+    /// Write the instant-prompt cache of `project`, for every reader
     /// recorded there, and repaint live
     /// shells when the detected languages change the rendered output.
-    /// Versions are probed in `repo_root`, where `language_cache` holds
-    /// `detected`; a detection stored after it is published instead
-    /// ([`CachedDetection`]).
+    /// `language_cache` holds `detected` for the project; a detection stored
+    /// after it is published instead ([`CachedDetection`]).
     fn publish_language_status(
         deps: &RenderDeps,
         language_cache: &DetectionCache,
-        repo_root: &Path,
-        cache_path: &Path,
+        project: Project<'_>,
         detected: &Detection,
     ) {
-        let cached = CachedDetection {
-            detection: detected,
-            cache: language_cache,
-            root: repo_root,
-        };
         // No request context, so prev_bg is None.
         Self::publish_languages(
             deps,
-            cache_path,
+            project.cache_path,
             None,
             LanguageReaders::Recorded,
-            cached,
+            project.cached(detected, language_cache),
             &deps.config_manager.get(),
             |render_config, theme, languages, venv| {
-                background_display_info(languages, theme, &render_config.language, repo_root, venv)
+                let language = &render_config.language;
+                background_display_info(languages, theme, language, project.root, venv)
             },
         );
     }
@@ -500,9 +540,9 @@ mod tests {
     use crate::ipc::ClientDirectory;
     use crate::ipc::fixtures::render_deps;
     use crate::language::DetectedLanguage;
-    use std::sync::Mutex;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::SystemTime;
 
     fn make_handler() -> (LanguageHandler, Arc<ClientDirectory>) {
         make_handler_with(InstantPromptCache::new_for_test(), Config::default())
@@ -526,6 +566,15 @@ mod tests {
             ),
             registry,
         )
+    }
+
+    /// The repository at `root`, watched.
+    const fn watched(root: &Path) -> Project<'_> {
+        Project {
+            root,
+            cache_path: root,
+            watched: true,
+        }
     }
 
     /// Run a synchronous detection request for `repo_root`, forwarding `venv`.
@@ -646,8 +695,7 @@ mod tests {
         LanguageHandler::publish_language_status(
             &handler.render,
             &handler.language_cache,
-            &repo_root,
-            &repo_root,
+            watched(&repo_root),
             &detected,
         );
         assert!(holds(Some(&first), "3.9.10"), "not rendered again");
@@ -816,7 +864,7 @@ mod tests {
                 venv: Some(PythonVenv::Forwarded(forwarded.clone())),
                 forwarded: forwarded.to_str().map(str::to_owned),
             };
-            handler.version_probe_job(&root, &root, &detected, &scope, None)
+            handler.version_probe_job(watched(&root), &detected, &scope, None)
         };
 
         let (old, old_started) = start();
@@ -1594,6 +1642,196 @@ mod tests {
             .collect()
     }
 
+    /// The language files of `dir` in `cache_dir`: name after the key,
+    /// content and mtime, sorted.
+    fn language_files(cache_dir: &Path, dir: &Path) -> Vec<(String, String, SystemTime)> {
+        let prefix = format!("{}.lang", InstantPromptCache::cache_key(dir));
+        let mut files: Vec<_> = std::fs::read_dir(cache_dir)
+            .expect("read cache dir")
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rest = name.strip_prefix(&prefix)?.to_owned();
+                let content = std::fs::read_to_string(entry.path()).expect("cache file");
+                let modified = entry.metadata().and_then(|meta| meta.modified());
+                Some((rest, content, modified.expect("mtime")))
+            })
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "nothing published for {}", dir.display());
+        files
+    }
+
+    /// Age of a detection that is reused, not run again.
+    const REUSED_AGE: Duration = Duration::from_secs(20);
+
+    /// Whether the language files of `dir` are stamped with a time nearer to
+    /// [`REUSED_AGE`] ago (`true`) than to the present; all alike.
+    fn entries_look_reused(cache_dir: &Path, dir: &Path) -> bool {
+        let cutoff = SystemTime::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("seconds ago are representable");
+        let files = language_files(cache_dir, dir);
+        let reused = files
+            .iter()
+            .filter(|(_, _, modified)| *modified < cutoff)
+            .count();
+        assert!(
+            reused == 0 || reused == files.len(),
+            "mixed ages: {files:?}"
+        );
+        reused > 0
+    }
+
+    /// A default config that probes no versions.
+    fn versionless() -> Config {
+        let mut config = Config::default();
+        config.language.show_versions = false;
+        config
+    }
+
+    /// #348: where no watch vouches for a detection, publishing it again must
+    /// not make it look newer, or the shell trusts it for another TTL on top
+    /// of its age. With a watch it is current however old it is.
+    #[test]
+    fn a_request_publishes_an_unwatched_detection_as_old_as_it_is() {
+        let nothing_watches = || -> WatcherSlot { Arc::new(Mutex::new(None)) };
+        let mut live_updates_off = versionless();
+        live_updates_off.agent.live_updates = false;
+        let mut git_off = versionless();
+        git_off.ui.enabled_segments.retain(|name| name != "git");
+        let cases = [
+            ("outside git", false, versionless(), None, true),
+            (
+                "no watcher",
+                true,
+                versionless(),
+                Some(nothing_watches()),
+                true,
+            ),
+            ("live updates off", true, live_updates_off, None, true),
+            ("git excluded", true, git_off, None, true),
+            ("watched", true, versionless(), None, false),
+        ];
+        for (case, in_git, config, slot, keeps_age) in cases {
+            let cache_dir = tempfile::TempDir::new().expect("cache dir");
+            let (mut handler, _registry) = make_handler_with(
+                InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+                config,
+            );
+            if let Some(watcher) = slot {
+                handler = handler.with_watcher(watcher);
+            }
+            let temp_dir = tempfile::TempDir::new().expect("temp dir");
+            let root = std::fs::canonicalize(temp_dir.path()).expect("canonicalize");
+            if in_git {
+                std::fs::create_dir_all(root.join(".git")).expect("git dir");
+            }
+            handler.language_cache.set(&root, languages(&["rust"]));
+            handler.language_cache.age_entry_for_test(&root, REUSED_AGE);
+
+            for entries in ["new", "existing"] {
+                detect(&handler, &root, None).expect("request");
+                assert_eq!(
+                    entries_look_reused(cache_dir.path(), &root),
+                    keeps_age,
+                    "{case}, {entries} entries"
+                );
+            }
+        }
+    }
+
+    /// The version probe a request starts publishes the same reused
+    /// detection, so it keeps its age too (#348).
+    #[cfg(unix)]
+    #[test]
+    fn a_version_probe_publishes_an_unwatched_detection_as_old_as_it_is() {
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            Config::default(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let root = std::fs::canonicalize(temp_dir.path()).expect("canonicalize");
+        let forwarded = root.join("activated");
+        let log = root.join("probe.log");
+        write_logging_python(&forwarded, &log, "3.7.4");
+        handler.language_cache.set(&root, languages(&["python"]));
+        handler.language_cache.age_entry_for_test(&root, REUSED_AGE);
+
+        let response = detect(&handler, &root, Some(&forwarded)).expect("request");
+
+        assert_eq!(python_version(&response).as_deref(), Some("3.7.4"));
+        assert!(log.exists(), "control: the probe job ran and published");
+        assert!(entries_look_reused(cache_dir.path(), &root));
+    }
+
+    /// Outside git, shells in two directories of a project ask while one
+    /// re-detection runs: it publishes for both, and once it has, neither a
+    /// further request nor the stale entries it replaced start another.
+    #[test]
+    fn a_shared_redetection_publishes_for_every_directory_that_asked() {
+        let cache_dir = tempfile::TempDir::new().expect("cache dir");
+        let (handler, _registry) = make_handler_with(
+            InstantPromptCache::new_in_dir(cache_dir.path().to_path_buf()).expect("cache"),
+            versionless(),
+        );
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let root = std::fs::canonicalize(temp_dir.path()).expect("canonicalize");
+        write_rust_project(&root);
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        handler.language_cache.set(&root, languages(&["python"]));
+        handler.language_cache.age_entry_for_test(
+            &root,
+            LANGUAGE_REFRESH_INTERVAL.saturating_add(Duration::from_secs(1)),
+        );
+        // One blocking thread, held until both shells have asked: the job
+        // they share starts after that, and `drain` returns after it.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime");
+        let _entered = runtime.enter();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || held.recv());
+        let drain = || {
+            runtime
+                .block_on(runtime.spawn_blocking(|| ()))
+                .expect("the blocking thread is alive");
+        };
+        let shown = |dir: &Path| {
+            language_files(cache_dir.path(), dir)
+                .into_iter()
+                .map(|(name, content, _)| (name, content))
+                .collect::<Vec<_>>()
+        };
+
+        for dir in [&root, &docs] {
+            detect(&handler, dir, None).expect("stale hit request");
+            assert!(entries_look_reused(cache_dir.path(), dir));
+        }
+        let before = shown(&docs);
+        drop(release);
+        drain();
+
+        assert_ne!(shown(&root), before, "control: the starter's directory");
+        assert_eq!(shown(&docs), shown(&root), "the directory that joined");
+        let redetected = handler
+            .language_cache
+            .detection(&root)
+            .expect("cached detection");
+        for dir in [&root, &docs] {
+            assert!(!entries_look_reused(cache_dir.path(), dir));
+            detect(&handler, dir, None).expect("request after the job");
+        }
+        drain();
+        assert!(
+            handler.language_cache.holds(&root, &redetected),
+            "one stale detection must lead to one re-detection"
+        );
+    }
+
     /// A project holds a detection made under `markers` (Rust and a stray
     /// Python script), published; then a `language.detection_mode` reload to
     /// `hybrid` lands as `handle_config_reload` applies it to the caches the
@@ -1627,8 +1865,7 @@ mod tests {
             LanguageHandler::publish_language_status(
                 &handler.render,
                 &handler.language_cache,
-                &root,
-                &root,
+                watched(&root),
                 &detected,
             );
             detected
@@ -1676,8 +1913,7 @@ mod tests {
             LanguageHandler::publish_language_status(
                 &handler.render,
                 &handler.language_cache,
-                root,
-                root,
+                watched(root),
                 held,
             );
         });
@@ -1689,7 +1925,7 @@ mod tests {
     fn a_version_probe_finishing_after_a_mode_reload_leaves_the_redetection() {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
             let (probe, started) =
-                handler.version_probe_job(root, root, held, &VersionScope::default(), None);
+                handler.version_probe_job(watched(root), held, &VersionScope::default(), None);
             assert!(started, "control: no other probe runs");
             probe
                 .wait_timeout(Duration::from_secs(30))
@@ -1704,7 +1940,7 @@ mod tests {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
             let config = handler.render.config_manager.get();
             let scope = VersionScope::default();
-            handler.publish_request_languages(root, None, &config, held, root, &scope);
+            handler.publish_request_languages(watched(root), None, &config, held, &scope);
         });
     }
 }

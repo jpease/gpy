@@ -3,9 +3,15 @@
 use std::process::{Child, Command, Output};
 use std::sync::mpsc;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 /// Grace period after `SIGTERM` before escalating to `SIGKILL` on timeout.
 const TIMEOUT_KILL_GRACE: Duration = Duration::from_millis(250);
+
+/// How often a timed-out group is checked once its leader has exited.
+#[cfg(unix)]
+const GROUP_POLL: Duration = Duration::from_millis(5);
 
 /// Why a timed-waited child process didn't produce output.
 #[derive(Debug)]
@@ -108,7 +114,7 @@ pub fn wait_with_timeout(child: BoundedChild, timeout: Duration) -> Result<Outpu
 
 /// [`wait_with_timeout`] with `grace` between `SIGTERM` and `SIGKILL`, for a
 /// child that holds `SIGTERM` off while it does something that must not be cut
-/// short. Returns as soon as the child exits.
+/// short. Returns as soon as the child and all it started in its group exit.
 ///
 /// # Errors
 /// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
@@ -150,8 +156,8 @@ pub fn wait_with_timeout_and_reap(
     }
 }
 
-/// `SIGTERM`, wait up to `grace`, then `SIGKILL` and wait up to `reap`.
-/// No-op off Unix.
+/// `SIGTERM` the group, give it up to `grace` to end, then `SIGKILL` what is
+/// left and wait up to `reap` for the child. No-op off Unix.
 fn terminate_timed_out_child(
     raw_pid: u32,
     result_rx: &mpsc::Receiver<std::io::Result<Output>>,
@@ -160,13 +166,20 @@ fn terminate_timed_out_child(
 ) {
     #[cfg(unix)]
     {
-        signal_process_group(raw_pid, nix::sys::signal::Signal::SIGTERM);
-        if result_rx.recv_timeout(grace).is_err() {
-            signal_process_group(raw_pid, nix::sys::signal::Signal::SIGKILL);
-            if !reap.is_zero() {
-                let _ = result_rx.recv_timeout(reap);
-            }
+        let Ok(leader) = i32::try_from(raw_pid).map(nix::unistd::Pid::from_raw) else {
+            return;
+        };
+        let asked = Instant::now();
+        let _ = nix::sys::signal::killpg(leader, nix::sys::signal::Signal::SIGTERM);
+        // Once the waiting thread has collected the child, a process that
+        // held none of its pipes can still be in the group.
+        if result_rx.recv_timeout(grace).is_ok() && group_empties(leader, asked, grace) {
+            return;
         }
+        let killed = Instant::now();
+        // The waiting thread collects the child.
+        crate::interrupt::kill_until_empty(&mut [Some(leader)], |_| {});
+        let _ = result_rx.recv_timeout(reap.saturating_sub(killed.elapsed()));
     }
     #[cfg(not(unix))]
     {
@@ -174,11 +187,19 @@ fn terminate_timed_out_child(
     }
 }
 
-/// Signal the process group led by `raw_pid`; `ESRCH` is harmless.
+/// Whether the group of `leader` is empty before `grace` has passed since
+/// `asked`. No process gets the ID of a group that has a member, so what each
+/// check finds is the same group.
 #[cfg(unix)]
-fn signal_process_group(raw_pid: u32, signal: nix::sys::signal::Signal) {
-    if let Ok(pid) = i32::try_from(raw_pid) {
-        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal);
+fn group_empties(leader: nix::unistd::Pid, asked: Instant, grace: Duration) -> bool {
+    loop {
+        if nix::sys::signal::killpg(leader, None).is_err() {
+            return true;
+        }
+        if asked.elapsed() >= grace {
+            return false;
+        }
+        std::thread::sleep(GROUP_POLL);
     }
 }
 
@@ -187,6 +208,7 @@ mod tests {
 
     use super::*;
     use std::process::Stdio;
+    #[cfg(not(unix))]
     use std::time::Instant;
 
     #[test]
@@ -235,5 +257,83 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "wait must return promptly after SIGKILL escalation, took {elapsed:?}"
         );
+    }
+
+    /// Run `script` with `args` in a group of its own, time it out after
+    /// `timeout`, and return whether that left the group empty; a member left
+    /// is killed.
+    #[cfg(unix)]
+    fn timeout_empties_group(
+        script: &str,
+        args: &[&std::path::Path],
+        timeout: Duration,
+        grace: Duration,
+    ) -> bool {
+        let mut command = Command::new("sh");
+        command.args(["-c", script, "sh"]).args(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = spawn_bounded(&mut command).expect("spawn sh");
+        let group = nix::unistd::Pid::from_raw(i32::try_from(child.child.id()).expect("a PID"));
+
+        let result = wait_with_timeout_and_grace(child, timeout, grace);
+        assert!(matches!(result, Err(WaitError::TimedOut(_))), "{result:?}");
+
+        // A dead member counts until it is collected.
+        let empty = group_empties(group, Instant::now(), Duration::from_secs(2));
+        crate::interrupt::kill_until_empty(&mut [Some(group)], |_| {});
+        empty
+    }
+
+    /// On macOS a process being forked can miss the group's `SIGKILL` (#351).
+    /// Whether one does is up to the kernel: a single kill left a member in 9
+    /// of 12 runs of this script, so it passes four with a chance of about
+    /// 1 in 250.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_leaves_nothing_of_a_group_that_keeps_forking() {
+        for _ in 0_u8..4_u8 {
+            assert!(
+                timeout_empties_group(
+                    "trap '' TERM; while :; do sleep 20 >/dev/null 2>&1 & done",
+                    &[],
+                    Duration::from_millis(40),
+                    Duration::from_millis(20),
+                ),
+                "a member of the group outlived the timeout"
+            );
+        }
+    }
+
+    /// The child ends at `SIGTERM`; what it started ignores that and holds
+    /// none of its pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_ends_what_outlives_the_child() {
+        assert!(
+            timeout_empties_group(
+                "trap '' TERM; sleep 30 >/dev/null 2>&1 & trap - TERM; wait",
+                &[],
+                Duration::from_millis(300),
+                Duration::from_millis(50),
+            ),
+            "a member of the group outlived the timeout"
+        );
+    }
+
+    /// The grace is the whole group's, also when the child ends at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_gives_what_outlives_the_child_its_grace() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let saved = dir.path().join("saved");
+        let empty = timeout_empties_group(
+            "(trap 'sleep 0.2; echo >\"$1\"; exit' TERM; while :; do sleep 0.02; done) \
+             >/dev/null 2>&1 & wait",
+            &[&saved],
+            Duration::from_millis(500),
+            Duration::from_secs(10),
+        );
+        assert!(saved.exists(), "killed before its grace was over");
+        assert!(empty, "a member of the group outlived the timeout");
     }
 }
