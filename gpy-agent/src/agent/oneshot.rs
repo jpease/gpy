@@ -8,7 +8,7 @@ use crate::formatter::{
 use crate::ipc::{LanguageInfo, Response};
 use crate::language::detector::Detector;
 use crate::language::display::background_display_info;
-use crate::template::Palette;
+use crate::template::{Color, Palette};
 use crate::theme::{ThemeConfig, load::load_theme};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -73,26 +73,41 @@ pub fn handle_oneshot_request(request: &OneshotRequest) -> Result<String> {
         return Ok(empty_language_output(request.format));
     };
     let palette = crate::palette::active_palette(&config);
-    render_response(request, &response, &config, &theme, palette)
+    render_response(request, &response, &config, &theme, palette, None)
 }
 
-/// Render the git status at `request.path` for a caller that already loaded
-/// the config, the theme (see [`configured_theme`]) and the palette, so none
-/// is read again. Serves git status whatever `request.request_type` says, so
-/// a binary that calls only this links no other request kind's code.
+/// Render the git status at `request.path`, after a segment with background
+/// `prev_bg`, for a caller that already loaded the config, the theme (see
+/// [`configured_theme`]) and the palette, so none is read again. Returns
+/// the text and the background the pill is drawn with, for the segment
+/// after it: the colour of the status's state, `None` when there is no
+/// status to draw. Serves git status whatever `request.request_type` says,
+/// so a binary that calls only this links no other request kind's code.
 ///
 /// # Errors
 /// Returns an error if reading the repository or rendering fails.
 #[cfg(unix)]
-pub(crate) fn render_git(
+pub(crate) fn render_git<'a>(
     request: &OneshotRequest,
     config: &Config,
-    theme: &ThemeConfig,
+    theme: &'a ThemeConfig,
     palette: Palette,
-) -> Result<String> {
+    prev_bg: Option<Color>,
+) -> Result<(String, Option<&'a str>)> {
     let _timer = crate::profiling::Timer::new("git_total");
     let response = git_response(request, config)?;
-    render_response(request, &response, config, theme, palette)
+    // `git_response` already hid the upstream when configured.
+    let bg = match &response {
+        Response::RepositoryStatus(repo) => Some(
+            theme
+                .segments
+                .git
+                .get_bg_color(crate::theme::GitState::from_status(repo)),
+        ),
+        _ => None,
+    };
+    let text = render_response(request, &response, config, theme, palette, prev_bg)?;
+    Ok((text, bg))
 }
 
 /// The `git_total` profiling timer, for git requests only.
@@ -101,7 +116,8 @@ fn git_total_timer(request: &OneshotRequest) -> Option<crate::profiling::Timer> 
         .then(|| crate::profiling::Timer::new("git_total"))
 }
 
-/// Format `response` in the format and chain position `request` asks for.
+/// Format `response` in the format and chain position `request` asks for,
+/// after a segment with background `prev_bg`.
 /// Knows nothing of how the response was built, so it is shared by every
 /// entry point without tying one request kind's code to another's.
 fn render_response(
@@ -110,11 +126,13 @@ fn render_response(
     config: &Config,
     theme: &ThemeConfig,
     palette: Palette,
+    prev_bg: Option<Color>,
 ) -> Result<String> {
     let format = request.format;
     let directory = DirectoryEnv::for_response(response, format, &config.ui.directory);
     let ctx = RenderContext::new(config, theme, request_position(request))
         .with_palette(palette)
+        .with_prev_colors(None, prev_bg)
         .with_directory(&directory);
     create_formatter(format).render(response, &ctx)
 }

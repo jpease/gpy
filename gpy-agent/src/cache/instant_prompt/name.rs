@@ -96,23 +96,33 @@ pub(super) enum CacheKind {
     GitBg,
     /// The git status segment.
     Git,
+    /// The background colour the language segment's last pill leaves for
+    /// the next chevron.
+    LangBg,
     /// The language segment.
     Lang,
 }
 
 impl CacheKind {
     /// Every kind.
-    /// `GitBg` precedes `Git`: parsing takes the first kind whose name prefixes
-    /// the variant, and `git` would claim `git_bg`.
-    const ALL: [Self; 3] = [Self::GitBg, Self::Git, Self::Lang];
+    /// `GitBg` precedes `Git`, and `LangBg` `Lang`: parsing takes the first
+    /// kind whose name prefixes the variant, and `git` would claim `git_bg`.
+    const ALL: [Self; 4] = [Self::GitBg, Self::Git, Self::LangBg, Self::Lang];
 
     /// Leading part of the variant, e.g. `git`.
     const fn as_str(self) -> &'static str {
         match self {
             Self::GitBg => "git_bg",
             Self::Git => "git",
+            Self::LangBg => "lang_bg",
             Self::Lang => "lang",
         }
+    }
+
+    /// Whether the kind belongs to the language segment's cache (entry,
+    /// presence marker or colour).
+    pub(super) const fn is_language(self) -> bool {
+        matches!(self, Self::Lang | Self::LangBg)
     }
 
     /// Whether the kind belongs to the git segment's cache (entry or colour).
@@ -161,11 +171,12 @@ impl CacheFileName<'_> {
     }
 
     /// Whether a restarted agent, which tracks `prev_bg` contexts in memory
-    /// only, would never refresh this file: every language file, and any
+    /// only, would never refresh this file: every language file, the
+    /// language colour included, and any
     /// rendered for a specific `prev_bg` (a git presence marker an older
     /// agent left too).
     pub(super) fn is_unrefreshable(&self) -> bool {
-        self.kind == CacheKind::Lang || self.token != NO_PREV_BG_TOKEN
+        self.kind.is_language() || self.token != NO_PREV_BG_TOKEN
     }
 }
 

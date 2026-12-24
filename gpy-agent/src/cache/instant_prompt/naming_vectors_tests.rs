@@ -44,9 +44,10 @@ fn instant_cache_naming_shared_vectors() {
                 assert_eq!(actual, cell(expected), "suffix row {row:?}");
                 checked = checked.saturating_add(1);
             }
-            // The git background file tail is checked by
-            // `git_bg_names_match_the_shared_vectors`.
-            ["bgfile", ..] => {}
+            // The background file tails are checked by
+            // `git_bg_names_match_the_shared_vectors` and
+            // `lang_bg_names_match_the_shared_vectors`.
+            ["bgfile" | "langbgfile", ..] => {}
             _ => panic!("unknown or short row {row:?}"),
         }
     }

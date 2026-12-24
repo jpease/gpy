@@ -9,13 +9,21 @@ use super::epoch::WriteGate;
 use super::files::get_instant_cache_dir;
 use super::key::{cache_file_parts, find_project_root, path_to_cache_key};
 use super::name::{
-    CacheFileName, CacheKind, LangScope, PRESENCE_TOKEN, SEGMENT_POSITIONS, prev_bg_token,
+    CacheFileName, CacheKind, LangScope, NO_PREV_BG_TOKEN, PRESENCE_TOKEN, SEGMENT_POSITIONS,
+    prev_bg_token,
 };
 use super::{Contexts, InstantPromptCache};
 use crate::Result;
+use crate::config::Config;
 use crate::debug_log;
 use crate::formatter::PromptDialect;
+use crate::formatter::language_resolver::select_languages;
+use crate::ipc::LanguageInfo;
+use crate::shell::Shell;
 use crate::sync_ext::RwLockExt;
+use crate::template::Palette;
+use crate::theme::ThemeConfig;
+use crate::theme::export::resolve_shell_color;
 use std::path::{Path, PathBuf};
 
 /// Most virtualenvs remembered per project, the shell forwarding none
@@ -115,6 +123,48 @@ impl InstantPromptCache {
                 );
             }
         }
+    }
+
+    /// Record the background of the last pill `languages` draw for `scope`,
+    /// per dialect, for the segment after the language one: the colour of
+    /// the last language [`select_languages`] keeps, empty when it keeps
+    /// none. `true` when any file changed. Each
+    /// file passes `gate`. A failed write is logged: shells fall back to
+    /// the segment's own colour.
+    pub(super) fn write_lang_bg(
+        &self,
+        key: &str,
+        scope: &LangScope,
+        languages: &[LanguageInfo],
+        inputs: (&Config, &ThemeConfig, &Palette),
+        gate: Option<&WriteGate<'_>>,
+    ) -> bool {
+        let (config, theme, palette) = inputs;
+        let last = select_languages(config, theme, languages)
+            .last()
+            .map(|language| language.color.as_str());
+        let token = scope.token(NO_PREV_BG_TOKEN);
+        let mut changed = false;
+        for dialect in PromptDialect::ALL {
+            let shell = match dialect {
+                PromptDialect::Ansi => Shell::Fish,
+                PromptDialect::BashPrompt => Shell::Bash,
+                PromptDialect::ZshPrompt => Shell::Zsh,
+            };
+            let name = CacheFileName {
+                key,
+                kind: CacheKind::LangBg,
+                position: SEGMENT_POSITIONS[0],
+                token: &token,
+                dialect,
+            };
+            let color = last.map_or_else(String::new, |bg| resolve_shell_color(shell, palette, bg));
+            match self.write_cache_file(&name, &color, gate) {
+                Ok(wrote) => changed |= wrote,
+                Err(e) => debug_log!("cache", "Could not write language background cache: {e}"),
+            }
+        }
+        changed
     }
 
     /// [`Self::cache_file_for_dir`] for a language `variant` (`lang_last`)

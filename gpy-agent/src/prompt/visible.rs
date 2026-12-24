@@ -106,28 +106,40 @@ impl Render<'_> {
             .unwrap_or(100)
     }
 
-    /// `__gpy_segment_bg`: the background the next chevron starts from.
-    pub(super) fn segment_bg(&self, segment: &str, git_oneshot: bool) -> String {
+    /// `__gpy_segment_bg`: the background the next chevron starts from, for
+    /// a segment drawn from the cache or with a fixed colour. The agent
+    /// records the colour of a git pill and of the last language pill
+    /// beside their entries; without a record the theme's plain one stands.
+    pub(super) fn segment_bg(&self, segment: &str) -> String {
         let var = |name: &str, default: &str| self.vars.or_nonempty(name, default).to_owned();
+        let recorded = |file: crate::Result<std::path::PathBuf>| {
+            file.ok()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .filter(|bg| !bg.is_empty())
+        };
+        let dialect = self.dialect.prompt_dialect();
         match segment {
-            "git" => {
-                let recorded = (!git_oneshot)
-                    .then_some(self.git_root.as_deref())
-                    .flatten()
-                    .and_then(|root| {
-                        InstantPromptCache::cache_file_for_dir(
-                            root,
-                            "git_bg",
-                            None,
-                            self.dialect.prompt_dialect(),
-                        )
-                        .ok()
-                    })
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .filter(|bg| !bg.is_empty());
-                recorded.unwrap_or_else(|| var("__color_git_clean_bg", ""))
-            }
-            "language" => var("__color_language_bg", ""),
+            "git" => self
+                .git_root
+                .as_deref()
+                .and_then(|root| {
+                    recorded(InstantPromptCache::cache_file_for_dir(
+                        root, "git_bg", None, dialect,
+                    ))
+                })
+                .unwrap_or_else(|| var("__color_git_clean_bg", "")),
+            "language" => self
+                .lang_key()
+                .and_then(|key| {
+                    recorded(InstantPromptCache::scoped_file_for_dir(
+                        &key,
+                        "lang_bg",
+                        None,
+                        &self.reader.scope,
+                        dialect,
+                    ))
+                })
+                .unwrap_or_else(|| var("__color_language_bg", "")),
             "directory" => var("__color_directory_bg", ""),
             "duration" => var("__color_duration_bg", ""),
             "clock" => var("__color_clock_bg", ""),

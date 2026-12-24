@@ -5,7 +5,9 @@
 //! directories when long, `{variant}` the segment and its position, `{token}`
 //! the [`prev_bg_token`] (the ANSI bakes in the `fg:prev_bg` chevron), `{ext}`
 //! the [`PromptDialect::cache_ext`]. The `git_bg` variant holds the colour the git
-//! pill leaves for the next chevron, in the dialect's shell spelling.
+//! pill leaves for the next chevron, in the dialect's shell spelling, and
+//! `lang_bg` the colour the last language pill leaves. Language files are
+//! rendered per reader ([`lang`]).
 
 mod epoch;
 pub(crate) mod files;
@@ -382,17 +384,21 @@ impl InstantPromptCache {
             languages: languages.to_vec(),
         };
         let key = path_to_cache_key(&find_project_root(path));
-        self.write_variants(
+        let scope = LangScope::default();
+        let bg_changed =
+            self.write_lang_bg(&key, &scope, languages, (config, theme, palette), None);
+        let variants_changed = self.write_variants(
             &key,
             CacheKind::Lang,
-            &LangScope::default(),
+            &scope,
             prev_bg,
             None,
             |position, prev_bg_color| {
                 let ctx = render_context(config, theme, palette, position, prev_bg_color);
                 render_all_dialects(&response, &ctx)
             },
-        )
+        )?;
+        Ok(bg_changed || variants_changed)
     }
 
     /// Write `kind`'s cache for the project keyed `key` in every position, as
@@ -733,6 +739,8 @@ mod git_bg_tests;
 mod git_root_vectors_tests;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod lang_bg_tests;
 #[cfg(test)]
 mod lang_tests;
 #[cfg(test)]

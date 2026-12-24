@@ -15,6 +15,7 @@ mod common;
 
 mod agentless;
 mod cache;
+mod chevrons;
 mod deleted;
 mod depth;
 mod harness;

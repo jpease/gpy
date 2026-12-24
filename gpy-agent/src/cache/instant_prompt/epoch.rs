@@ -591,9 +591,7 @@ impl InstantPromptCache {
             let epoch = self.render_epoch();
             let (theme, palette) = read_inputs();
             let render_config = epoch.config.as_deref().unwrap_or(config);
-            let response = Response::Language {
-                languages: render(render_config, &theme, &detection.languages, venv),
-            };
+            let languages = render(render_config, &theme, &detection.languages, venv);
             let gate = WriteGate {
                 generation: Some(epoch.generation),
                 status: None,
@@ -603,6 +601,15 @@ impl InstantPromptCache {
                 }),
                 ci: None,
             };
+            // Before the variants: a shell woken by their write finds the colour.
+            changed |= self.write_lang_bg(
+                key,
+                scope,
+                &languages,
+                (render_config, &theme, &palette),
+                Some(&gate),
+            );
+            let response = Response::Language { languages };
             changed |= self.write_variants(
                 key,
                 CacheKind::Lang,
@@ -663,7 +670,7 @@ impl InstantPromptCache {
             let Some(parsed) = parse_cache_file_name(name) else {
                 return false;
             };
-            let rerendered = !parsed.kind.is_git()
+            let rerendered = parsed.kind.is_language()
                 && rerendering
                     .get(parsed.key)
                     .is_some_and(|scopes| scopes.iter().any(|scope| scope.owns(parsed.token)));

@@ -32,7 +32,7 @@ use crate::formatter::{
 use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
 use crate::theme::ThemeConfig;
-use crate::theme::export::{ScriptSegmentExports, collect_script_segments};
+use crate::theme::export::{ScriptSegmentExports, collect_script_segments, resolve_shell_color};
 use entry::{read_entry, variant_suffix};
 use link::{Link, Reply};
 use phases::Phases;
@@ -302,18 +302,16 @@ struct Render<'a> {
     phases: &'a Phases,
 }
 
-/// What a segment printed and whether it fell back to oneshot.
+/// What a segment printed, and the background it was drawn with when the
+/// drawing itself knows it (`None`: [`Render::segment_bg`] says).
 struct Drawn {
     text: String,
-    oneshot: bool,
+    bg: Option<String>,
 }
 
 impl Drawn {
     const fn plain(text: String) -> Self {
-        Self {
-            text,
-            oneshot: false,
-        }
+        Self { text, bg: None }
     }
 }
 
@@ -340,9 +338,9 @@ impl Render<'_> {
             let drawn = self.segment(segment, place, &prev_bg);
             if !drawn.text.is_empty() {
                 out.push_str(&drawn.text);
-                let bg = self
-                    .phases
-                    .time("segment_bg", || self.segment_bg(segment, drawn.oneshot));
+                let bg = drawn
+                    .bg
+                    .unwrap_or_else(|| self.phases.time("segment_bg", || self.segment_bg(segment)));
                 if !bg.is_empty() {
                     prev_bg = bg;
                 }
@@ -448,7 +446,7 @@ impl Render<'_> {
                 prev_bg,
             )),
             "git" => self.git(place, prev_bg),
-            "language" => Drawn::plain(self.language(place, prev_bg)),
+            "language" => self.language(place, prev_bg),
             _ => Drawn::plain(self.scripts.as_ref().map_or_else(String::new, |scripts| {
                 scripts.pill(
                     &self.vars,
@@ -548,7 +546,7 @@ impl Render<'_> {
         );
         let Some(entry) = cached else {
             if !self.link.enabled() {
-                return self.oneshot_git(place);
+                return self.oneshot_git(place, prev_bg);
             }
             let request = self.data_request("git", place, prev_bg, true);
             let cold_lap = self.phases.start();
@@ -558,7 +556,7 @@ impl Render<'_> {
                 Reply::Text(text) => Drawn::plain(text),
                 // Nothing listens, or a refusal for good (a denied cwd) that
                 // a refresh would get too: draw it agent-free.
-                Reply::Unreachable | Reply::Refused(_) => self.oneshot_git(place),
+                Reply::Unreachable | Reply::Refused(_) => self.oneshot_git(place, prev_bg),
                 // A live agent that is late has the request: it fills the
                 // cache, and the next prompt draws it.
                 Reply::Late => {
@@ -585,19 +583,18 @@ impl Render<'_> {
         if self.refresh("git", &suffix, "", place, prev_bg) {
             return Drawn::plain(entry.text);
         }
-        let fresh = self.oneshot_git(place);
+        let fresh = self.oneshot_git(place, prev_bg);
         if fresh.text.is_empty() {
-            Drawn {
-                text: entry.text,
-                oneshot: fresh.oneshot,
-            }
+            Drawn::plain(entry.text)
         } else {
             fresh
         }
     }
 
-    /// The in-process twin of `gpy-agent oneshot git`, once per render.
-    fn oneshot_git(&mut self, place: Place) -> Drawn {
+    /// The in-process twin of `gpy-agent oneshot git`, once per render,
+    /// drawn after a segment with background `prev_bg`. Its background is
+    /// the state it just read, not the one an older cache file recorded.
+    fn oneshot_git(&mut self, place: Place, prev_bg: &str) -> Drawn {
         if self.oneshot_used {
             return Drawn::plain(String::new());
         }
@@ -613,15 +610,26 @@ impl Render<'_> {
             success: None,
         };
         let lap = self.phases.start();
-        let result = oneshot::render_git(&request, self.config, self.theme, self.palette.clone());
+        let result = oneshot::render_git(
+            &request,
+            self.config,
+            self.theme,
+            self.palette.clone(),
+            parse_color(prev_bg).ok(),
+        );
         self.phases.stop("oneshot", lap);
+        let Ok((text, bg)) = result else {
+            return Drawn::plain(String::new());
+        };
         Drawn {
-            text: result.map_or_else(
-                |_| String::new(),
-                |text| text.trim_end_matches('\n').to_owned(),
-            ),
-            oneshot: true,
+            text: text.trim_end_matches('\n').to_owned(),
+            bg: bg.map(|color| self.shell_color(color)),
         }
+    }
+
+    /// `color`, a canonical theme colour, as this shell spells a `prev_bg`.
+    fn shell_color(&self, color: &str) -> String {
+        resolve_shell_color(self.dialect.shell(), &self.palette, color)
     }
 
     /// A git/lang request as `__gpy_build_data_request_into` builds it.

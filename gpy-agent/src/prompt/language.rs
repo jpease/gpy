@@ -6,10 +6,11 @@ use super::entry::{Presence, language_presence, read_entry, variant_suffix};
 use super::link;
 use super::pill::Place;
 use super::visible::MIDDLE;
-use super::{Render, env};
+use super::{Drawn, Render, env};
 use crate::agent::oneshot;
 use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::LangScope;
+use crate::formatter::language_resolver::select_languages;
 use crate::ipc::Response;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -134,10 +135,15 @@ impl Render<'_> {
     /// languages this render detected. Each refresh
     /// bucket names the scope, so a virtualenv activated a moment after
     /// another scope's refresh still asks for its own entries.
-    pub(super) fn language(&self, place: Place, prev_bg: &str) -> String {
+    pub(super) fn language(&self, place: Place, prev_bg: &str) -> Drawn {
         let asked = match self.language_plan() {
-            Plan::Nothing => return String::new(),
-            Plan::Detected(response) => return self.render_response(response, place, prev_bg),
+            Plan::Nothing => return Drawn::plain(String::new()),
+            Plan::Detected(response) => {
+                return Drawn {
+                    text: self.render_response(response, place, prev_bg),
+                    bg: self.detected_bg(response),
+                };
+            }
             Plan::Cached { asked } => *asked,
         };
         let suffix = variant_suffix("lang", place);
@@ -148,7 +154,7 @@ impl Render<'_> {
             })
         }) else {
             self.refresh("lang", &suffix, scope.label(), place, prev_bg);
-            return String::new();
+            return Drawn::plain(String::new());
         };
         if entry.variant {
             let token = InstantPromptCache::prev_bg_token(prev_bg);
@@ -160,7 +166,18 @@ impl Render<'_> {
         if entry.stale && !asked {
             self.refresh("lang", &suffix, scope.label(), place, prev_bg);
         }
-        entry.text
+        Drawn::plain(entry.text)
+    }
+
+    /// The background of the last pill `detected` draws, as the agent
+    /// records it beside its entries.
+    fn detected_bg(&self, detected: &Response) -> Option<String> {
+        let Response::Language { languages } = detected else {
+            return None;
+        };
+        select_languages(self.config, self.theme, languages)
+            .last()
+            .map(|language| self.shell_color(language.color.as_str()))
     }
 }
 
