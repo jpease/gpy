@@ -164,7 +164,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         ));
         (palette, vars)
     });
-    let pwd = logical_pwd();
+    let (pwd, live) = logical_pwd();
     let scripts = if exports.segments.is_empty() {
         None
     } else {
@@ -189,7 +189,8 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         })
     };
     let (canonical, git_root) = phases.time("fs_probe", || {
-        let canonical = std::fs::canonicalize(&pwd).ok();
+        // Whatever is at a removed directory's path, the shell is not in it.
+        let canonical = live.then(|| std::fs::canonicalize(&pwd).ok()).flatten();
         let git_root = canonical.as_deref().and_then(find_git_root);
         (canonical, git_root)
     });
@@ -222,7 +223,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
                 name: dialect.request_shell(),
                 version: shell_version,
             },
-            &render.pwd.to_string_lossy(),
+            live.then(|| render.pwd.to_string_lossy()).as_deref(),
             render.git_root.as_deref(),
         );
     });
@@ -230,19 +231,23 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     Ok(rendered)
 }
 
-/// `$PWD` when it names the working directory, else the physical one.
-fn logical_pwd() -> PathBuf {
-    let physical = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    std::env::var_os("PWD")
+/// `$PWD` when it names the working directory, else the physical one; and
+/// whether the working directory exists. A removed one has no physical
+/// path, so an absolute `$PWD` is taken as given, and `/` stands in for none.
+fn logical_pwd() -> (PathBuf, bool) {
+    let pwd = std::env::var_os("PWD")
         .map(PathBuf::from)
-        .filter(|pwd| {
-            pwd.is_absolute()
-                && std::fs::canonicalize(pwd)
-                    .ok()
-                    .zip(std::fs::canonicalize(&physical).ok())
-                    .is_some_and(|(a, b)| a == b)
-        })
-        .unwrap_or(physical)
+        .filter(|pwd| pwd.is_absolute());
+    let Ok(physical) = std::env::current_dir() else {
+        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false);
+    };
+    let same = |pwd: &PathBuf| {
+        std::fs::canonicalize(pwd)
+            .ok()
+            .zip(std::fs::canonicalize(&physical).ok())
+            .is_some_and(|(a, b)| a == b)
+    };
+    (pwd.filter(same).unwrap_or(physical), true)
 }
 
 /// A non-empty environment value.

@@ -184,17 +184,26 @@ impl Session {
 
     /// Register, sync the workspace and supervise, show the warnings this
     /// prompt raised, then store the state. `git_root` is the repository
-    /// root the render found for `pwd`.
+    /// root the render found for `pwd`; `pwd` is `None` when the shell's
+    /// directory has been removed. The agent would keep such a path as
+    /// given, so it is told nothing, and the next prompt in a live
+    /// directory reports that one, also at the same path.
     pub(super) fn finish(
         mut self,
         link: &Link,
         config: &Config,
         shell: &Shell<'_>,
-        pwd: &str,
+        pwd: Option<&str>,
         git_root: Option<&Path>,
     ) {
+        if pwd.is_none() {
+            self.state.workspace.clear();
+            self.state.git_root.clear();
+        }
         if link.enabled() {
-            sync(link, shell, pwd, git_root, &mut self.state);
+            if let Some(pwd) = pwd {
+                sync(link, shell, pwd, git_root, &mut self.state);
+            }
             supervise(link, config, &mut self.state);
         }
         refresh_trees(shell.name, &mut self.state);

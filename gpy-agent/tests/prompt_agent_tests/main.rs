@@ -14,6 +14,7 @@
 mod common;
 
 mod cache;
+mod deleted;
 mod depth;
 mod harness;
 mod injection;
