@@ -650,14 +650,14 @@ mod tests {
             "unexpected error reply: {payload}"
         );
 
-        // 4 position variants plus the presence marker, each written once per
-        // output dialect.
-        let expected = 5 * crate::formatter::PromptDialect::ALL.len();
+        // 4 position variants, the presence marker and the last pill's
+        // background, each written once per output dialect.
+        let expected = 6 * crate::formatter::PromptDialect::ALL.len();
         let calls = render.instant_cache.write_call_count() - before;
         assert_eq!(
             calls,
             u64::try_from(expected).expect("small count"),
-            "one language request must write each of the 4 variant files exactly once per dialect, not twice"
+            "one language request must write each of its 6 files exactly once per dialect, not twice"
         );
     }
 
