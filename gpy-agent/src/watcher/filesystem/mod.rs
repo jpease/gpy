@@ -553,11 +553,12 @@ impl FileSystemWatcher {
             RepoEvidence::GenuineRepoOnly,
             &verdict,
         ) {
-            let owners =
-                submodule_links::owners_to_refresh(&repo, worktree_ctx.registry, callback_arc);
-            for root in owners.into_iter().chain(std::iter::once(repo)) {
-                callback_arc(PendingEvent::git(root, path.to_path_buf()));
-            }
+            submodule_links::refresh_with_owners(
+                &repo,
+                worktree_ctx.registry,
+                callback_arc,
+                |root| PendingEvent::git(root, path.to_path_buf()),
+            );
         }
 
         if is_language && verdict.language_marker_is_ignored() {

@@ -200,3 +200,55 @@ fn poll_backend_arms_a_directory_after_the_excludes_file_changes() {
     assert!(pruned, "a globally ignored directory is not armed");
     assert!(armed, "it must be armed once no excludes file names it");
 }
+
+/// What joins a submodule's expansion changed unseen for its superproject's
+/// gitlink too.
+#[test]
+fn poll_rebuild_of_a_submodule_refreshes_its_superproject() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let outer = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    let sub = outer.join("sub");
+    let out = sub.join("out");
+    std::fs::create_dir_all(sub.join(".git")).expect("git dir");
+    std::fs::create_dir_all(&out).expect("create out");
+    let gitignore = sub.join(".gitignore");
+    std::fs::write(&gitignore, "out/\n").expect("write .gitignore");
+    let registry = Arc::new(WatchRegistry::with_sources(
+        IgnoreCaches::new(Arc::new(|_: &Path| Some(Vec::new()))),
+        SubmoduleLinks::new(Arc::new(|_: &Path, _: &Path| Some(true))),
+    ));
+    registry.set_worktree_enabled(true);
+    for root in [&outer, &sub] {
+        registry.insert_root(root.clone());
+        registry.set_root_worktree_watched(root, true);
+    }
+    let (callback, events) = recording_callback();
+    let watcher = FileSystemWatcher::with_fallback_policy(
+        callback,
+        Some(Arc::clone(&registry)),
+        TEST_FOLLOWUP_DELAY,
+        no_op_scheduler(),
+        FallbackPolicy::ForcePoll {
+            poll_interval: POLL_INTERVAL,
+        },
+    )
+    .expect("create watcher");
+    watcher.watch(&sub).expect("watch submodule");
+    watcher.repo_armed(&sub, &sub.join(".git"));
+    assert!(wait_until(REBUILD_BUDGET, || registry
+        .submodule_links()
+        .settled()));
+
+    let armed = rewrite_until(&gitignore, "other/\n", || {
+        armed_dirs(&watcher).contains(&out)
+    });
+    let refreshed = wait_until(REBUILD_BUDGET, || {
+        has_whole_repo_event(&events, &sub) && has_whole_repo_event(&events, &outer)
+    });
+
+    assert!(armed, "a directory that stops being ignored must be armed");
+    assert!(
+        refreshed,
+        "both the submodule and its superproject must be refreshed as a whole"
+    );
+}

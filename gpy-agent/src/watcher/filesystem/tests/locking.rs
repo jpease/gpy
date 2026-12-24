@@ -1,5 +1,6 @@
 use super::super::ignore::force_added::CachedForceAdded;
 use super::*;
+use crate::watcher::filesystem::submodule_links;
 use std::assert_matches;
 use std::sync::atomic::AtomicUsize;
 
@@ -603,4 +604,56 @@ fn overflowing_suppressed_edits_refresh_the_whole_repo_only_if_files_are_tracked
         }]
     );
     assert!(without.is_empty(), "no event expected, got {without:?}");
+}
+
+/// The roots of the Git events in `events`, sorted.
+fn git_roots(events: &CapturedEvents) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|pending| matches!(pending.event, FileEvent::Git { .. }))
+        .map(|pending| pending.repo.clone())
+        .collect();
+    roots.sort();
+    roots
+}
+
+/// A held edit changes the superproject's gitlink as a prompt one does.
+#[test]
+fn an_edit_held_in_a_submodule_also_refreshes_its_superproject_when_delivered() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let outer = std::fs::canonicalize(tmp.path()).expect("canonicalize outer");
+    let sub = outer.join("sub");
+    std::fs::create_dir_all(sub.join(".git")).expect("submodule git dir");
+    std::fs::write(sub.join(".git").join("index"), b"index").expect("write index");
+    std::fs::write(sub.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let tracked = sub.join("f.log");
+    let listing = vec![tracked.clone()];
+    let release = new_gate();
+    let release_for_ls_files = Arc::clone(&release);
+    let registry = Arc::new(WatchRegistry::with_sources(
+        IgnoreCaches::new(Arc::new(move |_: &Path| {
+            wait_for_gate(&release_for_ls_files, GATE_BUDGET);
+            Some(listing.clone())
+        })),
+        SubmoduleLinks::new(Arc::new(|_: &Path, _: &Path| Some(true))),
+    ));
+    registry.set_worktree_enabled(true);
+    for root in [&outer, &sub] {
+        registry.insert_root(root.clone());
+        registry.set_root_worktree_watched(root, true);
+    }
+    submodule_links::repo_armed(&sub, &registry);
+    assert!(wait_until(GATE_BUDGET, || registry
+        .submodule_links()
+        .settled()));
+    let (callback, events) = shared_recording_callback();
+
+    edit(&registry, &callback, tracked);
+    let held_back = events.lock().unwrap().is_empty();
+    land_listing(&registry, &sub, &release);
+
+    assert!(held_back, "the edit is held while the listing runs");
+    assert_eq!(git_roots(&events), vec![outer, sub]);
 }

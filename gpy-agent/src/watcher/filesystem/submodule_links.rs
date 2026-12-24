@@ -298,6 +298,21 @@ pub(super) fn owners_to_refresh(
     owners
 }
 
+/// Deliver `event_for(root)` for `repo` and for every watched superproject
+/// [`owners_to_refresh`] names: a change in `repo` reported off the event
+/// thread changes each owner's gitlink as one reported at once does.
+pub(super) fn refresh_with_owners(
+    repo: &Path,
+    registry: &WatchRegistry,
+    callback: &Arc<PendingCallback>,
+    event_for: impl Fn(PathBuf) -> PendingEvent,
+) {
+    for owner in owners_to_refresh(repo, registry, callback) {
+        callback(event_for(owner));
+    }
+    callback(event_for(repo.to_path_buf()));
+}
+
 fn start_lookups(due: Vec<Lookup>, registry: &Arc<WatchRegistry>) {
     for (parent, child, epoch) in due {
         // Owned handle: the thread outlives this call.

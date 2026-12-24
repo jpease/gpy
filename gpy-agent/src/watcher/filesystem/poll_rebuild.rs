@@ -9,6 +9,7 @@
 use super::attribution::is_ignore_file;
 use super::backend::{PollRebuild, WatcherBackend, poll_targets_from};
 use super::ignore::settings::SettingsListener;
+use super::submodule_links::refresh_with_owners;
 use crate::sync_ext::MutexExt;
 use crate::watcher::{PendingCallback, PendingEvent, WatchRegistry};
 use notify::Event;
@@ -112,7 +113,7 @@ impl PollRebuilder {
     ///
     /// A directory that joins the expansion is polled from its current state
     /// and reports nothing that changed in it before, so the repository is
-    /// refreshed as a whole.
+    /// refreshed as a whole, and with it the superprojects holding it.
     fn rebuild(&self, root: &Path) {
         for attempt in 1..=WALK_ATTEMPTS {
             let Some(epoch) = self.backend.lock_or_recover().poll_expansion_epoch(root) else {
@@ -134,7 +135,12 @@ impl PollRebuilder {
                 PollRebuild::Applied { added: true } => {
                     // Only a watched repository has a status to refresh.
                     if self.registry.root_is_registered(root) {
-                        (self.callback)(PendingEvent::git_whole_repo(root.to_path_buf()));
+                        refresh_with_owners(
+                            root,
+                            &self.registry,
+                            &self.callback,
+                            PendingEvent::git_whole_repo,
+                        );
                     }
                     return;
                 }

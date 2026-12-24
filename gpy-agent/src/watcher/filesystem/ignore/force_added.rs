@@ -2,7 +2,8 @@
 //! ignore rule, so their edits still change `git status`.
 
 use super::super::WatchRegistry;
-use super::{FileFingerprint, IgnoreCaches, Lookup, fingerprint_file};
+use super::super::submodule_links::refresh_with_owners;
+use super::{FileFingerprint, Lookup, fingerprint_file};
 use crate::cache::bounded::{IGNORE_CACHE_CAPACITY, evict_to_capacity};
 use crate::sync_ext::MutexExt;
 use crate::watcher::{GitPaths, PendingCallback, PendingEvent};
@@ -57,10 +58,12 @@ impl Waiting {
     /// in `previous`, whose members were delivered when their event was judged.
     /// `raced` means the index or the rules changed while the listing ran, so
     /// it proves nothing about a path it lacks and every such path is reported.
+    /// Each report also goes to the watched superprojects of `repo_root`.
     /// Runs with no lock held.
     fn deliver(
         self,
         repo_root: &Path,
+        registry: &WatchRegistry,
         previous: &HashSet<PathBuf>,
         current: &HashSet<PathBuf>,
         raced: bool,
@@ -75,13 +78,15 @@ impl Waiting {
                 !previous.contains(&candidate) && (raced || current.contains(&candidate))
             };
             if tracked {
-                callback(PendingEvent::git(repo_root.to_path_buf(), path));
+                refresh_with_owners(repo_root, registry, &callback, |root| {
+                    PendingEvent::git(root, path.clone())
+                });
             }
         }
         if let Some(callback) = self.overflowed
             && (raced || !current.is_empty())
         {
-            callback(PendingEvent::git_whole_repo(repo_root.to_path_buf()));
+            refresh_with_owners(repo_root, registry, &callback, PendingEvent::git_whole_repo);
         }
     }
 }
@@ -90,7 +95,7 @@ impl Waiting {
 pub(in crate::watcher::filesystem) struct CachedForceAdded {
     files: Arc<HashSet<PathBuf>>,
     index_signature: FileFingerprint,
-    /// [`IgnoreCaches::rules_generation`] when the listing started: an ignore
+    /// [`super::IgnoreCaches::rules_generation`] when the listing started: an ignore
     /// rule can change the answer without touching the index.
     rules_generation: u64,
     /// A lookup has landed; until then `files` is the empty placeholder.
@@ -208,16 +213,13 @@ fn force_added_set_or_wait(
 
     match refresh {
         ForceAddedRefresh::None => files,
-        ForceAddedRefresh::Inline => refresh_force_added(repo_root, registry.ignore()),
+        ForceAddedRefresh::Inline => refresh_force_added(repo_root, registry),
         ForceAddedRefresh::Background => {
             let repo_root_owned = repo_root.to_path_buf();
             // Owned handle: the thread outlives this call.
             let registry_for_refresh = Arc::clone(registry);
             thread::spawn(move || {
-                drop(refresh_force_added(
-                    &repo_root_owned,
-                    registry_for_refresh.ignore(),
-                ));
+                drop(refresh_force_added(&repo_root_owned, &registry_for_refresh));
             });
             files
         }
@@ -229,7 +231,8 @@ fn force_added_set_or_wait(
 /// run means a racing index write or rule change leaves it stale. A failed run
 /// keeps the previous set and is retried after [`FORCE_ADDED_RETRY`], so a
 /// timeout is never cached as an answer; its waiting paths are dropped.
-fn refresh_force_added(repo_root: &Path, ignore: &IgnoreCaches) -> Arc<HashSet<PathBuf>> {
+fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSet<PathBuf>> {
+    let ignore = registry.ignore();
     let index = ignore.repo_git_paths(repo_root).index;
     let index_signature = fingerprint_file(&index);
     let rules_generation = ignore.rules_generation();
@@ -267,7 +270,7 @@ fn refresh_force_added(repo_root: &Path, ignore: &IgnoreCaches) -> Arc<HashSet<P
     evict_to_capacity(&mut cache, IGNORE_CACHE_CAPACITY, |entry| entry.last_used);
     drop(cache);
     if landed {
-        waiting.deliver(repo_root, &previous, &files, raced);
+        waiting.deliver(repo_root, registry, &previous, &files, raced);
     }
     files
 }
