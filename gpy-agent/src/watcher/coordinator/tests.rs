@@ -27,6 +27,7 @@ impl WatchCoordinator {
 
     /// A coordinator on the polling backend from the start, scanning every
     /// `poll_interval`.
+    #[cfg(unix)]
     pub(crate) fn new_polling(
         debounce: Duration,
         callback: super::EventCallback,

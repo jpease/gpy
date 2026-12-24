@@ -4,13 +4,17 @@
 //! the watches a failed re-arm released, and re-arming replaced repositories.
 
 #[cfg(unix)]
+use super::dir_identity;
+#[cfg(unix)]
 use super::tests::tracked_clients;
 use super::tests::{RecordingTarget, no_fault, recording_watcher, test_registry, tracked_worktree};
-use super::{MultiRepoWatcher, WatchTarget, dir_identity};
+use super::{MultiRepoWatcher, WatchTarget};
 use crate::watcher::WatchRegistry;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tempfile::TempDir;

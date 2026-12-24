@@ -37,6 +37,7 @@ impl FileSystemWatcher {
     }
 
     /// A watcher on the polling backend from the start.
+    #[cfg(unix)]
     pub(crate) fn new_polling(
         callback: PendingCallback,
         registry: Option<Arc<WatchRegistry>>,
