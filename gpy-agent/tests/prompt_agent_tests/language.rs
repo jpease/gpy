@@ -3,7 +3,7 @@
 //! with the version its version files select now.
 
 use crate::common::wait::wait_until;
-use crate::harness::{LANDING, Shell};
+use crate::harness::{LANDING, Shell, backdate};
 use serial_test::serial;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -208,6 +208,9 @@ fn shells_in_one_project_draw_their_own_virtualenv_version() {
     // the first shell's entry is neither replaced nor borrowed.
     for (pid, active) in [(two.pid(), Some(second.as_path())), (three.pid(), None)] {
         let entry = shell.lang_file(&project, "lang_first_last", Some("black"), active);
+        // A refresh stamps the entry with the time of the detection it reuses
+        // (#348), which moves forward only from an older stamp.
+        backdate(&entry);
         let written = || std::fs::metadata(&entry).and_then(|m| m.modified()).ok();
         let before = written().expect("a warm entry");
         // Drawn until it lands: a refresh within 500 ms of the last is held.
