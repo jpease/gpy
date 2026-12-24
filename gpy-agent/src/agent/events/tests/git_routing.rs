@@ -415,11 +415,18 @@ fn attributes_event_reclassifies_unnamed_files() {
     let ctx = make_agent_context();
     let config = Config::default();
     assert!(git_in(&repo, &["config", "core.autocrlf", "false"]));
-    fs::write(repo.join("win.txt"), "x\ny\n").expect("LF file");
+    let committed = repo.join("win.txt");
+    fs::write(&committed, "x\r\ny\r\n").expect("CRLF file");
     commit_all(&repo);
-    fs::write(repo.join("win.txt"), "x\r\ny\r\n").expect("CRLF file");
+    // Not the time in the index, so git compares the contents again. The size
+    // must stay: older gits call any other size modified without comparing.
+    fs::File::options()
+        .write(true)
+        .open(&committed)
+        .and_then(|file| file.set_modified(std::time::SystemTime::UNIX_EPOCH))
+        .expect("backdate the file");
     handle_file_event(&ctx, &whole_repo_event(&repo), &config);
-    assert_eq!(ctx.cache.get(&repo).expect("warm cache").unstaged, 1);
+    assert_eq!(ctx.cache.get(&repo).expect("warm cache").unstaged, 0);
     let attributes = repo.join(".gitattributes");
     fs::write(&attributes, "*.txt text\n").expect("attributes");
     handle_file_event(
@@ -433,7 +440,7 @@ fn attributes_event_reclassifies_unnamed_files() {
         &config,
     );
     let refreshed = ctx.cache.get(&repo).expect("refreshed status");
-    assert_eq!(refreshed.unstaged, 0);
+    assert_eq!(refreshed.unstaged, 1);
     assert_eq!(refreshed.untracked, 1);
     ctx.cache.invalidate(&repo);
     handle_file_event(&ctx, &whole_repo_event(&repo), &config);

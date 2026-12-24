@@ -32,6 +32,7 @@ chmod +x "$TMP/tree/gpy-agent/target/release/gpy-agent" "$TMP/tree/gpy-agent/tar
 # probe SNIPPET: run SNIPPET with the script sourced, in a child of its own so
 # the script's traps and sandbox end with it.
 probe() {
+    # shellcheck disable=SC2016 # expands in the child
     env -u CARGO_TARGET_DIR -u GPY_AGENT_ENABLED TMPDIR="$TMP" bash -c \
         '. "$1"; eval "$2"' probe "$TMP/tree/scripts/ci-bench.sh" "$1" 2>&1
 }

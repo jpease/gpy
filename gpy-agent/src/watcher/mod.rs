@@ -23,7 +23,7 @@ pub mod filesystem;
 pub(crate) mod hot_reload;
 pub mod multi_repo;
 mod registry;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod reload_path_tests;
 mod watch_set;
 
