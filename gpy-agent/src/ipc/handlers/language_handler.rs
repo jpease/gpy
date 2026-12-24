@@ -9,6 +9,7 @@ use crate::ipc::{LanguageInfo, Response};
 use crate::language::detection_cache::{Detection, LANGUAGE_REFRESH_INTERVAL};
 use crate::language::display::{DisplayRequest, Versions, background_display_info, display_info};
 use crate::language::venv::PythonVenv;
+use crate::language::version::VersionPins;
 use crate::language::{DetectedLanguage, DetectionCache};
 use crate::theme::ThemeConfig;
 use std::path::{Path, PathBuf};
@@ -24,10 +25,29 @@ pub struct LanguageHandler {
     /// status refresh does not find the fresh result due and walk again.
     git_cache: Arc<GitStatusCache>,
     in_flight: SingleFlight<PathBuf, Detection>,
-    /// Version probes running off the request path, one per project root and
-    /// venv: a probe renders its starter's venv, so a request forwarding a
-    /// different one must not join it.
-    probes_in_flight: SingleFlight<(PathBuf, Option<PathBuf>), ()>,
+    /// Version probes running off the request path, one per [`ProbeKey`].
+    probes_in_flight: SingleFlight<ProbeKey, ()>,
+}
+
+/// What a version probe renders for: a request for anything else must not
+/// join it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ProbeKey {
+    root: PathBuf,
+    /// The starter's venv directory.
+    venv: Option<PathBuf>,
+    /// [`VersionPins::stamp`]: a probe for a version file since edited caches
+    /// its result under the old stamp, where the request would not find it.
+    pins: Option<u64>,
+}
+
+/// What one request looks its versions up under, read once so that every
+/// step of it finds what an earlier one cached.
+#[derive(Clone, Default)]
+struct VersionScope {
+    /// The project's version files; `None` when versions are not shown.
+    pins: Option<VersionPins>,
+    venv: Option<PythonVenv>,
 }
 
 type LanguageJob = SharedJob<Detection>;
@@ -122,9 +142,17 @@ impl LanguageHandler {
 
         // Versions come from the caches; a cold one is probed by a background
         // job, waited on only for what is left of the budget.
+        let scope = VersionScope {
+            pins: config
+                .language
+                .show_versions
+                .then(|| VersionPins::read(&repo_root)),
+            venv: python_venv,
+        };
         let request = DisplayRequest::new(&detected_languages.languages, &theme, &config.language)
             .with_cwd(Some(&repo_root))
-            .with_venv(python_venv.as_ref());
+            .with_pins(scope.pins.as_ref())
+            .with_venv(scope.venv.as_ref());
         let (languages, published) = if let Ok(languages) = display_info(&request, Versions::Cached)
         {
             (languages, false)
@@ -133,7 +161,7 @@ impl LanguageHandler {
                 cache_path,
                 &repo_root,
                 &detected_languages,
-                python_venv.as_ref(),
+                &scope,
                 prev_bg,
             );
             // Error rather than a version-less render, for the same reason as
@@ -157,7 +185,7 @@ impl LanguageHandler {
                 &config,
                 &detected_languages,
                 &repo_root,
-                python_venv.as_ref(),
+                &scope,
             );
         }
 
@@ -166,7 +194,7 @@ impl LanguageHandler {
 
     /// Publish the entries of `detected`, the detection a request served for
     /// `repo_root`, under `cache_path` (and `prev_bg`), with the cached
-    /// versions and the request's `python_venv`. The entries are computed
+    /// versions and the request's `scope`. The entries are computed
     /// again for the inputs current at write time: a config reload's config,
     /// which the manager has not stored yet while the reload runs, may
     /// differ from the one the reply used, and no cheap test tells them
@@ -179,7 +207,7 @@ impl LanguageHandler {
         config: &Config,
         detected: &Detection,
         repo_root: &Path,
-        python_venv: Option<&PythonVenv>,
+        scope: &VersionScope,
     ) {
         let cached = CachedDetection {
             detection: detected,
@@ -195,7 +223,8 @@ impl LanguageHandler {
             |render_config, render_theme, languages| {
                 let display = DisplayRequest::new(languages, render_theme, &render_config.language)
                     .with_cwd(Some(repo_root))
-                    .with_venv(python_venv);
+                    .with_pins(scope.pins.as_ref())
+                    .with_venv(scope.venv.as_ref());
                 display_info(&display, Versions::Settled).unwrap_or_default()
             },
         );
@@ -203,8 +232,8 @@ impl LanguageHandler {
 
     /// Probe `detected`'s cold versions off the request path, publish them for
     /// `cache_path` (and `prev_bg`), repainting on change, then complete. One
-    /// job per project root and venv; a request that finds another request's
-    /// job running waits for it, and is `false` in the returned pair. A
+    /// job per [`ProbeKey`]; a request that finds another request's job
+    /// running waits for it, and is `false` in the returned pair. A
     /// detection stored after `detected` is probed and published instead
     /// ([`CachedDetection`]).
     fn version_probe_job(
@@ -212,7 +241,7 @@ impl LanguageHandler {
         cache_path: &Path,
         repo_root: &Path,
         detected: &Detection,
-        python_venv: Option<&PythonVenv>,
+        scope: &VersionScope,
         prev_bg: Option<&str>,
     ) -> (Arc<SharedJob<()>>, bool) {
         let render = self.render.clone();
@@ -220,13 +249,14 @@ impl LanguageHandler {
         let cache_path_owned = cache_path.to_path_buf();
         let repo_root_owned = repo_root.to_path_buf();
         let detected_owned = detected.clone();
-        let python_venv_owned = python_venv.cloned();
+        let scope_owned = scope.clone();
         let prev_bg_owned = prev_bg.map(str::to_owned);
         let mut started = false;
-        let job_key = (
-            repo_root.to_path_buf(),
-            python_venv.map(|venv| venv.dir().to_path_buf()),
-        );
+        let job_key = ProbeKey {
+            root: repo_root.to_path_buf(),
+            venv: scope.venv.as_ref().map(|venv| venv.dir().to_path_buf()),
+            pins: scope.pins.as_ref().map(VersionPins::stamp),
+        };
         let job = self.probes_in_flight.get_or_start(job_key, (), |guard| {
             started = true;
             spawn_detached(move || {
@@ -246,7 +276,8 @@ impl LanguageHandler {
                         let display =
                             DisplayRequest::new(languages, theme, &render_config.language)
                                 .with_cwd(Some(&repo_root_owned))
-                                .with_venv(python_venv_owned.as_ref());
+                                .with_pins(scope_owned.pins.as_ref())
+                                .with_venv(scope_owned.venv.as_ref());
                         display_info(&display, Versions::Probe).unwrap_or_default()
                     },
                 );
@@ -595,6 +626,58 @@ mod tests {
             !project_log.exists(),
             "the project interpreter must not run"
         );
+    }
+
+    /// A request made after a version file changed does not join the probe
+    /// still running for the old one, whose result it would not find.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_for_changed_version_files_does_not_join_the_running_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (handler, _registry) = make_handler();
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let root = std::fs::canonicalize(temp_dir.path()).expect("canonical root");
+        // A forwarded interpreter that answers only once `release` exists.
+        let forwarded = root.join("activated");
+        let python = crate::language::venv::venv_python_binary(&forwarded);
+        let release = root.join("release");
+        std::fs::create_dir_all(python.parent().expect("bin dir")).expect("bin dir");
+        std::fs::write(
+            &python,
+            format!(
+                "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho 'Python 3.7.4'\n",
+                release.display()
+            ),
+        )
+        .expect("python");
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod python");
+        let detected = handler
+            .language_cache
+            .detect_and_store(&root, None, || languages(&["python"]));
+        let start = || {
+            let scope = VersionScope {
+                pins: Some(VersionPins::read(&root)),
+                venv: Some(PythonVenv::Forwarded(forwarded.clone())),
+            };
+            handler.version_probe_job(&root, &root, &detected, &scope, None)
+        };
+
+        let (old, old_started) = start();
+        let (_, same_started) = start();
+        std::fs::write(root.join(".python-version"), "3.12.2\n").expect("pin");
+        let (new, new_started) = start();
+        std::fs::write(&release, "").expect("release the probes");
+
+        assert!(old_started);
+        assert!(!same_started, "control: nothing changed, so it joins");
+        assert!(new_started);
+        for probe in [old, new] {
+            probe
+                .wait_timeout(Duration::from_secs(30))
+                .expect("the probe finishes");
+        }
     }
 
     /// A version probe that outlasts the request budget does not hold the
@@ -1234,7 +1317,8 @@ mod tests {
     #[test]
     fn a_version_probe_finishing_after_a_mode_reload_leaves_the_redetection() {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
-            let (probe, started) = handler.version_probe_job(root, root, held, None, None);
+            let (probe, started) =
+                handler.version_probe_job(root, root, held, &VersionScope::default(), None);
             assert!(started, "control: no other probe runs");
             probe
                 .wait_timeout(Duration::from_secs(30))
@@ -1248,7 +1332,8 @@ mod tests {
     fn a_request_publishing_after_a_mode_reload_leaves_the_redetection() {
         assert_a_late_publish_leaves_the_redetection(|handler, root, held| {
             let config = handler.render.config_manager.get();
-            handler.publish_request_languages(root, None, &config, held, root, None);
+            let scope = VersionScope::default();
+            handler.publish_request_languages(root, None, &config, held, root, &scope);
         });
     }
 }

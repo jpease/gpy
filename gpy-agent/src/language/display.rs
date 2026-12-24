@@ -8,7 +8,9 @@ use crate::debug_log;
 use crate::ipc::LanguageInfo;
 use crate::language::detector::DetectedLanguage;
 use crate::language::venv::{PythonVenv, stashed_project_venv};
-use crate::language::version::{ColdVersion, ProbePolicy, VersionSource, get_version_detectors};
+use crate::language::version::{
+    ColdVersion, ProbePolicy, VersionPins, VersionSource, get_version_detectors,
+};
 use crate::theme::ThemeConfig;
 use std::collections::HashSet;
 use std::path::Path;
@@ -83,6 +85,7 @@ pub struct DisplayRequest<'a> {
     theme: &'a ThemeConfig,
     settings: &'a LanguageSettings,
     version_cwd: Option<&'a Path>,
+    version_pins: Option<&'a VersionPins>,
     python_venv: Option<&'a PythonVenv>,
     sources: &'a [Box<dyn VersionSource + Sync + Send>],
 }
@@ -101,6 +104,7 @@ impl<'a> DisplayRequest<'a> {
             theme,
             settings,
             version_cwd: None,
+            version_pins: None,
             python_venv: None,
             sources: get_version_detectors(),
         }
@@ -111,6 +115,16 @@ impl<'a> DisplayRequest<'a> {
     #[must_use]
     pub const fn with_cwd(mut self, version_cwd: Option<&'a Path>) -> Self {
         self.version_cwd = version_cwd;
+        self
+    }
+
+    /// Look versions up under `version_pins`, which the caller read for the
+    /// same directory, instead of reading the version files again. A caller
+    /// rendering twice needs it: a file edited in between would leave the
+    /// second render without the version the first one cached.
+    #[must_use]
+    pub const fn with_pins(mut self, version_pins: Option<&'a VersionPins>) -> Self {
+        self.version_pins = version_pins;
         self
     }
 
@@ -195,10 +209,45 @@ fn language_color(name: &str, theme_lang: &LanguageTheme) -> ColorSpec {
 }
 
 /// One version per language in `displayed`, in order.
+///
+/// A probe can take seconds, and a version file edited meanwhile makes its
+/// result old news: the files are read once more after it, and a change is
+/// probed again, so a slow probe never publishes over the new version.
 fn resolve_versions(
     request: &DisplayRequest<'_>,
     displayed: &[&DetectedLanguage],
     versions: Versions,
+) -> Result<Vec<Option<String>>, ColdVersion> {
+    if displayed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let read_now;
+    let pins = if request.version_pins.is_some() {
+        request.version_pins
+    } else {
+        read_now = request.version_cwd.map(VersionPins::read);
+        read_now.as_ref()
+    };
+    if versions != Versions::Probe {
+        return versions_under(request, displayed, versions, pins);
+    }
+    if let Ok(cached) = versions_under(request, displayed, Versions::Cached, pins) {
+        return Ok(cached);
+    }
+    let probed = versions_under(request, displayed, Versions::Probe, pins)?;
+    let after = request.version_cwd.map(VersionPins::read);
+    if after.as_ref().map(VersionPins::stamp) == pins.map(VersionPins::stamp) {
+        return Ok(probed);
+    }
+    versions_under(request, displayed, Versions::Probe, after.as_ref())
+}
+
+/// [`resolve_versions`] for the version files in `pins`.
+fn versions_under(
+    request: &DisplayRequest<'_>,
+    displayed: &[&DetectedLanguage],
+    versions: Versions,
+    pins: Option<&VersionPins>,
 ) -> Result<Vec<Option<String>>, ColdVersion> {
     let policy = match versions {
         Versions::Probe => ProbePolicy::Spawn,
@@ -214,6 +263,7 @@ fn resolve_versions(
             detected_lang,
             source,
             request.version_cwd,
+            pins,
             request.python_venv,
             policy,
         )
@@ -265,6 +315,7 @@ fn language_version(
     detected_lang: &DetectedLanguage,
     probe: Option<&(dyn VersionSource + Sync + Send)>,
     version_cwd: Option<&Path>,
+    pins: Option<&VersionPins>,
     python_venv: Option<&PythonVenv>,
     policy: ProbePolicy,
 ) -> Result<Option<String>, ColdVersion> {
@@ -291,13 +342,13 @@ fn language_version(
     // Prefer `.ruby-version` when no mise config governs the dir: mise often
     // ignores idiomatic version files for ruby and reports the global one.
     if detected_lang.name == "ruby"
-        && let Some(cwd) = version_cwd
-        && let Some(version) = crate::language::version::resolve_ruby_version_file(cwd)
+        && let Some(project) = pins
+        && let Some(version) = crate::language::version::resolve_ruby_version_file(project)
     {
         return Ok(Some(version));
     }
     probe.map_or(Ok(None), |source| {
-        crate::language::version::lookup_version_at(source, version_cwd, policy)
+        crate::language::version::lookup_version_at(source, pins, policy)
     })
 }
 

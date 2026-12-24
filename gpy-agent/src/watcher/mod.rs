@@ -348,20 +348,13 @@ fn language_event_below_reload_path(path: &Path, registry: &WatchRegistry) -> Op
     })
 }
 
-/// Lockfiles and version pins that invalidate the language cache but are not
-/// language-detection markers; mise's are
-/// [`TOOL_VERSION_CONFIG_FILES`](crate::language::version::TOOL_VERSION_CONFIG_FILES).
+/// Lockfiles that invalidate the language cache but are neither
+/// language-detection markers nor version files (`crate::language::version`).
 const LANGUAGE_CACHE_LOCKFILES: &[&str] = &[
     "package-lock.json",
     "yarn.lock",
     "pnpm-lock.yaml",
     "Cargo.lock",
-    "rust-toolchain",
-    "rust-toolchain.toml",
-    "go.work",
-    ".python-version",
-    ".node-version",
-    ".nvmrc",
     "poetry.lock",
     "Gemfile.lock",
     "mix.lock",
@@ -370,11 +363,12 @@ const LANGUAGE_CACHE_LOCKFILES: &[&str] = &[
 ];
 
 /// Whether a change to `path` (named `file_name`) should invalidate the
-/// language cache: detection markers, [`LANGUAGE_CACHE_LOCKFILES`] and mise's
-/// version files. Case-sensitive.
+/// language cache: detection markers, [`LANGUAGE_CACHE_LOCKFILES`] and version
+/// files, mise's included. Case-sensitive.
 fn is_language_cache_trigger(path: &Path, file_name: &str) -> bool {
     crate::language::metadata::marker_file_names().contains(file_name)
         || LANGUAGE_CACHE_LOCKFILES.contains(&file_name)
+        || crate::language::version::VERSION_PIN_FILES.contains(&file_name)
         || crate::language::version::is_tool_version_config_path(path)
 }
 /// Watcher tuning parsed at startup.

@@ -5,6 +5,7 @@ use crate::cache::ttl_map::TtlMap;
 use crate::language::ancestors::{MAX_ANCESTOR_DEPTH, bounded_ancestors, home_dir};
 use crate::language::probe_memo::ProbeMemo;
 use crate::{Error, Result};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -41,8 +42,9 @@ pub trait VersionSource: Send + Sync {
 /// If the version command cannot be executed successfully.
 pub fn execute_version_command<P: VersionSource + ?Sized>(
     detector: &P,
-    cwd: Option<&Path>,
+    pins: Option<&VersionPins>,
 ) -> Result<Option<String>> {
+    let cwd = pins.map(|project| project.cwd.as_path());
     let command_args = detector.version_command();
     let Some((program, args)) = command_args.split_first() else {
         return Ok(None);
@@ -58,12 +60,14 @@ pub fn execute_version_command<P: VersionSource + ?Sized>(
     // Skip mise when it previously failed here. A mise that times out or
     // cannot be spawned falls through to the direct command, and is not
     // recorded as a negative: only a completed, failed `mise exec` is.
-    if !mise_known_negative(program, cwd) {
-        match execute_mise_version_command(program, args, cwd) {
+    if let Some(project) = pins.filter(|project| project.anywhere)
+        && !mise_known_negative(program, project)
+    {
+        match execute_mise_version_command(program, args, &project.cwd) {
             Ok(Some(output)) if output.status.success() => {
                 return Ok(parse_version_output(detector, &output));
             }
-            Ok(Some(_failed)) => record_mise_negative(program, cwd),
+            Ok(Some(_failed)) => record_mise_negative(program, project),
             Ok(None) | Err(_) => {}
         }
     }
@@ -156,22 +160,16 @@ pub(crate) fn detect_python_binary_version(python: &Path) -> Option<String> {
     parse_version_output(&PythonDetector, &output)
 }
 
-/// Execute a version command through mise for project-local tool versions.
+/// Execute a version command through mise for project-local tool versions;
+/// `None` when mise is not installed.
 ///
 /// # Errors
 /// If mise is installed but the command cannot be spawned.
 fn execute_mise_version_command(
     program: &str,
     args: &[&str],
-    cwd: Option<&Path>,
+    path: &Path,
 ) -> Result<Option<Output>> {
-    let Some(path) = cwd else {
-        return Ok(None);
-    };
-    if !has_tool_version_config(path) {
-        return Ok(None);
-    }
-
     let mut command = Command::new("mise");
     command.args(["exec", "--", program]);
     command.args(args);
@@ -246,52 +244,93 @@ pub(crate) fn is_tool_version_config_path(path: &Path) -> bool {
     })
 }
 
-/// Whether one of the [`TOOL_VERSION_CONFIG_FILES`] governs `path`, global
-/// config in `$HOME` included. Memoized per directory; the walk stops at
-/// `$HOME` or [`MAX_ANCESTOR_DEPTH`] levels.
-fn has_tool_version_config(path: &Path) -> bool {
-    tool_config_presence(path).anywhere
+/// Other files by which a project or one of its parent directories selects a
+/// tool's version, read by the tool itself or its shim.
+pub(crate) const VERSION_PIN_FILES: &[&str] = &[
+    ".python-version",
+    ".node-version",
+    ".nvmrc",
+    ".ruby-version",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "go.mod",
+    "go.work",
+];
+
+/// The version files governing a project directory, as one walk found them.
+///
+/// The walk covers the directory and its ancestors up to `$HOME` (its global
+/// config included) or [`MAX_ANCESTOR_DEPTH`] levels, with one `stat` per
+/// [`TOOL_VERSION_CONFIG_FILES`] and [`VERSION_PIN_FILES`] name and level.
+/// Read it once per render and share it among that render's languages.
+#[derive(Debug, Clone)]
+pub struct VersionPins {
+    /// The directory probes run in.
+    cwd: PathBuf,
+    /// `cwd` with symlinks resolved.
+    dir: PathBuf,
+    /// A mise config governs the directory.
+    anywhere: bool,
+    /// One does from below `$HOME`, not only the global one in it.
+    below_home: bool,
+    /// Hash of the path, modification time and length of every version file.
+    stamp: u64,
 }
 
-/// Like [`has_tool_version_config`], but ignoring `$HOME`'s own (global) config.
-fn has_project_tool_version_config(path: &Path) -> bool {
-    tool_config_presence(path).below_home
-}
-
-fn tool_config_presence(path: &Path) -> ToolConfigPresence {
-    let cache_key = canonical_dir_key(path);
-    if let Some(cached) = TOOL_CONFIG_CACHE.get(&cache_key) {
-        return cached;
+impl VersionPins {
+    /// Look up the version files governing `cwd`.
+    #[must_use]
+    pub fn read(cwd: &Path) -> Self {
+        let dir = canonical_dir_key(cwd);
+        let home = home_dir();
+        let mut hasher = DefaultHasher::new();
+        let mut hash_file = |path: PathBuf| {
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                return false;
+            };
+            (path, metadata.modified().ok(), metadata.len()).hash(&mut hasher);
+            true
+        };
+        let mut anywhere = false;
+        let mut below_home = false;
+        for ancestor in bounded_ancestors(&dir, home.as_deref(), MAX_ANCESTOR_DEPTH) {
+            for relative in TOOL_VERSION_CONFIG_FILES {
+                if hash_file(ancestor.join(relative)) {
+                    anywhere = true;
+                    below_home |= home.as_deref() != Some(ancestor);
+                }
+            }
+            for name in VERSION_PIN_FILES {
+                hash_file(ancestor.join(name));
+            }
+        }
+        Self {
+            cwd: cwd.to_path_buf(),
+            stamp: hasher.finish(),
+            dir,
+            anywhere,
+            below_home,
+        }
     }
 
-    let home = home_dir();
-    let mut presence = ToolConfigPresence {
-        anywhere: false,
-        below_home: false,
-    };
-    for ancestor in bounded_ancestors(path, home.as_deref(), MAX_ANCESTOR_DEPTH) {
-        let has_config = TOOL_VERSION_CONFIG_FILES
-            .iter()
-            .any(|relative| ancestor.join(relative).exists());
-        presence.anywhere |= has_config;
-        presence.below_home |= has_config && home.as_deref() != Some(ancestor);
+    /// Changes when a version file is added, removed or edited.
+    pub(crate) const fn stamp(&self) -> u64 {
+        self.stamp
     }
-    TOOL_CONFIG_CACHE.insert(cache_key, presence);
-    presence
 }
 
 /// Read the project's `.ruby-version` pin when no mise/tool-versions config
-/// governs `cwd`. mise often ignores idiomatic version files for ruby, so
+/// governs it. mise often ignores idiomatic version files for ruby, so
 /// `mise exec -- ruby --version` would report the global Ruby.
-pub(crate) fn resolve_ruby_version_file(cwd: &Path) -> Option<String> {
+pub(crate) fn resolve_ruby_version_file(pins: &VersionPins) -> Option<String> {
     // A global `~/.tool-versions` does not pin this project's ruby, and is
     // exactly the case the idiomatic-file workaround exists for.
-    if has_project_tool_version_config(cwd) {
+    if pins.below_home {
         return None;
     }
 
     let home = home_dir();
-    let path = bounded_ancestors(cwd, home.as_deref(), MAX_ANCESTOR_DEPTH)
+    let path = bounded_ancestors(&pins.dir, home.as_deref(), MAX_ANCESTOR_DEPTH)
         .map(|ancestor| ancestor.join(".ruby-version"))
         .find(|candidate| candidate.is_file())?;
     let contents = crate::fs_util::read_small_file(&path, RUBY_VERSION_READ_CAP).ok()?;
@@ -345,24 +384,27 @@ pub enum ProbePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColdVersion;
 
-/// Cached version detection in a project directory, under `policy`;
-/// `Ok(None)` is no version (or a recent failure).
+/// Cached version detection in a project directory, given as its version
+/// files, under `policy`; `Ok(None)` is no version (or a recent failure).
 ///
-/// The cwd is part of the cache key since version managers resolve per
-/// project. Failures are cached for [`FAILURE_TTL`](crate::language::probe_memo::FAILURE_TTL) so a broken
+/// The directory and the version files' stamp are part of the cache key:
+/// version managers resolve per project, and an edited pin must be probed
+/// again without any event. `pins` was read before the probe, so one edited
+/// while it runs leaves the result under the old stamp. Failures are cached
+/// for [`FAILURE_TTL`](crate::language::probe_memo::FAILURE_TTL) so a broken
 /// tool costs one probe round per window.
 ///
 /// # Errors
 /// [`ColdVersion`] when nothing is cached and `policy` forbids the probe.
 pub fn lookup_version_at<P: VersionSource + ?Sized>(
     detector: &P,
-    cwd: Option<&Path>,
+    pins: Option<&VersionPins>,
     policy: ProbePolicy,
 ) -> std::result::Result<Option<String>, ColdVersion> {
     VERSION_MEMO.lookup_or_probe(
-        &version_cache_key(detector.language_name(), cwd),
+        &VersionKey::new(detector.language_name(), pins),
         policy,
-        || execute_version_command(detector, cwd).ok().flatten(),
+        || execute_version_command(detector, pins).ok().flatten(),
     )
 }
 
@@ -546,85 +588,65 @@ impl VersionSource for FishDetector {
 /// Registered version detectors, built once.
 static VERSION_DETECTORS: OnceLock<Vec<Box<dyn VersionSource + Sync + Send>>> = OnceLock::new();
 
-/// Probe results and recent failures per `language[:cwd]`.
-static VERSION_MEMO: ProbeMemo<String> = ProbeMemo::new(VERSION_CACHE_CAPACITY);
+/// Probe results and recent failures.
+static VERSION_MEMO: ProbeMemo<VersionKey> = ProbeMemo::new(VERSION_CACHE_CAPACITY);
 
-fn version_cache_key(language_name: &str, cwd: Option<&Path>) -> String {
-    let Some(path) = cwd else {
-        return language_name.to_owned();
-    };
-
-    let scoped_path = version_cache_path_key(path);
-    format!("{language_name}:{scoped_path}")
+/// What a memoized version depends on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VersionKey {
+    language: &'static str,
+    /// Canonical project directory; `None` for a probe outside any.
+    dir: Option<PathBuf>,
+    /// [`VersionPins::stamp`], 0 without a directory.
+    pins: u64,
 }
 
-fn version_cache_path_key(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+impl VersionKey {
+    fn new(language: &'static str, pins: Option<&VersionPins>) -> Self {
+        Self {
+            language,
+            dir: pins.map(|project| project.dir.clone()),
+            pins: pins.map_or(0, VersionPins::stamp),
+        }
+    }
 }
 
-/// Canonicalized directory key shared by the mise-walk and negative-mise caches.
+/// `path` with symlinks resolved, as the version caches key directories.
 fn canonical_dir_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Maximum directories tracked by the mise `.tool-versions` presence cache.
-const TOOL_CONFIG_CACHE_CAPACITY: usize = 512;
-
-/// Maximum `(directory, program)` pairs tracked by the negative-mise cache.
+/// Maximum entries tracked by the negative-mise cache.
 const MISE_NEGATIVE_CACHE_CAPACITY: usize = 1024;
 
-/// Where a mise config governs a directory, from one ancestor walk.
-#[derive(Clone, Copy)]
-struct ToolConfigPresence {
-    /// Any ancestor up to and including `$HOME` holds one.
-    anywhere: bool,
-    /// An ancestor other than `$HOME` holds one.
-    below_home: bool,
-}
-
-/// Memoizes the mise ancestor walk per canonical directory.
-static TOOL_CONFIG_CACHE: TtlMap<PathBuf, ToolConfigPresence> =
-    TtlMap::new(TOOL_CONFIG_CACHE_CAPACITY);
-
-/// `(directory, program)` pairs where a completed `mise exec` failed.
-static MISE_NEGATIVE_CACHE: TtlMap<(PathBuf, String), ()> =
+/// `(directory, program, version-file stamp)` for which a completed
+/// `mise exec` failed.
+static MISE_NEGATIVE_CACHE: TtlMap<(PathBuf, String, u64), ()> =
     TtlMap::new(MISE_NEGATIVE_CACHE_CAPACITY);
 
-/// Whether `mise exec` recently failed for `program` in `cwd`.
-fn mise_known_negative(program: &str, cwd: Option<&Path>) -> bool {
-    let Some(path) = cwd else {
-        return false;
-    };
-    let cache_key = (canonical_dir_key(path), program.to_owned());
-    MISE_NEGATIVE_CACHE.get(&cache_key).is_some()
+/// The [`MISE_NEGATIVE_CACHE`] key of `program` in `project`.
+fn mise_negative_key(program: &str, project: &VersionPins) -> (PathBuf, String, u64) {
+    (project.dir.clone(), program.to_owned(), project.stamp)
 }
 
-/// Record that `mise exec` definitively failed for `program` in `cwd`.
-fn record_mise_negative(program: &str, cwd: Option<&Path>) {
-    let Some(path) = cwd else {
-        return;
-    };
-    let cache_key = (canonical_dir_key(path), program.to_owned());
-    MISE_NEGATIVE_CACHE.insert(cache_key, ());
+/// Whether `mise exec` recently failed for `program` in `project`.
+fn mise_known_negative(program: &str, project: &VersionPins) -> bool {
+    MISE_NEGATIVE_CACHE
+        .get(&mise_negative_key(program, project))
+        .is_some()
 }
 
-/// Clear cached versions (successes and failures) for a project directory.
+/// Record that `mise exec` definitively failed for `program` in `project`.
+fn record_mise_negative(program: &str, project: &VersionPins) {
+    MISE_NEGATIVE_CACHE.insert(mise_negative_key(program, project), ());
+}
+
+/// Clear cached versions (successes and failures) for a project directory,
+/// whatever its version files were.
 pub(crate) fn invalidate_version_cache_at(cwd: &Path) {
-    let scoped_path = version_cache_path_key(cwd);
-    let keep_other_dirs = |cache_key: &String| {
-        cache_key
-            .split_once(':')
-            .is_none_or(|(_language_name, cached_path)| cached_path != scoped_path)
-    };
-    VERSION_MEMO.retain(keep_other_dirs);
-
-    // Also drop mise memoizations so a new `.tool-versions` is seen immediately.
     let canonical = canonical_dir_key(cwd);
-    TOOL_CONFIG_CACHE.remove(&canonical);
-    MISE_NEGATIVE_CACHE.retain(|(cached_dir, _program)| cached_dir != &canonical);
+    VERSION_MEMO.retain(|key| key.dir.as_ref() != Some(&canonical));
+    MISE_NEGATIVE_CACHE.retain(|(cached_dir, _program, _stamp)| cached_dir != &canonical);
 }
 
 /// Set the language cache TTL in hours from `language.cache_ttl_hours`
@@ -672,9 +694,23 @@ mod tests {
         detector: &P,
         cwd: Option<&Path>,
     ) -> Option<String> {
-        lookup_version_at(detector, cwd, ProbePolicy::Spawn)
+        let pins = cwd.map(VersionPins::read);
+        lookup_version_at(detector, pins.as_ref(), ProbePolicy::Spawn)
             .ok()
             .flatten()
+    }
+
+    /// The memo key of `language` in `dir` as its version files are now.
+    fn key_at(language: &'static str, dir: &Path) -> VersionKey {
+        VersionKey::new(language, Some(&VersionPins::read(dir)))
+    }
+
+    fn has_tool_version_config(dir: &Path) -> bool {
+        VersionPins::read(dir).anywhere
+    }
+
+    fn ruby_version_file(dir: &Path) -> Option<String> {
+        resolve_ruby_version_file(&VersionPins::read(dir))
     }
 
     #[test]
@@ -729,24 +765,20 @@ mod tests {
     #[test]
     #[serial_test::serial(global_ttl)]
     fn version_memo_entry_expires_after_the_default_ttl() {
+        let key = VersionKey::new("test-lang", None);
         VERSION_MEMO.found().clear();
-        VERSION_MEMO
-            .found()
-            .insert("test-lang".to_owned(), "1.0.0".to_owned());
+        VERSION_MEMO.found().insert(key.clone(), "1.0.0".to_owned());
 
-        assert_eq!(
-            VERSION_MEMO.found().get("test-lang").as_deref(),
-            Some("1.0.0")
-        );
+        assert_eq!(VERSION_MEMO.found().get(&key).as_deref(), Some("1.0.0"));
 
         VERSION_MEMO.found().insert_at(
-            "test-lang".to_owned(),
+            key.clone(),
             "1.0.0".to_owned(),
             SystemTime::now() - Duration::from_secs(24 * 3600 + 5),
         );
 
         assert_eq!(
-            VERSION_MEMO.found().get("test-lang"),
+            VERSION_MEMO.found().get(&key),
             None,
             "expected cache miss after expiration"
         );
@@ -772,13 +804,100 @@ mod tests {
         assert_eq!(second_version.as_deref(), Some("3.14.4"));
     }
 
+    /// Write `version` to the pin file `path`, last modified `edit` seconds
+    /// from now, so a coarse file clock cannot hide one edit from the next.
+    fn write_pin(path: &Path, version: &str, edit: u64) {
+        std::fs::write(path, format!("{version}\n")).expect("write pin");
+        let modified = SystemTime::now()
+            .checked_add(Duration::from_secs(edit))
+            .expect("a few seconds from now is representable");
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(modified))
+            .expect("set the pin's modification time");
+    }
+
+    #[test]
+    #[serial_test::serial(global_ttl)]
+    fn an_edited_pin_is_probed_again_without_an_invalidation() {
+        let project = tempfile::tempdir().expect("create temp dir");
+        let pin = project.path().join(".python-version");
+
+        write_pin(&pin, "3.11.1", 0);
+        let before = detect_version_at(&CwdVersionFileDetector, Some(project.path()));
+        write_pin(&pin, "3.12.2", 5);
+        let after = detect_version_at(&CwdVersionFileDetector, Some(project.path()));
+
+        assert_eq!(before.as_deref(), Some("3.11.1"));
+        assert_eq!(after.as_deref(), Some("3.12.2"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial(global_ttl)]
+    fn a_pin_edited_above_the_project_is_probed_again() {
+        let parent = tempfile::tempdir().expect("create temp dir");
+        let project = parent.path().join("project");
+        std::fs::create_dir_all(&project).expect("create project");
+        let pin = parent.path().join(".python-version");
+        let stub = StubDetector {
+            name: "parent-pin-test",
+            command: vec!["sh", "-c", "echo v $(cat ../.python-version)"],
+            fallbacks: vec![],
+        };
+
+        write_pin(&pin, "3.11.1", 0);
+        let before = detect_version_at(&stub, Some(&project));
+        write_pin(&pin, "3.12.2", 5);
+        let after = detect_version_at(&stub, Some(&project));
+
+        assert_eq!(before.as_deref(), Some("3.11.1"));
+        assert_eq!(after.as_deref(), Some("3.12.2"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial(global_ttl)]
+    fn only_a_changed_version_file_costs_another_probe() {
+        let project = tempfile::tempdir().expect("create temp dir");
+        let dir = project.path();
+        let count = dir.join("count");
+        let pin = dir.join(".python-version");
+        let stub = StubDetector {
+            name: "pin-count-test",
+            command: vec!["sh", "-c", "echo spawn >> count; echo v 1.2.3"],
+            fallbacks: vec![],
+        };
+        let spawns_after_lookup = || {
+            detect_version_at(&stub, Some(dir));
+            spawn_count(&count)
+        };
+
+        write_pin(&pin, "3.11.1", 0);
+        assert_eq!(spawns_after_lookup(), 1);
+        assert_eq!(spawns_after_lookup(), 1, "nothing changed");
+        write_pin(&dir.join("notes.txt"), "unrelated", 5);
+        assert_eq!(spawns_after_lookup(), 1, "no version file changed");
+        std::fs::remove_file(&pin).expect("remove pin");
+        assert_eq!(spawns_after_lookup(), 2, "the pin is gone");
+    }
+
+    #[test]
+    fn a_new_tool_config_is_seen_without_an_invalidation() {
+        let project = tempfile::tempdir().expect("create temp dir");
+        assert!(!has_tool_version_config(project.path()));
+        std::fs::write(project.path().join("mise.toml"), "[tools]\n").expect("write mise.toml");
+        assert!(has_tool_version_config(project.path()));
+    }
+
     #[test]
     fn invalidating_project_version_cache_keeps_other_projects() {
         let first = tempfile::tempdir().expect("create first temp dir");
         let second = tempfile::tempdir().expect("create second temp dir");
 
-        let first_key = version_cache_key("ruby", Some(first.path()));
-        let second_key = version_cache_key("ruby", Some(second.path()));
+        let first_key = key_at("ruby", first.path());
+        let second_key = key_at("ruby", second.path());
 
         VERSION_MEMO.found().clear();
         VERSION_MEMO
@@ -809,9 +928,10 @@ mod tests {
 
         let visits = VERSION_CACHE_CAPACITY.saturating_mul(2);
         for i in 0..visits {
-            VERSION_MEMO
-                .found()
-                .insert(format!("ruby:/project/{i}"), "3.3.0".to_owned());
+            VERSION_MEMO.found().insert(
+                key_at("ruby", &PathBuf::from(format!("/project/{i}"))),
+                "3.3.0".to_owned(),
+            );
         }
 
         let len = VERSION_MEMO.found().len();
@@ -1073,7 +1193,7 @@ mod tests {
             ],
             fallbacks: vec![],
         };
-        let key = version_cache_key(stub.name, Some(dir));
+        let key = key_at(stub.name, dir);
 
         assert_eq!(detect_version_at(&stub, Some(dir)), None);
         assert_eq!(spawn_count(&count), 1);
@@ -1137,7 +1257,11 @@ mod tests {
         };
 
         assert_eq!(
-            lookup_version_at(&stub, Some(dir), ProbePolicy::CachedOnly),
+            lookup_version_at(
+                &stub,
+                Some(&VersionPins::read(dir)),
+                ProbePolicy::CachedOnly
+            ),
             Err(ColdVersion),
             "a cold version is reported, not probed"
         );
@@ -1148,7 +1272,11 @@ mod tests {
             Some("1.2.3")
         );
         assert_eq!(
-            lookup_version_at(&stub, Some(dir), ProbePolicy::CachedOnly),
+            lookup_version_at(
+                &stub,
+                Some(&VersionPins::read(dir)),
+                ProbePolicy::CachedOnly
+            ),
             Ok(Some("1.2.3".to_owned()))
         );
         assert_eq!(spawn_count(&count), 1, "the cached-only read did not spawn");
@@ -1161,7 +1289,7 @@ mod tests {
             .expect("write .ruby-version");
 
         assert_eq!(
-            resolve_ruby_version_file(temp_dir.path()).as_deref(),
+            ruby_version_file(temp_dir.path()).as_deref(),
             Some("3.3.11")
         );
     }
@@ -1174,7 +1302,7 @@ mod tests {
         std::fs::write(temp_dir.path().join(".ruby-version"), "3.2.4\n")
             .expect("write .ruby-version");
 
-        assert_eq!(resolve_ruby_version_file(&nested).as_deref(), Some("3.2.4"));
+        assert_eq!(ruby_version_file(&nested).as_deref(), Some("3.2.4"));
     }
 
     #[test]
@@ -1188,13 +1316,13 @@ mod tests {
         )
         .expect("write mise.toml");
 
-        assert_eq!(resolve_ruby_version_file(temp_dir.path()), None);
+        assert_eq!(ruby_version_file(temp_dir.path()), None);
     }
 
     #[test]
     fn missing_ruby_version_file_returns_none() {
         let temp_dir = tempfile::tempdir().expect("create temp dir");
-        assert_eq!(resolve_ruby_version_file(temp_dir.path()), None);
+        assert_eq!(ruby_version_file(temp_dir.path()), None);
     }
 
     #[test]
@@ -1207,7 +1335,7 @@ mod tests {
         .expect("write .ruby-version");
 
         assert_eq!(
-            resolve_ruby_version_file(temp_dir.path()).as_deref(),
+            ruby_version_file(temp_dir.path()).as_deref(),
             Some("3.3.11")
         );
     }

@@ -1,5 +1,6 @@
 //! The language segment outside git, drawn by a live agent's cache: any
-//! directory the agent's `markers` detection finds a language in shows it.
+//! directory the agent's `markers` detection finds a language in shows it,
+//! with the version its version files select now.
 
 use crate::common::wait::wait_until;
 use crate::harness::{LANDING, Shell};
@@ -23,6 +24,60 @@ fn shell_with_agent() -> Shell {
         .expect("write config");
     shell.sandbox.start_and_wait();
     shell
+}
+
+/// A `python` that, as pyenv's shim does, reports the version
+/// `.python-version` names. For 3.11.1 it creates `started` and waits for
+/// `release`, both beside itself.
+const PINNED_PYTHON: &str = r#"#!/bin/sh
+here=${0%/*}
+read -r version < .python-version
+if [ "$version" = 3.11.1 ]; then
+    : > "$here/started"
+    while [ ! -e "$here/release" ]; do sleep 0.05; done
+fi
+echo "Python $version"
+"#;
+
+/// A shell drawing the language with its version, whose live agent finds
+/// [`PINNED_PYTHON`] in the returned directory first on its `PATH`.
+fn shell_with_pinned_python() -> (Shell, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let shell = Shell::new(r#""language""#);
+    shell
+        .sandbox
+        .env
+        .write_config(
+            "[agent]\nenabled = true\n\n[agent.supervisor]\nenabled = false\n\n\
+             [language]\nshow_versions = true\ndisplay = \"text\"\n\n\
+             [ui]\ntheme = \"default\"\nshow_icons = false\n\
+             enabled_segments = [\"language\"]\n",
+        )
+        .expect("write config");
+    let stubs = directory(&shell, "stubs", &[]);
+    let python = stubs.join("python");
+    std::fs::write(&python, PINNED_PYTHON).expect("write python");
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let binaries = Path::new(env!("CARGO_BIN_EXE_gpy"))
+        .parent()
+        .expect("binary directory");
+    let path = format!("{}:{}:/usr/bin:/bin", stubs.display(), binaries.display());
+    let socket = shell.socket().to_string_lossy().into_owned();
+    shell
+        .sandbox
+        .env
+        .run_gpy_with_env(
+            &["start"],
+            &[
+                ("GPY_AGENT_SOCKET_PATH", socket.as_str()),
+                ("PATH", path.as_str()),
+            ],
+        )
+        .expect("spawn gpy start")
+        .assert_success("gpy start");
+    shell.sandbox.wait_until_responding();
+    (shell, stubs)
 }
 
 /// `<home>/<name>`, holding an empty file per name in `files`.
@@ -51,6 +106,32 @@ fn languages_outside_git_show_without_an_exactly_named_marker() {
 
     assert!(comes_to_show(&shell, &scripts, "python"));
     assert!(comes_to_show(&shell, &odd_case, "node"));
+}
+
+/// A version file edited while the probe for its old version still runs:
+/// the prompt comes to show the new version, and the old probe's end neither
+/// blanks the segment nor brings the old version back.
+#[test]
+#[serial]
+fn a_pin_edited_during_its_probe_ends_in_the_new_version() {
+    let (shell, stubs) = shell_with_pinned_python();
+    let project = directory(&shell, "pinned", &["pyproject.toml"]);
+    let pin = project.join(".python-version");
+    std::fs::write(&pin, "3.11.1\n").expect("write old pin");
+
+    let probing = wait_until(LANDING, Duration::from_millis(50), || {
+        shell.prompt(&project, &[]);
+        stubs.join("started").exists()
+    });
+    assert!(probing, "the agent never probed the old pin");
+    std::fs::write(&pin, "3.12.20\n").expect("write new pin");
+    assert!(comes_to_show(&shell, &project, "3.12.20"));
+
+    std::fs::write(stubs.join("release"), "").expect("release the old probe");
+    let lost = wait_until(Duration::from_secs(1), Duration::from_millis(50), || {
+        !shell.prompt(&project, &[]).stdout.contains("3.12.20")
+    });
+    assert!(!lost, "the old pin's probe replaced the new version");
 }
 
 /// Neither a directory without evidence nor one below a directory with only

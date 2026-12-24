@@ -162,7 +162,7 @@ mod tests {
         .unwrap();
         let version = crate::language::version::execute_version_command(
             &crate::language::version::RustDetector,
-            Some(tmp.path()),
+            Some(&crate::language::version::VersionPins::read(tmp.path())),
         );
         assert_eq!(version.unwrap(), None);
     }
