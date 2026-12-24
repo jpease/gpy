@@ -100,6 +100,20 @@ impl NativeGitBackend {
         run_git_quiet_env_until(repo_path, args, &[], deadline).ok()
     }
 
+    /// Partial clones can lack blobs needed only for rename detection.
+    fn is_partial_clone(repo: &Path, deadline: Instant) -> bool {
+        Self::run_git_optional(
+            repo,
+            &[
+                "config",
+                "--get-regexp",
+                r"^(extensions\.partialclone|remote\..*\.promisor)$",
+            ],
+            deadline,
+        )
+        .is_some()
+    }
+
     /// Deadline for a standalone git query outside a status operation.
     #[allow(
         clippy::arithmetic_side_effects,

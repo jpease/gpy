@@ -104,6 +104,71 @@ fn agent_git_commands_never_lazy_fetch_from_a_promisor_remote() {
     assert!(marker.exists(), "plain git should run the promisor program");
 }
 
+#[test]
+fn partial_clone_status_survives_a_rename_of_a_missing_blob() {
+    let (_server_dir, server) = init_test_repo();
+    git(&server, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &server,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let content = "original content\n".repeat(200);
+    fs::write(server.join("old.txt"), &content).expect("old file");
+    git(&server, &["add", "."]);
+    git(&server, &["commit", "-qm", "old"]);
+    git(&server, &["mv", "old.txt", "new.txt"]);
+    fs::write(server.join("new.txt"), format!("{content}tail\n")).expect("new file");
+    git(&server, &["commit", "-qam", "rename"]);
+
+    let clone_dir = tempfile::TempDir::new().expect("clone directory");
+    let clone = clone_dir.path().join("clone");
+    git(
+        clone_dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            &format!("file://{}", server.display()),
+            "clone",
+        ],
+    );
+    git(&clone, &["reset", "--soft", "HEAD~1"]);
+    let unavailable = Command::new("git")
+        .args(["status", "--porcelain=v2"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(&clone)
+        .output()
+        .expect("status without lazy fetch");
+    if unavailable.status.success() {
+        return; // Git versions that ignore GIT_NO_LAZY_FETCH already fetched the blob.
+    }
+
+    let scan = NativeGitBackend::get_complete_status(&clone, 0, true, Duration::from_secs(10))
+        .expect("partial clone status")
+        .expect("repository");
+    assert_eq!(scan.status.branch, "main");
+    assert_eq!(scan.status.behind, 1);
+    assert_eq!(scan.status.staged, 2);
+    assert!(!scan.status.stale_error);
+    let missing = Command::new("git")
+        .args(["rev-list", "--objects", "--all", "--missing=print"])
+        .current_dir(&clone)
+        .output()
+        .expect("missing objects");
+    assert!(missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stdout)
+            .lines()
+            .any(|line| line.starts_with('?'))
+    );
+
+    let (_ordinary_dir, ordinary) = init_test_repo();
+    fs::write(ordinary.join(".git/index"), "garbage").expect("corrupt index");
+    assert!(
+        NativeGitBackend::get_complete_status(&ordinary, 0, true, Duration::from_secs(10)).is_err()
+    );
+}
+
 /// A relative `core.excludesFile` is taken against the repository root, an
 /// absolute one as written.
 #[test]

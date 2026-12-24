@@ -11,7 +11,10 @@
 //! `git status`.
 
 use super::parser::{self, V2ParseState};
-use super::{NativeGitBackend, UNTRACKED_CACHE_SETUP, run_git_bytes_until, run_git_until};
+use super::{
+    NativeGitBackend, UNTRACKED_CACHE_SETUP, failure_log, run_git_bytes_until,
+    run_git_quiet_bytes_until, run_git_until,
+};
 use crate::Error;
 use crate::Result;
 use crate::cache::bounded::NATIVE_GIT_CONFIG_CACHE_CAPACITY;
@@ -187,7 +190,7 @@ fn begin(repo: &Path) -> Option<Probe> {
 fn bypass_status(repo: &Path, deadline: Instant) -> Result<Vec<u8>> {
     run_git_bytes_until(
         repo,
-        &["status", "--porcelain=v2", "-z"],
+        &["status", "--no-renames", "--porcelain=v2", "-z"],
         &[("GIT_DISABLE_UNTRACKED_CACHE", "1")],
         deadline,
     )
@@ -318,12 +321,23 @@ pub(super) fn status(
         let check_handle = probe
             .as_ref()
             .map(|_| scope.spawn(|| bypass_status(repo, deadline)));
-        let cached = run_git_bytes_until(
-            repo,
-            &["status", "--porcelain=v2", "--branch", "-z"],
-            &[],
-            deadline,
-        );
+        let args = ["status", "--porcelain=v2", "--branch", "-z"];
+        let cached = run_git_quiet_bytes_until(repo, &args, &[], deadline).or_else(|first_error| {
+            if NativeGitBackend::is_partial_clone(repo, deadline) {
+                // Missing blobs need not prevent status: a rename counts as an
+                // addition plus deletion until the blob arrives.
+                if let Ok(retried) = run_git_quiet_bytes_until(
+                    repo,
+                    &["status", "--porcelain=v2", "--branch", "-z", "--no-renames"],
+                    &[],
+                    deadline,
+                ) {
+                    return Ok(retried);
+                }
+            }
+            failure_log::log_failure(repo, &args, &first_error);
+            Err(first_error)
+        });
         let check_result = check_handle.map(|handle| {
             handle
                 .join()
