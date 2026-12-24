@@ -407,9 +407,9 @@ fn skip_root_created_or_retargeted_while_running_takes_effect() {
 fn git_init_under_a_registered_shell_is_watched_at_its_next_prompt() {
     let env = CliTestEnv::new().expect("cli env");
     write_config(&env, "");
-    let dir = env.root().join("plain");
-    std::fs::create_dir_all(&dir).expect("create the directory");
-    let dir = std::fs::canonicalize(&dir).expect("canonical directory");
+    let plain = env.root().join("plain");
+    std::fs::create_dir_all(&plain).expect("create the directory");
+    let dir = std::fs::canonicalize(&plain).expect("canonical directory");
     let shell = KillOnDrop::new(
         Command::new("sleep")
             .arg("600")

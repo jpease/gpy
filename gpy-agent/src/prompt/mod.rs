@@ -241,8 +241,8 @@ fn logical_pwd() -> (PathBuf, bool) {
     let Ok(physical) = std::env::current_dir() else {
         return (pwd.unwrap_or_else(|| PathBuf::from("/")), false);
     };
-    let same = |pwd: &PathBuf| {
-        std::fs::canonicalize(pwd)
+    let same = |named: &PathBuf| {
+        std::fs::canonicalize(named)
             .ok()
             .zip(std::fs::canonicalize(&physical).ok())
             .is_some_and(|(a, b)| a == b)

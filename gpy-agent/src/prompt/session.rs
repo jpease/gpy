@@ -151,8 +151,8 @@ impl Session {
                 // and the flag is gone: the file must say so now. Not on a
                 // first prompt, which a session file would make the second.
                 if !first
-                    && let Some(path) = &session.path
-                    && let Some(bytes) = store(path, &session.state, session.stored.as_deref())
+                    && let Some(file) = &session.path
+                    && let Some(bytes) = store(file, &session.state, session.stored.as_deref())
                 {
                     session.stored = Some(bytes);
                 }
@@ -201,8 +201,8 @@ impl Session {
             self.state.git_root.clear();
         }
         if link.enabled() {
-            if let Some(pwd) = pwd {
-                sync(link, shell, pwd, git_root, &mut self.state);
+            if let Some(live) = pwd {
+                sync(link, shell, live, git_root, &mut self.state);
             }
             supervise(link, config, &mut self.state);
         }
@@ -322,7 +322,7 @@ fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, git_root: Option<&Path>, stat
     if !link.socket_present() {
         return;
     }
-    let root = git_root.map(Path::to_string_lossy).unwrap_or_default();
+    let root = git_root.map_or_default(Path::to_string_lossy);
     if state.registered {
         if state.rejected == pwd || (state.workspace == pwd && state.git_root == root) {
             return;
@@ -595,8 +595,8 @@ mod tests {
             session.stored.as_deref(),
         );
 
-        let (session, _) = Session::open_in(Some(root.path()), pid, "shell");
-        assert!(session.state.registered, "the registration is kept");
+        let (reopened, _) = Session::open_in(Some(root.path()), pid, "shell");
+        assert!(reopened.state.registered, "the registration is kept");
     }
 
     /// A session file an older `gpy` wrote has no git root: the shell stays
