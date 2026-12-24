@@ -1,74 +1,72 @@
 # Color Palettes
 
-GPY separates *which colors exist* (the palette) from *which colors are used where*
-(the prompt theme). Swapping a palette changes every color in the prompt without
-touching the theme's layout, symbols, or structure.
+A palette recolors the whole prompt without changing the theme's layout or symbols:
 
-## Role vocabulary
+```bash
+gpy palette list                   # built-in and your own, the active one marked with *
+gpy palette use catppuccin-mocha   # switch
+gpy palette show                   # print the active palette name
+```
 
-GPY names palette slots after their ANSI semantic meaning. Each name maps 1:1 to a
-base24 standard slot (tinted-theming `base24/styling.md`):
+The [gallery](gallery.md) shows every built-in palette. A switch takes effect on the next prompt, with no agent restart. It changes only `ui.palette` in `~/.config/gpy/config.toml`.
 
-| GPY role | base24 slot | base24 meaning |
+To go back, run `gpy palette use default`, or `gpy palette use starship` for Starship's colors with the `starship` theme.
+
+## Builtin scheme palettes
+
+Besides `default` and `starship`, GPY ships six palettes with values copied from their official tinted-theming base16/base24 ports:
+
+| Palette name | Scheme | Variant |
 |---|---|---|
-| `black` | base00 | ANSI 0 / default background |
-| `bright_black` | base03 | ANSI 8 |
-| `white` | base05 | ANSI 7 / default foreground |
-| `bright_white` | base07 | ANSI 15 |
-| `red` | base08 | ANSI 1 red |
-| `orange` | base09 | ANSI 16 orange |
-| `yellow` | base0A | ANSI 3 yellow |
-| `green` | base0B | ANSI 2 green |
-| `cyan` | base0C | ANSI 6 cyan |
-| `blue` | base0D | ANSI 4 blue |
-| `magenta` | base0E | ANSI 5 magenta |
-| `brown` | base0F | ANSI 17 dark-red / brown |
-| `bright_red` | base12 | bright red |
-| `bright_yellow` | base13 | bright yellow |
-| `bright_green` | base14 | bright green |
-| `bright_cyan` | base15 | bright cyan |
-| `bright_blue` | base16 | bright blue |
-| `bright_magenta` | base17 | bright magenta |
+| `catppuccin-latte` | Catppuccin | Light |
+| `catppuccin-frappe` | Catppuccin | Dark |
+| `catppuccin-macchiato` | Catppuccin | Dark |
+| `catppuccin-mocha` | Catppuccin | Dark |
+| `nord` | Nord | Dark |
+| `gruvbox-dark-medium` | Gruvbox | Dark (medium) |
 
-`orange` (base09) and `brown` (base0F) are the only names that go beyond the 16
-standard ANSI names. Every other role is already familiar from terminal color
-configuration.
+## The dedicated `starship` palette
 
-A `ui.palette` that cannot be loaded (an unknown name, or a missing or broken palette file, including a broken user `default.toml`) falls back to the builtin `default` palette, so these two roles keep rendering.
+The `starship` palette reproduces Starship's default colors and pairs with the `starship` theme. To get both at once:
 
-Every spelling of an ANSI color follows the palette role for it: `purple` (SGR 35
-when no palette defines it) recolors with the `magenta` role, and `gray`/`grey`,
-`brblack` and `bright-black` with `bright_black`. See
-[Palette file format](#palette-file-format) for how a key answers its aliases.
-This holds for colors the shell draws itself (the local fallback pills for
-clock, hostname, username and status, and the delimiters) as well as
-agent-rendered segments. A 256-color index such as `1`
-never goes through the palette, so it always shows the terminal's own color.
+```bash
+gpy theme use starship --force
+```
 
-**base16 vs base24.** base16 schemes define slots base00–0F only; the bright slots
-(base12–17) are absent. When importing a base16 scheme the importer derives the
-bright roles from their base08–0F counterparts so the full role set is always
-populated.
+`--force` also applies the theme's other recommended settings, such as the segment list. Without it, the theme switches and your current palette stays.
 
-## Off-ANSI language colors
+To keep the Starship layout with other colors, switch the palette afterwards, for example `gpy palette use nord`.
 
-The starship theme colors three languages with 256-color indices that have no
-direct ANSI equivalent. GPY maps each to the nearest unused standard base24 slot
-so the color is consistent, scheme-aware, and named:
+## Importing a scheme
 
-| Language | Vanilla 256-index | GPY role | Rationale |
-|---|---|---|---|
-| Swift | `202` (orange) | `orange` (base09) | Exact semantic match |
-| PHP | `147` (light purple) | `bright_magenta` (base17) | 147 ≈ bright magenta/violet |
-| C++ / C | `149` (yellow-green) | `bright_green` (base14) | 149 ≈ bright green |
+Download any base16 or base24 scheme from [tinted-theming](https://github.com/tinted-theming/schemes), then:
 
-Under the `starship` palette (see below) those slots carry 202/147/149, producing
-output byte-identical to vanilla Starship. Under any scheme palette they carry the
-scheme's value, so all 13 language indicators recolor when you swap palettes.
+```bash
+gpy palette import ~/Downloads/base16-ocean.yaml --name base16-ocean
+gpy palette use base16-ocean
+```
+
+The palette is written to `~/.config/gpy/palettes/<name>.toml`.
+
+| Argument | Description |
+|---|---|
+| `<file>` | Required. Path to the scheme's YAML file. |
+| `--name <name>` | Palette name. Defaults to a name taken from the scheme. |
+| `--force` | Overwrite an existing palette of the same name, or replace a built-in one such as `nord`. |
+
+Without `--force`, the import stops when the name is already taken. A name that differs from a built-in palette only in upper or lower case counts as taken.
+
+Without `--name`, the name is the scheme's `slug` field, else its `name` or `scheme` field, else `imported`. It is lowercased and accented Latin letters become their ASCII letter, so `Rosé Pine` becomes `rose-pine`. Every other run of characters outside ASCII letters and digits becomes one `-`. If nothing is left, the import asks for `--name`.
+
+A name given with `--name` may use ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`. Any other name is refused, including one with a path separator.
+
+Two file layouts work: the current one (`system:`, `name:`, `variant:` and a `palette:` block of `baseNN: "hex"` entries) and the older flat one (`scheme:` or `name:` with top-level `baseNN:` keys).
+
+base16 schemes stop at `base0F` and have no bright colors. The importer fills the bright roles from `base08` to `base0E`, so every role in the [table below](#role-vocabulary) has a color. `base01`, `base02`, `base04`, `base06`, `base10` and `base11` have no GPY role and are ignored.
 
 ## Palette file format
 
-Palettes live in `~/.config/gpy/palettes/` as TOML files:
+To write your own palette, save a TOML file in `~/.config/gpy/palettes/`. The file name without `.toml` is the palette's name:
 
 ```toml
 name = "nord"
@@ -94,121 +92,61 @@ bright_blue   = "#81a1c1"
 bright_magenta = "#b48ead"
 ```
 
-Color values may be:
+A color value is one of:
 
-- Hex strings (`"#rrggbb"`; exactly one leading `#`)
-- Standard ANSI names (`"red"`, `"bright_cyan"`, `"brcyan"`, …) — useful in the `starship`
-  palette where several slots map to the terminal's own ANSI colors
-- 256-color indices (`"202"`, `"147"`, …) — preserved for vanilla Starship parity
+- A hex string with exactly one `#`, such as `"#81a1c1"`.
+- An ANSI name, such as `"red"`, `"bright_cyan"` or `"brcyan"`, for the terminal's own color.
+- A 256-color index, such as `"202"`.
 
-These are the same values theme color fields accept. A key that names an ANSI
-color answers every spelling of it: `bright_magenta = "#b48ead"` also recolors
-`brmagenta`, `bright-magenta` and `bright-purple`.
+Check the file with `gpy palette validate <name>`.
 
-A palette may define several keys for one ANSI color (say `magenta` and
-`purple`); it still loads. Each key answers its own exact spelling, and every
-other spelling of that color uses one of them: the key spelled the way GPY
-names the color internally (`purple`, `bright-purple`, …) if present, otherwise
-the alphabetically first key. `gpy palette validate` and `gpy doctor` warn about
-such keys, and `gpy theme import` warns when a Starship palette has them.
+If `ui.palette` names a palette that is missing or broken, GPY uses the built-in `default` palette. This also applies to a broken `default.toml` of your own.
 
-## The dedicated `starship` palette
+### Color name aliases
 
-`starship` is a dedicated builtin palette that reproduces vanilla Starship's
-colors. It is automatically paired with the `starship` theme: running
-`gpy theme use starship --force` activates the theme *and* sets `ui.palette =
-"starship"`. Without `--force`, the theme switches and your current palette
-stays — Starship structure with your current colors.
+A key answers every spelling of its ANSI color. `bright_magenta = "#b48ead"` also recolors `brmagenta`, `bright-magenta` and `bright-purple`. Likewise `purple` follows `magenta`, and `gray`, `grey`, `brblack` and `bright-black` follow `bright_black`.
 
-The three off-ANSI slots carry Starship's exact 256-indices (`orange = "202"`,
-`bright_magenta = "147"`, `bright_green = "149"`). The nine ANSI-name languages
-(Rust, Python, Node.js, Go, Java, Ruby, Elixir, C#, Erlang) use standard ANSI
-names so the terminal's own colors apply — identical to vanilla Starship.
+This also holds for the colors the shell draws itself: the delimiters, and the plain clock, hostname, username and status pills. A 256-color index in a theme, such as `1`, never goes through the palette and always shows the terminal's own color.
 
-To swap away from the starship colors while keeping the starship layout:
+A palette that defines one color under two names, say `magenta` and `purple`, still loads. Each key answers its own exact spelling. Every other spelling uses the key named the way GPY names the color internally (`purple`, `bright-purple`) if it is present, else the alphabetically first key.
 
-```bash
-gpy palette use catppuccin-mocha   # or nord, gruvbox-dark-medium, …
-```
+`gpy palette validate` and `gpy doctor` warn about such keys, and `gpy theme import` warns when a Starship palette has them.
 
-The `ui.palette` field in `~/.config/gpy/config.toml` is all that changes.
+## Role vocabulary
 
-## Builtin scheme palettes
+GPY names palette colors after their ANSI meaning. Each name matches one base24 slot (tinted-theming `base24/styling.md`):
 
-GPY ships six palettes generated from their official tinted-theming base16/base24
-ports. Values are copied from the source repos.
-
-| Palette name | Scheme | Variant |
+| GPY role | base24 slot | base24 meaning |
 |---|---|---|
-| `catppuccin-latte` | Catppuccin | Light |
-| `catppuccin-frappe` | Catppuccin | Dark |
-| `catppuccin-macchiato` | Catppuccin | Dark |
-| `catppuccin-mocha` | Catppuccin | Dark |
-| `nord` | Nord | Dark |
-| `gruvbox-dark-medium` | Gruvbox | Dark (medium) |
+| `black` | base00 | ANSI 0 / default background |
+| `bright_black` | base03 | ANSI 8 |
+| `white` | base05 | ANSI 7 / default foreground |
+| `bright_white` | base07 | ANSI 15 |
+| `red` | base08 | ANSI 1 red |
+| `orange` | base09 | ANSI 16 orange |
+| `yellow` | base0A | ANSI 3 yellow |
+| `green` | base0B | ANSI 2 green |
+| `cyan` | base0C | ANSI 6 cyan |
+| `blue` | base0D | ANSI 4 blue |
+| `magenta` | base0E | ANSI 5 magenta |
+| `brown` | base0F | ANSI 17 dark-red / brown |
+| `bright_red` | base12 | bright red |
+| `bright_yellow` | base13 | bright yellow |
+| `bright_green` | base14 | bright green |
+| `bright_cyan` | base15 | bright cyan |
+| `bright_blue` | base16 | bright blue |
+| `bright_magenta` | base17 | bright magenta |
 
-List all available palettes (builtin + user) with:
+`orange` and `brown` are the only names beyond the 16 standard ANSI colors.
 
-```bash
-gpy palette list
-```
+## Off-ANSI language colors
 
-## Importing a scheme
+Starship colors four languages with 256-color indices that have no ANSI name. The `starship` theme uses the nearest palette role for each, so they change with the palette like every other language:
 
-Any of the ~230+ [tinted-theming](https://github.com/tinted-theming/home)
-base16/base24 scheme YAML files can be imported directly:
+| Language | Starship's index | GPY role |
+|---|---|---|
+| Swift | `202` (orange) | `orange` |
+| PHP | `147` (light purple) | `bright_magenta` |
+| C and C++ | `149` (yellow-green) | `bright_green` |
 
-```bash
-gpy palette import ~/path/to/scheme.yaml
-```
-
-The importer:
-
-1. Parses the YAML (the constrained base16/base24 subset — no runtime YAML
-   dependency; the file is converted to GPY TOML once at import time).
-2. Maps the slots in the role table above 1:1 (base01, base02, base04, base06,
-   base10 and base11 have no GPY role and are ignored).
-3. Writes `~/.config/gpy/palettes/<slug>.toml`, where `<slug>` is the scheme's
-   `slug` field when present, else its `name`, lowercased: accented Latin
-   letters become their ASCII letter (`Rosé Pine` becomes `rose-pine`), every
-   other run of characters outside ASCII letters and digits becomes one `-`,
-   and a name with nothing left needs `--name`.
-
-Flags:
-
-| Flag | Description |
-|---|---|
-| `<file>` | Required. Path to a `.yaml` or `.yml` scheme file. |
-| `--name <name>` | Override the palette name (defaults to the scheme's `slug` field, else its `name` field, slugified). |
-| `--force` | Overwrite an existing palette of the same name. |
-
-After importing, activate the palette:
-
-```bash
-gpy palette use <name>
-```
-
-## Swap to a scheme — walkthrough
-
-```bash
-# 1. Check what is available
-gpy palette list
-
-# 2. Switch to a builtin
-gpy palette use catppuccin-mocha
-
-# 3. Or import any tinted-theming scheme
-#    (download from https://github.com/tinted-theming/schemes; --name keeps the
-#    palette name independent of the scheme's own slug/name fields)
-gpy palette import ~/Downloads/base16-ocean.yaml --name base16-ocean
-gpy palette use base16-ocean
-
-# 4. Verify
-gpy palette show
-
-# 5. Return to default (vanilla Starship colors, if using the starship theme)
-gpy palette use starship
-```
-
-Swapping a palette takes effect on the next prompt render, with no agent
-restart.
+The `starship` palette sets those three roles to exactly 202, 147 and 149. The theme's other nine languages (Rust, Python, Node.js, Go, Java, Ruby, Elixir, C# and Erlang) use standard ANSI names, which that palette leaves to your terminal's own colors.

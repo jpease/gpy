@@ -179,7 +179,7 @@ The registry resolves a shell's repository when the shell registers or reports i
 
 ### Testing Multi-Shell Compatibility
 
-What each shell supports is the [Shell feature matrix](../INSTALL.md#shell-feature-matrix).
+What each shell supports is the [Shell feature matrix](../user/compatibility.md#shell-feature-matrix).
 
 **Test strategy**:
 1. **Unit tests**: `gpy prompt` and the agent, in Rust (`cargo nextest run --lib prompt::`)

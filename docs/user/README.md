@@ -1,21 +1,29 @@
-# GPY User Documentation
+# GPY user guide
 
-## Getting Started
-- [Installation Guide](../INSTALL.md) - Installation instructions for all platforms.
-- [Migrating from Starship](migrating-from-starship.md) - Switching from Starship: what carries over, config layout differences, and common pitfalls.
-- [GPY vs Starship performance](performance-vs-starship.md) - Measured git-status latency against Starship, how and when it was measured, and how to run it yourself.
-- [Bash Limitations](bash-limitations.md) - Notes for Bash users.
-- [Troubleshooting Guide](troubleshooting.md) - Shell-aware diagnosis, watcher/live-update fixes, and IPC/socket issues.
+## Install
 
-## Configuration & Customization
-- [Configuration Reference](configuration-reference.md) - Complete field-by-field reference for every `config.toml` key, type, default, and range.
-- [Configuration Examples](configuration-examples.md) - Task-oriented cookbook of copy-paste config/theme snippets.
-- [Theme Customization](theme-customization.md) - Guide to changing your prompt's look, from switching themes up to hand-editing a theme file.
-- [Color Palettes](palettes.md) - Palette roles and file format, builtin schemes, and importing tinted-theming base16/base24 schemes.
-- [Environment Variables](environment-variables.md) - Every environment variable GPY reads (`GPY_*`, XDG, `ZDOTDIR`, `NO_COLOR`, `TERM`), with defaults.
-- [Advanced Configuration](advanced-configuration.md) - Agent on/off, debug logging, live clock, security limits and socket location.
-- [CLI Reference](cli-reference.md) - The `gpy` command-line tool.
+- [Install, upgrade or uninstall](../INSTALL.md)
+- [Compatibility](compatibility.md): systems, terminals and shell versions
+- [Migrating from Starship](migrating-from-starship.md)
 
-## Back to Project
+## Customize
 
-- [Project Root](../../README.md)
+- [Themes and palettes](gallery.md), with pictures
+- [Common changes](configuration-examples.md): path, segments, icons, languages, large repositories
+- [Theme customization](theme-customization.md): change a theme or make your own
+- [Color palettes](palettes.md): the file format, and importing a scheme
+- [Advanced configuration](advanced-configuration.md): running without the agent, live clock, socket location
+
+## Fix a problem
+
+- [Troubleshooting](troubleshooting.md), by symptom
+- [Bash](bash-limitations.md): what differs from Fish and Zsh
+
+## Reference
+
+- [`config.toml`](configuration-reference.md)
+- [`gpy` commands](cli-reference.md)
+- [Environment variables](environment-variables.md)
+- [Speed compared with Starship](performance-vs-starship.md)
+
+Writing a plugin or working on GPY itself: [developer docs](../dev/README.md).

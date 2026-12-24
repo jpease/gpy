@@ -197,9 +197,8 @@ project's fault to a first-time user.
 
 - **GitHub Releases** — the one-line installer, and the `gpy-release.tar.gz` /
   `.zip` archives with `install.sh`. See
-  [docs/INSTALL.md](../INSTALL.md), which is also the canonical
-  [OS and shell support matrix](../INSTALL.md#supported-platforms-and-shells).
-  Do not restate that matrix here or anywhere else.
+  [docs/INSTALL.md](../INSTALL.md). The OS and shell support matrix is in
+  [Compatibility](../user/compatibility.md); do not restate it elsewhere.
 
 - **Homebrew** — the personal tap `jpease/homebrew-tap`, installed with
   `brew install jpease/tap/gpy` (Fish, Zsh and Bash via `gpy setup`; prebuilt bottles for Apple Silicon macOS 15+ and Linux x86_64, else built from the tag tarball). Every

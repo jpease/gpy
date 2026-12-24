@@ -1,22 +1,83 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Configuration Examples
+# Common changes
 
-A task-oriented cookbook: pick the goal you want, copy the snippet, adapt the values. For what each key means, its type, default, and valid range, see [Configuration Reference](configuration-reference.md).
+`gpy config set` changes one setting in `~/.config/gpy/config.toml` and the running
+agent picks it up. You can also edit the file by hand (`gpy config open`). Every
+setting is in the [configuration reference](configuration-reference.md).
 
----
+- [Change how the path is shown](#change-how-the-path-is-shown)
+- [Hide language versions](#hide-language-versions)
+- [Reorder or remove segments](#reorder-or-remove-segments)
+- [Apply a color palette to a theme](#apply-a-color-palette-to-a-theme)
+- [Switch to Nerd Font icons](#switch-to-nerd-font-icons)
+- [Keep the full prompt after Enter](#keep-the-full-prompt-after-enter)
+- [Show fewer languages](#show-fewer-languages)
+- [Speed up a large repository](#speed-up-a-large-repository)
+- [Recolor one language](#recolor-one-language)
+- [Build a powerline-style prompt](#build-a-powerline-style-prompt)
 
-## Goal: Switch to Nerd Font icons
+## Change how the path is shown
 
-`git.icon_set` controls the glyph set used for the stash, detached-HEAD, in-progress and CI indicators only — the four core git status icons (staged/unstaged/untracked/conflicts) are unaffected and stay Unicode either way:
+```bash
+gpy config set ui.directory.display full
+```
+
+| Value | `~/work/client/project/src` shows as |
+|---|---|
+| `basename` (default) | `src` |
+| `abbreviated` | `~/w/c/p/src` |
+| `truncated` | `client/project/src` |
+| `full` | `~/work/client/project/src` |
+
+`truncated` keeps the last 3 parts; `ui.directory.truncation_length` changes that.
+
+## Hide language versions
+
+```bash
+gpy config set language.show_versions false
+```
+
+To drop the language segment altogether, run `gpy disable language`.
+
+## Reorder or remove segments
+
+`gpy enable <segment>` and `gpy disable <segment>` turn one on or off, and
+`gpy segments` lists them. To choose the order, list the segments from left to right:
 
 ```toml
 # ~/.config/gpy/config.toml
-[git]
-icon_set = "nerd_font"
+[ui]
+enabled_segments = ["directory", "git"]
 ```
 
-This requires a [patched Nerd Font](https://www.nerdfonts.com/) installed and selected in your terminal — without one, the glyphs render as boxes or blanks. The built-in `default` theme already ships some Nerd Font glyphs out of the box (e.g. `[segments.duration] icon = "󰑧"` in `config/themes/default.toml`); if your terminal font isn't patched, use `gpy theme use text` instead, which sticks to plain ASCII/Unicode throughout. The common languages also have a built-in Nerd Font icon, drawn by default, and any other language shows its name; [`[language.icons]` in the configuration reference](configuration-reference.md#languageicons) lists which have one. `ui.show_icons = false` shows names, and so does `text`, which leaves out the built-in icons. An entry in `[language.icons]` replaces the built-in icon, or gives a language one, in every theme:
+The default is `["clock", "duration", "language", "directory", "git"]`.
+
+## Apply a color palette to a theme
+
+```bash
+gpy palette use nord
+```
+
+The [gallery](gallery.md#palettes) shows them all. A palette recolors every color the
+theme gives by name, such as `red`. A theme's literal `#RRGGBB` colors stay as they are.
+
+## Switch to Nerd Font icons
+
+First select a [Nerd Font](https://www.nerdfonts.com/) in your terminal, then:
+
+```bash
+gpy config set ui.show_icons true
+```
+
+The stash, detached HEAD, in-progress and CI markers stay plain Unicode unless you also
+ask for Nerd Font versions of those:
+
+```bash
+gpy config set git.icon_set nerd_font
+```
+
+To set the icon of one language:
 
 ```toml
 [language.icons]
@@ -24,110 +85,80 @@ rust = ""  # replaces the built-in icon
 lua = ""   # has none built in
 ```
 
----
+An icon set by the theme wins over this one. Languages without an icon show their name;
+[`[language.icons]`](configuration-reference.md#languageicons) lists the built-in ones.
 
-## Goal: Apply a color palette to a theme
+## Keep the full prompt after Enter
 
-`config/themes/default.toml` (and the other built-in themes) reference colors by bare name — `bg_color = "black"`, `dirty_bg_color = "red"`, `clean_bg_color = "green"`, and so on. `config/palettes/nord.toml` redefines those same names to Nord's hex values (`black = "#2e3440"`, `red = "#bf616a"`, `green = "#a3be8c"`, ...). Selecting the Nord palette remaps every matching name the theme already uses, with no theme-file edits required:
+Fish 4.2+ and Zsh shrink a prompt to one line once you press Enter. To keep it whole:
+
+```bash
+gpy config set ui.transient_prompt false
+```
+
+## Show fewer languages
+
+Show only the main language of a project:
+
+```bash
+gpy config set language.filter primary
+```
+
+Or allow only the ones you name:
 
 ```toml
 # ~/.config/gpy/config.toml
-[ui]
-theme = "default"
-palette = "nord"
+[language]
+enabled_languages = ["rust", "python", "node"]
 ```
 
-This works for any built-in palette (`gpy palette list` shows `default`, `starship`, `nord`, `gruvbox-dark-medium`, and the four `catppuccin-*` variants) paired with any theme whose color fields use bare names rather than literal `#RRGGBB` hex — a hex value in a theme file always wins as-is, regardless of the active palette.
-
----
-
-## Goal: Reorder or trim prompt segments
-
-`ui.enabled_segments` is an ordered array — segments render left to right in the order listed, and anything you omit simply doesn't render:
+GPY normally finds languages by marker files such as `Cargo.toml` and `package.json`.
+To rank them by how much of the project they make up, use `hybrid`, which still ignores a
+language without a marker file:
 
 ```toml
-# ~/.config/gpy/config.toml
-
-# Minimal prompt: just where you are and git state
-[ui]
-enabled_segments = ["directory", "git"]
+[language]
+detection_mode = "hybrid"
+confidence_threshold = 0.3   # hide languages below this share; no effect in "markers" mode
 ```
 
-```toml
-# Verbose dev prompt: clock first, then language/dir/git, duration last
-[ui]
-enabled_segments = ["clock", "language", "directory", "git", "duration"]
-```
+## Speed up a large repository
 
----
-
-## Goal: Tune git detection for a large monorepo
-
-Combine a few `[git]` keys to keep the prompt responsive in a huge or partially-vendored tree:
+Skip git entirely for repositories at or under these paths:
 
 ```toml
 # ~/.config/gpy/config.toml
 [git]
 skip_paths = ["~/work/huge-monorepo", "/mnt/network-share"]
-max_ahead_behind = 20
-stash_enabled = false
-timeout_seconds = 3
 ```
 
-`skip_paths` disables git detection for every repository whose root is at or under those paths. `max_ahead_behind` caps the displayed ahead/behind counter (a capped count renders with a trailing `+`, e.g. `↓100+`); it limits the number shown, not the git work. `stash_enabled = false` hides the stash count. `timeout_seconds` fails fast on a slow repo instead of stalling the prompt.
+Or give up sooner when git is slow. The default is 10 seconds:
 
----
-
-## Goal: Tune language detection
-
-Two common variants, both starting from an allowlist so only languages you care about are ever considered:
-
-```toml
-# ~/.config/gpy/config.toml
-
-# Clean single-language prompt: show only the dominant language
-[language]
-enabled_languages = ["rust", "python", "node"]
-filter = "primary"
+```bash
+gpy config set git.timeout_seconds 3
 ```
 
-```toml
-# Mixed-language repo with marker noise: only show a language when its
-# project marker files are present, and raise the bar for what counts
-[language]
-enabled_languages = ["rust", "python", "node"]
-detection_mode = "markers"
-confidence_threshold = 0.3
-```
+## Recolor one language
 
-`filter = "primary"` collapses detection down to the single most-confident language instead of listing every one detected. `detection_mode = "markers"` uses Starship-style marker-file detection instead of content-scanning, which can pick up stray files in a polyglot repo. `confidence_threshold` raises the bar; it applies only to `content` and `hybrid` modes, where confidence ranks languages (in `markers` mode every detected language has confidence 1.0).
-
-For prevalence ranking *and* noise control together, `detection_mode = "hybrid"` runs the content scan but keeps only languages whose project marker file is also present — a Rust repo with a stray `.py` helper script still ranks languages by how much of the repo they make up, but drops `python` since there's no `pyproject.toml`/`setup.py`/etc. backing it.
-
----
-
-## Goal: Recolor individual languages in the language segment
-
-Per-language color overrides live in the theme file, not `config.toml` — any canonical language identifier works as `<lang>_bg_color` / `<lang>_text_color` under `[segments.language]`, matched case-insensitively (including aliases like `node`/`nodejs`/`javascript`/`js`, which all resolve to the `node` canonical name). The same goes for `<lang>_symbol` and `<lang>_style`. When one file names a language twice, the canonical spelling (`node_bg_color`) wins, else the alphabetically first alias (`js_bg_color` over `ts_bg_color`); in an overlay, any spelling replaces the base's key:
+Language colors belong to the theme. Make your own on top of the current one with
+`gpy theme new mytheme`, then add:
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml
 [segments.language]
-bg_color = "black"     # fallback for any language without its own override
-text_color = "white"
-
 rust_bg_color = "red"
 python_bg_color = "blue"
 swift_bg_color = "orange"
 ```
 
-Confirmed canonical language identifiers include `rust`, `python`, `node`, `go`, `java`, `ruby`, `swift`, `elixir`, `php`, `csharp`, `cpp`, `c`, `erlang`, and `fish`.
+Use `<language>_text_color` for the text. The names are `rust`, `python`, `node`, `go`,
+`java`, `ruby`, `swift`, `elixir`, `php`, `csharp`, `cpp`, `c`, `erlang` and `fish`. Turn
+the theme on with `gpy theme use mytheme`.
 
----
+## Build a powerline-style prompt
 
-## Goal: Build a powerline-style prompt
-
-The built-in `default` theme already renders as a powerline chain of colored blocks joined by triangle glyphs — each segment's `format` string draws its own leading/trailing separator via `$sep_gap`/`$sep_close`, and `[ui.segment_open]`/`[ui.segment_close]` set the glyph used between segments generally. Reuse the same pattern in a custom theme with your own glyph and colors:
+The `default` theme is one already. To use your own separators and colors, start from
+`gpy theme new mytheme` and change these:
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml
@@ -152,13 +183,7 @@ bg_color = "blue"
 text_color = "black"
 ```
 
-`icon_color = "match_bg"` paints the separator glyph the same color as the segment's own background, so consecutive segments read as one continuous chain. `transparent` (also valid for `icon_color`/`bg_color`) means "no color / terminal default." Validate with `gpy theme validate mytheme` before activating.
-
----
-
-## See Also
-
-- [Configuration Reference](configuration-reference.md) — every `config.toml` key, type, default, and valid range.
-- [Advanced Configuration](advanced-configuration.md) — environment variables, performance tuning, security settings, and troubleshooting.
-- [Create a Theme](../dev/create-theme.md) — the full theme-file schema, including the git segment's 6-bucket color-state model.
-- [Theme Customization](theme-customization.md) — palettes and hand-editing a theme.
+`match_bg` gives a separator the color of its segment, so the blocks join up.
+`transparent` means the terminal's own color. Check the result with
+`gpy theme validate mytheme`. [Create a Theme](../dev/create-theme.md) describes every
+field.
