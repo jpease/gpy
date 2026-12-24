@@ -78,6 +78,7 @@ impl V2ParseState {
         entry.unstaged |= status.unstaged;
         entry.untracked |= status.untracked;
         entry.conflicted |= status.conflicted;
+        entry.intent_to_add |= status.intent_to_add;
     }
 }
 
@@ -264,6 +265,7 @@ pub fn parse_v2_changed_line(record: impl AsRef<[u8]>) -> Option<ParsedChangedFi
         FileStatus {
             staged: is_staged,
             unstaged: is_unstaged,
+            intent_to_add: xy.ends_with(['A', 'R', 'C']),
             ..FileStatus::default()
         }
     };

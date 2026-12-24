@@ -488,6 +488,72 @@ fn renamed_source_path_is_dropped_from_the_cache() {
     );
 }
 
+#[test]
+/// A scan of the recreated source alone sees a staged deletion, not the
+/// rename it is half of; counting both would report two staged changes.
+fn recreated_rename_source_is_not_counted_as_a_second_staged_change() {
+    let (_tmp, repo) = create_temp_repo();
+    let ctx = make_agent_context();
+    let config = Config::default();
+    assert!(git_in(&repo, &["config", "status.renames", "true"]));
+    let source = repo.join("a.txt");
+    fs::write(&source, "one\ntwo\nthree\n").expect("write a.txt");
+    commit_all(&repo);
+    assert!(git_in(&repo, &["mv", "a.txt", "b.txt"]));
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+    assert_eq!(ctx.cache.get(&repo).expect("warm cache").staged, 1);
+
+    fs::write(&source, "new\n").expect("recreate a.txt");
+    let limited =
+        NativeGitBackend::get_pathspec_status(&repo, &["a.txt".into()], Duration::from_secs(10))
+            .expect("pathspec scan");
+    assert!(
+        limited
+            .files
+            .get(Path::new("a.txt"))
+            .is_some_and(|file| file.staged && file.untracked),
+        "precondition: git limited to the source reports its deletion"
+    );
+    let edit = DebouncedEvent {
+        event: FileEvent::Git {
+            paths: GitPaths::single(source),
+        },
+        repo: repo.clone(),
+    };
+    handle_file_event(&ctx, &edit, &config);
+    let refreshed = ctx.cache.get(&repo).expect("status after recreation");
+    assert_eq!((refreshed.staged, refreshed.untracked), (1, 1));
+
+    ctx.cache.invalidate(&repo);
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+    assert_eq!(refreshed, ctx.cache.get(&repo).expect("full status"));
+}
+
+#[test]
+/// A staged rename elsewhere, or an edit to the renamed file itself, must not
+/// cost every later edit a full scan.
+fn edits_beside_a_staged_rename_stay_incremental() {
+    let (_tmp, repo) = create_temp_repo();
+    let ctx = make_agent_context();
+    let config = Config::default();
+    fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
+    fs::write(repo.join("other.txt"), "o\n").expect("write other.txt");
+    commit_all(&repo);
+    assert!(git_in(&repo, &["mv", "a.txt", "b.txt"]));
+    let backend = CountingGitBackend::new();
+    refresh_repo_status_with(&backend, &ctx, &repo, &config, None);
+
+    for name in ["other.txt", "b.txt"] {
+        let path = repo.join(name);
+        fs::write(&path, "edited\n").expect("edit");
+        refresh_repo_status_with(&backend, &ctx, &repo, &config, Some(&[path]));
+    }
+
+    assert_eq!((backend.full_count(), backend.pathspec_count()), (1, 2));
+    let refreshed = ctx.cache.get(&repo).expect("status");
+    assert_eq!((refreshed.staged, refreshed.unstaged), (1, 2));
+}
+
 /// Warms the cache, edits `other.txt`, returns `(incremental, full)`.
 fn incremental_and_full_after_other_edit(
     ctx: &AgentContext,

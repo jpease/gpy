@@ -473,7 +473,7 @@ Render response in ansi format:
 gpy prompt places the text in the prompt it prints
 ```
 
-A file-event refresh instead runs one pathspec `git status --porcelain=v2 -z -- <paths>` (`get_pathspec_status`) and merges the result into the cached status.
+A file-event refresh instead runs one pathspec `git status --porcelain=v2 -z -- <paths>` (`get_pathspec_status`) and merges the result into the cached status. A change that can alter the status of files it does not name (`.gitignore`, `.gitattributes`, the top-level `.gitmodules`, anything in `.git`) and a result that may hold half a rename get a full scan instead; `git/incremental.rs` decides both.
 
 ### File Watcher Event
 

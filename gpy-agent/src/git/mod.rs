@@ -300,6 +300,9 @@ pub struct FileStatus {
     pub untracked: bool,
     /// File has merge conflicts
     pub conflicted: bool,
+    /// File is unstaged and marked with `git add -N`, the only kind git reports
+    /// as added, renamed or copied in the worktree
+    pub intent_to_add: bool,
 }
 
 impl FileStatus {

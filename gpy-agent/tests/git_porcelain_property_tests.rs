@@ -106,6 +106,7 @@ impl Entry {
                     FileStatus {
                         staged: x != '.',
                         unstaged: y != '.',
+                        intent_to_add: matches!(y, 'A' | 'R' | 'C'),
                         ..FileStatus::default()
                     }
                 }

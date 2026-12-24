@@ -9,9 +9,6 @@ fn git_url(path: &Path) -> String {
         .to_owned()
 }
 
-/// Oracle per-path flags: (staged, unstaged, untracked, conflicted).
-type OracleFlags = (bool, bool, bool, bool);
-
 /// Per-path status parsed from git independently of `git::native::parser`.
 /// A plain `git status`, so it is as current as git's own view: the fixtures
 /// keep `core.fsmonitor` off (`create_temp_repo`, `repo_with_submodule`).
@@ -27,7 +24,7 @@ fn oracle_files(repo: &Path) -> HashMap<PathBuf, FileStatus> {
     assert!(output.status.success(), "oracle git status failed");
     let text = String::from_utf8(output.stdout).expect("utf-8 status");
 
-    let mut files: HashMap<String, OracleFlags> = HashMap::new();
+    let mut files: HashMap<PathBuf, FileStatus> = HashMap::new();
     let mut records = text.split('\0');
     while let Some(record) = records.next() {
         let (path, flags) = match record.chars().next() {
@@ -46,44 +43,43 @@ fn oracle_files(repo: &Path) -> HashMap<PathBuf, FileStatus> {
             }
             Some('u') => {
                 let path = record.splitn(11, ' ').nth(10).unwrap_or_default();
-                (path, (false, false, false, true))
+                (
+                    path,
+                    FileStatus {
+                        conflicted: true,
+                        ..FileStatus::default()
+                    },
+                )
             }
             Some('?') => (
                 record.get(2..).unwrap_or_default(),
-                (false, false, true, false),
+                FileStatus {
+                    untracked: true,
+                    ..FileStatus::default()
+                },
             ),
             _ => continue,
         };
-        let entry = files.entry(path.to_owned()).or_default();
-        *entry = (
-            entry.0 || flags.0,
-            entry.1 || flags.1,
-            entry.2 || flags.2,
-            entry.3 || flags.3,
-        );
+        let entry = files.entry(PathBuf::from(path)).or_default();
+        entry.staged |= flags.staged;
+        entry.unstaged |= flags.unstaged;
+        entry.untracked |= flags.untracked;
+        entry.conflicted |= flags.conflicted;
+        entry.intent_to_add |= flags.intent_to_add;
     }
-
     files
-        .into_iter()
-        .map(|(path, (staged, unstaged, untracked, conflicted))| {
-            (
-                PathBuf::from(path),
-                FileStatus {
-                    staged,
-                    unstaged,
-                    untracked,
-                    conflicted,
-                },
-            )
-        })
-        .collect()
 }
 
-fn xy_flags(xy: &str) -> OracleFlags {
+fn xy_flags(xy: &str) -> FileStatus {
     let mut chars = xy.chars();
     let staged = chars.next().is_some_and(|c| c != '.');
-    let unstaged = chars.next().is_some_and(|c| c != '.');
-    (staged, unstaged, false, false)
+    let worktree = chars.next().unwrap_or('.');
+    FileStatus {
+        staged,
+        unstaged: worktree != '.',
+        intent_to_add: "ARC".contains(worktree),
+        ..FileStatus::default()
+    }
 }
 
 /// xorshift64: deterministic, so a failing seed replays.
@@ -617,4 +613,126 @@ fn incremental_refresh_matches_git_status_for_case_variant_edits() {
             );
         }
     }
+}
+
+/// Names the rename walk moves content between.
+const RENAME_NAMES: [&str; 4] = ["a.txt", "b.txt", "c.txt", "keep.txt"];
+
+/// One of three bodies: two that git pairs as a rename, one it does not.
+fn rename_body(rng: &mut Rng) -> String {
+    let long = "one\ntwo\nthree\nfour\nfive\n".repeat(8);
+    match rng.below(3) {
+        0 => long,
+        1 => format!("{long}tail\n"),
+        _ => "unrelated\n".to_owned(),
+    }
+}
+
+fn apply_rename_op(rng: &mut Rng, repo: &Path) -> (Vec<PathBuf>, String) {
+    let mut name = || {
+        let choice = rng.below(RENAME_NAMES.len());
+        RENAME_NAMES.get(choice).copied().unwrap_or("a.txt")
+    };
+    let (from, to) = (name(), name());
+    let index = repo.join(".git/index");
+    let path = repo.join(from);
+    match rng.below(9) {
+        0..=2 => {
+            fs::write(&path, rename_body(rng)).expect("write");
+            (vec![path], format!("write {from}"))
+        }
+        3 | 4 => {
+            let _ = fs::remove_file(&path);
+            (vec![path], format!("rm {from}"))
+        }
+        5 => {
+            git_in(repo, &["mv", "-f", from, to]);
+            let paths = vec![path, repo.join(to), index];
+            (paths, format!("git mv {from} {to}"))
+        }
+        6 => {
+            git_in(repo, &["add", "-A", "--", from]);
+            (vec![index], format!("git add {from}"))
+        }
+        7 => {
+            // Only a file `HEAD` lacks: one it has can then read `DD`.
+            if !git_in(repo, &["cat-file", "-e", &format!("HEAD:{from}")]) {
+                git_in(repo, &["add", "-N", "--", from]);
+            }
+            (vec![index], format!("git add -N {from}"))
+        }
+        _ => {
+            git_in(repo, &["commit", "-q", "-m", "step", "--allow-empty"]);
+            (vec![index], "git commit".to_owned())
+        }
+    }
+}
+
+#[test]
+/// Git pairs a rename across the whole repository, in the index and, for
+/// `git add -N` files, in the working tree; no edit may count half of one.
+fn incremental_refresh_matches_git_status_for_rename_edits() {
+    for seed in 1..=24_u64 {
+        let (_tmp, repo) = create_temp_repo();
+        assert!(git_in(&repo, &["config", "status.renames", "true"]));
+        for name in ["a.txt", "keep.txt"] {
+            fs::write(repo.join(name), rename_body(&mut Rng(seed))).expect("seed file");
+        }
+        commit_all(&repo);
+        let ctx = make_agent_context();
+        let config = Config::default();
+        refresh_repo_status_with(&NativeGitBackend, &ctx, &repo, &config, None);
+
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut log = Vec::new();
+        for _ in 0_u32..16_u32 {
+            let (reported, op) = apply_rename_op(&mut rng, &repo);
+            log.push(op);
+            let hint = git_paths_hint(&GitPaths::Paths(reported), &repo);
+            let refreshed =
+                refresh_repo_status_with(&NativeGitBackend, &ctx, &repo, &config, hint.as_deref());
+            let status = refreshed.status.expect("repository status");
+            let want = StatusAggregate::from_file_statuses(oracle_files(&repo).values());
+            let got = StatusAggregate {
+                staged: status.staged,
+                unstaged: status.unstaged,
+                untracked: status.untracked,
+                conflicts: status.conflicts,
+            };
+            assert_eq!(got, want, "seed {seed}: diverged from git after {log:#?}");
+        }
+    }
+}
+
+#[test]
+/// A `git add -N` file pairs with a deleted one in the working tree.
+fn working_tree_rename_edits_match_a_full_scan() {
+    let (_tmp, repo) = create_temp_repo();
+    let ctx = make_agent_context();
+    let config = Config::default();
+    assert!(git_in(&repo, &["config", "status.renames", "true"]));
+    let source = repo.join("a.txt");
+    fs::write(&source, "one\ntwo\nthree\n").expect("write a.txt");
+    commit_all(&repo);
+    fs::copy(&source, repo.join("b.txt")).expect("copy");
+    assert!(git_in(&repo, &["add", "-N", "b.txt"]));
+    handle_file_event(&ctx, &whole_repo_event(&repo), &config);
+
+    fs::remove_file(&source).expect("remove source");
+    let paired = deliver_path(&ctx, &repo, &config, source.clone());
+    assert_eq!(paired.unstaged, 1, "the deletion is half of the rename");
+    assert_eq!(
+        ctx.cache.files_for_test(&repo).expect("files"),
+        oracle_files(&repo)
+    );
+
+    // The rename breaks from its other side: the source, unnamed by the
+    // event and absent from the cache, is a deletion of its own again.
+    fs::write(repo.join("b.txt"), "unrelated\n").expect("rewrite");
+    let broken = deliver_path(&ctx, &repo, &config, repo.join("b.txt"));
+    assert_eq!(broken.unstaged, 2);
+    assert_eq!(
+        ctx.cache.files_for_test(&repo).expect("files"),
+        oracle_files(&repo)
+    );
 }
