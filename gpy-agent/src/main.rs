@@ -229,6 +229,9 @@ impl From<OneshotCommands> for OneshotRequest {
 /// # Errors
 /// Returns the render error, which `main` prints as one `Error:` line.
 fn handle_oneshot_command(command: OneshotCommands) -> Result<()> {
+    // Here, not in the library: the daemon must never opt in.
+    #[cfg(unix)]
+    gpy_agent::interrupt::end_children_on_interrupt();
     gpy_agent::git::native::NativeGitBackend::disable_untracked_cache_setup();
     let request = OneshotRequest::from(command);
     let rendered = handle_oneshot_request(&request)?;

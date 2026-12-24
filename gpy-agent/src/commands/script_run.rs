@@ -146,9 +146,6 @@ fn signal_group(child: &Child, signal: nix::sys::signal::Signal) {
     let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal);
 }
 
-#[cfg(not(unix))]
-fn signal_group(_child: &Child, _signal: ()) {}
-
 /// TERM and CONT to the script's process group.
 #[cfg(unix)]
 fn terminate_group(child: &Child) {
@@ -157,19 +154,22 @@ fn terminate_group(child: &Child) {
 }
 
 #[cfg(not(unix))]
-fn terminate_group(child: &Child) {
-    signal_group(child, ());
-}
+fn terminate_group(_child: &Child) {}
 
+/// `SIGKILL` the script's process group until it is empty.
 #[cfg(unix)]
-fn kill_group(child: &Child) {
-    signal_group(child, nix::sys::signal::Signal::SIGKILL);
+fn kill_group(child: &mut Child) {
+    let Ok(pid) = i32::try_from(child.id()) else {
+        return;
+    };
+    let mut leader = [Some(nix::unistd::Pid::from_raw(pid))];
+    crate::interrupt::kill_until_empty(&mut leader, |_| {
+        let _ = child.try_wait();
+    });
 }
 
 #[cfg(not(unix))]
-fn kill_group(child: &Child) {
-    signal_group(child, ());
-}
+fn kill_group(_child: &mut Child) {}
 
 /// Wait for `child` until `deadline`; `None` when it is still running then.
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<Option<ExitStatus>> {
@@ -259,12 +259,12 @@ pub(crate) fn run_trial(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
+    crate::process::spawn_in_own_process_group(&mut command);
     let started = Instant::now();
+    // Listed until this returns, so a Ctrl-C ends the script too.
+    #[cfg(unix)]
+    let (mut child, _listed) = crate::interrupt::spawn(&mut command).map_err(Error::from)?;
+    #[cfg(not(unix))]
     let mut child = command.spawn().map_err(Error::from)?;
     let mut stdout = child
         .stdout
@@ -287,18 +287,14 @@ pub(crate) fn run_trial(
     let elapsed = started.elapsed();
     terminate_group(&child);
     let Some(status) = finished else {
-        if wait_until(
+        wait_until(
             &mut child,
             Instant::now()
                 .checked_add(GRACE)
                 .unwrap_or_else(Instant::now),
-        )?
-        .is_none()
-        {
-            kill_group(&child);
-            child.wait().map_err(Error::from)?;
-        }
-        kill_group(&child);
+        )?;
+        kill_group(&mut child);
+        child.wait().map_err(Error::from)?;
         return Ok(Trial {
             elapsed,
             outcome: Outcome::TimedOut,
@@ -308,10 +304,10 @@ pub(crate) fn run_trial(
     // KILL. One that ignores TERM still holds stdout, so the reader sees EOF
     // only after the KILL: take what the script wrote then, as the runner does.
     let bytes = receiver.recv_timeout(GRACE).unwrap_or_else(|_| {
-        kill_group(&child);
+        kill_group(&mut child);
         receiver.recv_timeout(GRACE).unwrap_or_default()
     });
-    kill_group(&child);
+    kill_group(&mut child);
     Ok(Trial {
         elapsed,
         outcome: classify(&bytes, status.success()),

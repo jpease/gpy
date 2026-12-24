@@ -1,6 +1,7 @@
 //! `gpy prompt` ended by a signal while a program it runs still works: that
 //! program leads its own process group, so a Ctrl-C at the terminal does not
-//! reach it, and nothing else would end it (#337).
+//! reach it, and nothing else would end it (#337). The same for `gpy-agent
+//! oneshot`, `gpy doctor` and `gpy uninstall` (#351).
 
 use crate::agentless::{OFF, lines, project, shell, stub};
 use crate::common::child_guard::KillOnDrop;
@@ -39,10 +40,15 @@ fn agentless(shell: &Shell, dir: &Path, path: &str) -> Command {
 /// `program` with `leading` and then `command`'s own arguments, in the
 /// environment and directory of `command`.
 fn rerun(program: &Path, leading: &[&str], command: &Command) -> Command {
+    let mut other = beside(program, command);
+    other.args(leading).args(command.get_args());
+    other
+}
+
+/// `program` in the environment and directory of `command`.
+fn beside(program: &Path, command: &Command) -> Command {
     let mut other = Command::new(program);
     other
-        .args(leading)
-        .args(command.get_args())
         .env_clear()
         .envs(
             command
@@ -61,7 +67,7 @@ fn start(command: &mut Command) -> KillOnDrop {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .expect("spawn gpy prompt");
+        .expect("spawn the command");
     KillOnDrop::new(child)
 }
 
@@ -225,6 +231,102 @@ fn a_starting_agent_outlives_an_interrupted_prompt() {
         let _ = kill(*pid, Signal::SIGKILL);
     }
     assert!(alive, "the starting agent was ended too");
+}
+
+#[test]
+#[serial]
+fn a_version_probe_ends_with_an_interrupted_oneshot() {
+    let shell = shell(r#""language""#, true);
+    let app = project(&shell, "app", &["package.json"]);
+    let log = shell.root().join("pids");
+    let path = stub(&shell, "node", &hang(&log));
+    let agent = Path::new(env!("CARGO_BIN_EXE_gpy-agent"));
+
+    let mut oneshot = start(
+        beside(agent, &agentless(&shell, &app, &path)).args(["oneshot", "lang", "--cwd", "."]),
+    );
+    let probe = started(&log, 2);
+    interrupt(&oneshot, Signal::SIGINT);
+    let status = oneshot.wait().expect("wait for gpy-agent oneshot");
+
+    assert_eq!(survivors(&probe), []);
+    assert_eq!(ending_signal(status), Some(Signal::SIGINT), "{status:?}");
+}
+
+/// The script interrupts `gpy doctor` itself: its trial run is too short to
+/// do so from here.
+#[test]
+#[serial]
+fn a_script_segment_ends_with_an_interrupted_doctor() {
+    let shell = shell(r#""demo""#, false);
+    let log = shell.root().join("pids");
+    let plugin = shell.sandbox.env.plugins_dir().join("demo-tools");
+    std::fs::create_dir_all(plugin.join("segments")).expect("mkdir segments");
+    for (file, text) in [
+        (
+            "plugin.toml",
+            "id = \"demo-tools\"\nname = \"Demo\"\nversion = \"0.1.0\"\napi_version = \"v1\"\n\
+             entry_type = \"script\"\nprovided_segments = [\"demo\"]\n",
+        ),
+        ("segments/demo.toml", "command = \"demo.sh\"\n"),
+        (
+            "demo.sh",
+            &format!(
+                "#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho $! >>'{log}'\necho $$ >>'{log}'\n\
+                 kill -INT $PPID\nwait\nsleep 60\n",
+                log = log.display()
+            ),
+        ),
+    ] {
+        std::fs::write(plugin.join(file), text).expect("write plugin file");
+    }
+    let gpy = Path::new(env!("CARGO_BIN_EXE_gpy"));
+
+    let mut doctor = start(beside(gpy, &shell.command(shell.root())).arg("doctor"));
+    let script = started(&log, 2);
+    let status = doctor.wait().expect("wait for gpy doctor");
+
+    assert_eq!(survivors(&script), []);
+    assert_eq!(ending_signal(status), Some(Signal::SIGINT), "{status:?}");
+}
+
+/// `gpy uninstall` still ends at once and removes nothing more when it is
+/// interrupted after its first `ps`, here while it waits for a supervisor
+/// that does not stop.
+#[test]
+#[serial]
+fn an_interrupted_uninstall_removes_nothing_more() {
+    let shell = shell(r#""language""#, false);
+    let log = shell.root().join("terms");
+    let supervisor = KillOnDrop::new(
+        Command::new("sh")
+            .args([
+                "-c",
+                "trap 'echo term >>\"$1\"' TERM; echo ready >>\"$1\"; while :; do sleep 0.05; done",
+                "__gpy_agent_supervisor_loop",
+            ])
+            .arg(&log)
+            .spawn()
+            .expect("spawn supervisor"),
+    );
+    assert!(wait_until(LANDING, POLL, || lines(&log).len() == 1));
+    let runtime = shell.sandbox.env.xdg_runtime_dir().join("gpy");
+    std::fs::create_dir_all(&runtime).expect("mkdir runtime");
+    let pidfile = runtime.join("supervisor.pid");
+    std::fs::write(&pidfile, supervisor.id().to_string()).expect("write pidfile");
+    let gpy = Path::new(env!("CARGO_BIN_EXE_gpy"));
+
+    let mut uninstall =
+        start(beside(gpy, &shell.command(shell.root())).args(["uninstall", "--yes"]));
+    assert!(
+        wait_until(LANDING, POLL, || lines(&log).len() == 2),
+        "the supervisor was not asked to stop"
+    );
+    interrupt(&uninstall, Signal::SIGINT);
+    let status = uninstall.wait().expect("wait for gpy uninstall");
+
+    assert_eq!(ending_signal(status), Some(Signal::SIGINT), "{status:?}");
+    assert!(pidfile.exists(), "went on after the signal");
 }
 
 /// A copy of `gpy` whose `gpy-agent`, which it looks for beside itself, is a
