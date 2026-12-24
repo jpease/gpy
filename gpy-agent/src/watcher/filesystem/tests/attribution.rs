@@ -559,3 +559,71 @@ fn worktree_access_time_event_does_not_trigger_git_refresh() {
          pipeline, got: {events:?}"
     );
 }
+
+/// Git events for a data edit of `path` with `roots` watched.
+fn git_events_for_edit(roots: &[&str], path: &str) -> Vec<PendingEvent> {
+    let registry = test_registry(true, roots.iter().map(PathBuf::from).collect());
+    let mut events = events_for(
+        &registry,
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+        vec![PathBuf::from(path)],
+    );
+    events.retain(|pending| matches!(pending.event, FileEvent::Git { .. }));
+    events
+}
+
+/// A linked worktree checked out inside the main repository's `.git` is a
+/// working tree like any other once it is watched.
+#[test]
+fn edit_in_a_watched_worktree_inside_git_dir_refreshes_that_worktree() {
+    let events = git_events_for_edit(
+        &[
+            "/gpy-inner-worktree/main",
+            "/gpy-inner-worktree/main/.git/inner",
+        ],
+        "/gpy-inner-worktree/main/.git/inner/a.txt",
+    );
+
+    assert_matches!(
+        events.as_slice(),
+        [pending] if pending.repo == Path::new("/gpy-inner-worktree/main/.git/inner")
+    );
+}
+
+/// With only the main checkout watched, everything under its `.git` stays
+/// metadata: git never reports those files in the main checkout's status.
+#[test]
+fn edit_in_an_unwatched_worktree_inside_git_dir_emits_nothing() {
+    let events = git_events_for_edit(
+        &["/gpy-inner-worktree/main"],
+        "/gpy-inner-worktree/main/.git/inner/a.txt",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
+}
+
+/// A watched inner worktree does not turn the rest of the main `.git` into
+/// working-tree files.
+#[test]
+fn git_objects_beside_a_watched_inner_worktree_emit_nothing() {
+    let events = git_events_for_edit(
+        &[
+            "/gpy-inner-worktree/main",
+            "/gpy-inner-worktree/main/.git/inner",
+        ],
+        "/gpy-inner-worktree/main/.git/objects/ab/cd",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
+}
+
+/// The inner worktree's own `.git` pointer is metadata, not a tracked file.
+#[test]
+fn git_pointer_of_a_watched_inner_worktree_emits_nothing() {
+    let events = git_events_for_edit(
+        &["/gpy-inner-worktree/main/.git/inner"],
+        "/gpy-inner-worktree/main/.git/inner/.git",
+    );
+
+    assert!(events.is_empty(), "no event expected, got {events:?}");
+}

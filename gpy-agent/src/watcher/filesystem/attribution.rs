@@ -13,6 +13,21 @@ pub(super) fn is_in_git_dir(path: &Path) -> bool {
         .any(|component| component.as_os_str() == OsStr::new(".git"))
 }
 
+/// Whether `path` is git metadata, not a working-tree file: it has a `.git`
+/// component at or below its deepest watched root, or has one and no watched
+/// root. A linked worktree checked out inside a repository's `.git`
+/// (`git worktree add .git/inner`) is a working tree once it is watched; with
+/// only the main checkout watched, its files stay metadata there.
+///
+/// The component test runs first: writes below `.git/objects` are frequent
+/// and most paths have no `.git` component at all.
+fn is_git_metadata_path(path: &Path, registry: &WatchRegistry) -> bool {
+    is_in_git_dir(path)
+        && registry
+            .path_below_longest_root(path)
+            .is_none_or(is_in_git_dir)
+}
+
 /// Whether `path` names an ignore file the matcher caches: a `.gitignore` or
 /// a git directory's `info/exclude`.
 pub(super) fn is_ignore_file(path: &Path) -> bool {
@@ -65,7 +80,7 @@ pub(super) fn worktree_git_repo(
     ) {
         return None;
     }
-    if is_in_git_dir(path) {
+    if is_git_metadata_path(path, verdict.registry()) {
         return None;
     }
     // Attribute first: ignore tokens are scoped relative to the repo root.

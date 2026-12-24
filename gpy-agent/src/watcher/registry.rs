@@ -155,6 +155,17 @@ impl WatchRegistry {
             .map(Path::to_path_buf)
     }
 
+    /// `path` relative to the deepest watched root at or above it; empty for a
+    /// root itself, `None` outside every root.
+    pub(crate) fn path_below_longest_root<'path>(&self, path: &'path Path) -> Option<&'path Path> {
+        let guard = self.roots.lock_or_recover();
+        let root = path
+            .ancestors()
+            .find(|ancestor| guard.contains(*ancestor))?;
+        drop(guard);
+        path.strip_prefix(root).ok()
+    }
+
     /// The subset of `candidates` that are registered watched roots.
     pub(crate) fn filter_registered_roots(&self, candidates: Vec<PathBuf>) -> Vec<PathBuf> {
         let guard = self.roots.lock_or_recover();

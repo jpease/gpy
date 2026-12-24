@@ -546,6 +546,11 @@ impl<'a> EventPathVerdict<'a> {
         self.path
     }
 
+    /// The registry the path is attributed through.
+    pub(super) const fn registry(&self) -> &'a Arc<WatchRegistry> {
+        self.registry
+    }
+
     /// The repo the path belongs to, if any.
     pub(super) fn attribution(&self) -> Option<&RepoAttribution> {
         self.attribution
