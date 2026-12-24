@@ -5,6 +5,7 @@
 use super::entry::{Presence, language_presence, read_entry, variant_suffix};
 use super::link;
 use super::pill::Place;
+use super::visible::MIDDLE;
 use super::{Render, env};
 use crate::agent::oneshot;
 use crate::cache::InstantPromptCache;
@@ -47,12 +48,6 @@ pub(super) enum Plan {
     Detected(Response),
 }
 
-/// A middle segment: what a render that only asks whether there is text uses.
-const MIDDLE: Place = Place {
-    is_last: false,
-    is_first: false,
-};
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the language segment lives in its own submodule of the prompt"
@@ -77,7 +72,7 @@ impl Render<'_> {
     /// scan here. Only when no agent listens (agent mode off, no socket, a
     /// refused connect) are the languages detected in this process.
     fn language_plan(&self) -> &Plan {
-        self.language.get_or_init(|| {
+        self.memo.language.get_or_init(|| {
             let presence = self.phases.time("lang_presence", || {
                 self.lang_key().map_or(Presence::Unknown, |key| {
                     language_presence(&key, &self.reader.scope, self.dialect)

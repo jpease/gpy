@@ -13,6 +13,7 @@ mod pill;
 mod script;
 mod session;
 mod vars;
+mod visible;
 
 #[cfg(test)]
 mod tests;
@@ -21,12 +22,11 @@ pub use dialect::Dialect;
 
 use crate::Result;
 use crate::agent::oneshot::{self, OneshotKind, OneshotRequest};
-use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::LangScope;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
-    ColorDepth, DirectoryEnv, IsFirst, IsLast, RenderContext, SegmentPosition, create_formatter,
+    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, SegmentPosition,
     downgrade_sgr,
 };
 use crate::ipc::Response;
@@ -208,7 +208,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         canonical,
         git_root,
         reader: language::Reader::from_env(),
-        language: std::cell::OnceCell::new(),
+        memo: visible::Memo::default(),
         scripts,
         oneshot_used: false,
         is_root: nix::unistd::geteuid().is_root(),
@@ -290,8 +290,8 @@ struct Render<'a> {
     git_root: Option<PathBuf>,
     /// Whose language entries this shell reads.
     reader: language::Reader,
-    /// What the language segment draws, decided once per render.
-    language: std::cell::OnceCell<language::Plan>,
+    /// What this render worked out before placing its segments.
+    memo: visible::Memo,
     /// The script segments after this prompt's run.
     scripts: Option<Scripts>,
     /// One in-process oneshot per render (`__gpy_oneshot_claim`).
@@ -426,33 +426,6 @@ impl Render<'_> {
         line
     }
 
-    /// `__gpy_segment_would_render`: detect, then omit.
-    fn would_render(&self, segment: &str) -> bool {
-        match segment {
-            "directory" | "clock" | "status" => true,
-            "duration" => self
-                .args
-                .duration_ms
-                .is_some_and(|ms| ms >= self.duration_threshold()),
-            // Drawn from the cache, the agent or, when it is off, down or
-            // refuses, the in-process oneshot.
-            "git" => self.git_root.is_some(),
-            "language" => self.would_render_language(),
-            _ => self
-                .scripts
-                .as_ref()
-                .is_some_and(|scripts| scripts.visible(segment)),
-        }
-    }
-
-    /// `__duration_threshold_ms`, default 100.
-    fn duration_threshold(&self) -> u64 {
-        self.vars
-            .or_nonempty("__duration_threshold_ms", "100")
-            .parse()
-            .unwrap_or(100)
-    }
-
     fn segment(&mut self, segment: &str, place: Place, prev_bg: &str) -> Drawn {
         match segment {
             "directory" => Drawn::plain(self.render_response(
@@ -492,22 +465,18 @@ impl Render<'_> {
     /// with the shell's live `\D{…}` or `%D{…}`, or Fish's time now.
     fn clock(&self, place: Place, prev_bg: &str) -> String {
         let spec = pill::clock_time_spec(&self.vars);
-        if self.vars.is_set("__clock_format") {
-            let rendered = self.render_response(
-                &Response::Clock {
-                    shell: self.dialect.shell(),
-                },
-                place,
-                prev_bg,
-            );
-            if !rendered.is_empty() {
-                // Fish's pill carries the bare spec where the time goes.
-                return if self.dialect == Dialect::Fish {
-                    rendered.replacen(&spec, &self.dialect.clock_token(&spec), 1)
-                } else {
-                    rendered
-                };
-            }
+        // A template that failed at a middle place fails here too: the
+        // local pill, without a second warning.
+        if let Some(rendered) = self.clock_template().and_then(|_| {
+            let shell = self.dialect.shell();
+            self.try_render_response(&Response::Clock { shell }, place, prev_bg)
+        }) {
+            // Fish's pill carries the bare spec where the time goes.
+            return if self.dialect == Dialect::Fish {
+                rendered.replacen(&spec, &self.dialect.clock_token(&spec), 1)
+            } else {
+                rendered
+            };
         }
         let content = format!(
             "{}{}",
@@ -524,14 +493,14 @@ impl Render<'_> {
         )
     }
 
-    /// `__gpy_segment_status`: the theme's template, else the local pill.
+    /// `__gpy_segment_status`: what the theme's template renders, nothing
+    /// included; the local pill when the theme has none or it fails.
     fn status(&self, place: Place, prev_bg: &str) -> String {
         let success = self.args.status == 0_i32;
-        if self.vars.is_set("__status_format") {
-            let rendered = self.render_response(&Response::ExitStatus { success }, place, prev_bg);
-            if !rendered.is_empty() {
-                return rendered;
-            }
+        if let Some(rendered) = self.status_template().and_then(|_| {
+            self.try_render_response(&Response::ExitStatus { success }, place, prev_bg)
+        }) {
+            return rendered;
         }
         let (bg, fg) = if success {
             (
@@ -692,42 +661,21 @@ impl Render<'_> {
         })
     }
 
-    /// `__gpy_segment_bg`: the background the next chevron starts from.
-    fn segment_bg(&self, segment: &str, git_oneshot: bool) -> String {
-        let var = |name: &str, default: &str| self.vars.or_nonempty(name, default).to_owned();
-        match segment {
-            "git" => {
-                let recorded = (!git_oneshot)
-                    .then_some(self.git_root.as_deref())
-                    .flatten()
-                    .and_then(|root| {
-                        InstantPromptCache::cache_file_for_dir(
-                            root,
-                            "git_bg",
-                            None,
-                            self.dialect.prompt_dialect(),
-                        )
-                        .ok()
-                    })
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .filter(|bg| !bg.is_empty());
-                recorded.unwrap_or_else(|| var("__color_git_clean_bg", ""))
-            }
-            "language" => var("__color_language_bg", ""),
-            "directory" => var("__color_directory_bg", ""),
-            "duration" => var("__color_duration_bg", ""),
-            "clock" => var("__color_clock_bg", ""),
-            "status" if self.args.status == 0_i32 => var("__color_status_ok_bg", "green"),
-            "status" => var("__color_status_fail_bg", "red"),
-            _ => self.scripts.as_ref().map_or_else(String::new, |scripts| {
-                scripts.bg(&self.vars, &self.theme.segments.plugin, segment)
-            }),
-        }
-    }
-
     /// Render `response` at `place` after a segment with background
     /// `prev_bg`, as the agent's `render_response` does; empty on failure.
     fn render_response(&self, response: &Response, place: Place, prev_bg: &str) -> String {
+        self.try_render_response(response, place, prev_bg)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::render_response`], telling a template that rendered to
+    /// nothing (`Some("")`) from a missing or failed one (`None`).
+    fn try_render_response(
+        &self,
+        response: &Response,
+        place: Place,
+        prev_bg: &str,
+    ) -> Option<String> {
         let format = self.dialect.format();
         let position =
             SegmentPosition::new(IsLast::from(place.is_last), IsFirst::from(place.is_first));
@@ -736,8 +684,6 @@ impl Render<'_> {
             .with_palette(self.palette.clone())
             .with_prev_colors(None, parse_color(prev_bg).ok())
             .with_directory(&directory);
-        create_formatter(format)
-            .render(response, &ctx)
-            .unwrap_or_default()
+        PromptFormatter::new(self.dialect.prompt_dialect()).try_render(response, &ctx)
     }
 }

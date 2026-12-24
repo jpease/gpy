@@ -4,7 +4,8 @@ use super::{
     default_theme_text, rust_response,
 };
 
-/// `render_or_warn` must neither propagate the error nor panic.
+/// `render_or_warn` must neither propagate the error nor panic, and must
+/// not pass a failure off as a template that rendered to nothing.
 #[test]
 fn render_or_warn_takes_warn_and_empty_branch_on_error() {
     let error = crate::template::TemplateError::Unbalanced {
@@ -12,16 +13,22 @@ fn render_or_warn_takes_warn_and_empty_branch_on_error() {
         position: 3,
     };
     let got = render_or_warn("directory segment", Err(error));
-    assert_eq!(
-        got, "",
-        "an error must still yield an empty segment, matching pre-refactor behavior"
-    );
+    assert_eq!(got, None, "an error yields no segment");
 }
 
 #[test]
 fn render_or_warn_passes_through_ok_value_unchanged() {
     let got = render_or_warn("directory segment", Ok("rendered".to_owned()));
-    assert_eq!(got, "rendered", "Ok(value) must pass through unchanged");
+    assert_eq!(
+        got.as_deref(),
+        Some("rendered"),
+        "Ok(value) must pass through unchanged"
+    );
+    assert_eq!(
+        render_or_warn("status segment", Ok(String::new())).as_deref(),
+        Some(""),
+        "a template that rendered to nothing is not a failure"
+    );
 }
 
 /// Every templated `Response` variant with a position-independent payload.
