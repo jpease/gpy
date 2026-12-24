@@ -7,6 +7,7 @@ mod meta_poll;
 mod poll_rebuild;
 mod probe;
 mod queue;
+mod submodule_links;
 
 use super::watch_set::WatchMode;
 use super::{
@@ -30,6 +31,7 @@ use notify::event::{EventKind, Flag};
 use poll_rebuild::PollRebuilder;
 use probe::{FallbackPolicy, FilesystemProbes, ProbeContext, ProbeTiming, spawn_health_probe};
 use queue::{EVENT_QUEUE_CAPACITY, EventReceiver, EventSender, event_queue};
+pub(crate) use submodule_links::SubmoduleLinks;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -271,11 +273,14 @@ impl FileSystemWatcher {
     ///
     /// Starts its ignore-settings lookup and force-added listing on background
     /// threads, so the event thread (which never runs git) has them before the
-    /// first ignored-path event. Probes the filesystem `git_dir` lives on,
-    /// once per device, swapping to polling if the native backend is silent
-    /// there (only when the fallback policy probes, and not once stopped).
+    /// first ignored-path event. Likewise asks git whether `git_root` is a
+    /// submodule of a watched repository above it, or holds one below it.
+    /// Probes the filesystem `git_dir` lives on, once per device, swapping to
+    /// polling if the native backend is silent there (only when the fallback
+    /// policy probes, and not once stopped).
     pub fn repo_armed(&self, git_root: &Path, git_dir: &Path) {
         ignore::prime_in_background(git_root, &self.registry);
+        submodule_links::repo_armed(git_root, &self.registry);
         let (Some(probes), Some(event_tx)) = (&self.repo_probes, &self.event_tx) else {
             return;
         };
@@ -391,6 +396,7 @@ impl FileSystemWatcher {
                 ignore::ignore_file_changed(path, registry);
             }
             ignore::settings::git_config_changed(path, registry);
+            submodule_links::parent_index_changed(path, registry);
         }
 
         for path in &event.paths {
@@ -462,15 +468,21 @@ impl FileSystemWatcher {
 
         // A new directory's watch may arm after files land in it, dropping those
         // creates; schedule one coalesced follow-up refresh to catch them.
-        if is_directory_create(event.kind, path) {
-            Self::schedule_directory_followup(
-                schedule_delayed,
-                repo.clone(),
-                path.to_path_buf(),
-                followup_delay,
-            );
+        let is_new_directory = is_directory_create(event.kind, path);
+        // The repository and every watched superproject holding it as a
+        // submodule: the edit changes how each reports its gitlink.
+        let owners = submodule_links::owners_to_refresh(&repo, registry, callback_arc);
+        for root in owners.into_iter().chain(std::iter::once(repo)) {
+            if is_new_directory {
+                Self::schedule_directory_followup(
+                    schedule_delayed,
+                    root.clone(),
+                    path.to_path_buf(),
+                    followup_delay,
+                );
+            }
+            callback_arc(PendingEvent::git(root, path.to_path_buf()));
         }
-        callback_arc(PendingEvent::git(repo, path.to_path_buf()));
     }
 
     /// Whether this emission is a cross-repo wake from a common-gitdir watch on an
@@ -541,7 +553,11 @@ impl FileSystemWatcher {
             RepoEvidence::GenuineRepoOnly,
             &verdict,
         ) {
-            callback_arc(PendingEvent::git(repo, path.to_path_buf()));
+            let owners =
+                submodule_links::owners_to_refresh(&repo, worktree_ctx.registry, callback_arc);
+            for root in owners.into_iter().chain(std::iter::once(repo)) {
+                callback_arc(PendingEvent::git(root, path.to_path_buf()));
+            }
         }
 
         if is_language && verdict.language_marker_is_ignored() {
@@ -567,7 +583,19 @@ impl FileSystemWatcher {
         if let Some(path) = registry.config_path_in_scopes(&event.paths) {
             callback_arc(PendingEvent::config(path));
         }
-        for root in Self::affected_rescan_roots(event, registry) {
+        let mut roots = Self::affected_rescan_roots(event, registry);
+        // Edits dropped in a submodule were dropped for its superprojects too.
+        for index in 0..roots.len() {
+            let owners = roots.get(index).map_or_default(|root| {
+                submodule_links::owners_to_refresh(root, registry, callback_arc)
+            });
+            for owner in owners {
+                if !roots.contains(&owner) {
+                    roots.push(owner);
+                }
+            }
+        }
+        for root in roots {
             callback_arc(PendingEvent::git_whole_repo(root));
         }
     }

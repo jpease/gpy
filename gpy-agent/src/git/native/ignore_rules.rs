@@ -1,8 +1,10 @@
 //! The parts of git's ignore rules that live outside the ignore files of a
 //! working tree: the tracked files they match, the global excludes file and
-//! whether patterns fold case.
+//! whether patterns fold case. Also the one index question the watcher asks
+//! beside them: whether a path is a submodule.
 
 use super::{NativeGitBackend, parser, run_git_quiet_bytes_until};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -35,6 +37,38 @@ impl NativeGitBackend {
                     fs::canonicalize(&joined).unwrap_or(joined)
                 })
                 .collect(),
+        )
+    }
+
+    /// Whether the index of the repository at `repo_root` records `path`
+    /// (relative to it) as a submodule: an entry of mode `160000` at exactly
+    /// that path. Reads the index only, and only the entries at or below
+    /// `path`. `None` when git fails or times out.
+    #[must_use]
+    pub fn holds_gitlink(repo_root: &Path, path: &Path) -> Option<bool> {
+        let args: [&OsStr; 5] = [
+            OsStr::new("ls-files"),
+            OsStr::new("--stage"),
+            OsStr::new("-z"),
+            OsStr::new("--"),
+            path.as_os_str(),
+        ];
+        let output = run_git_quiet_bytes_until(
+            repo_root,
+            &args,
+            // A directory name may hold pathspec magic or glob characters.
+            &[("GIT_LITERAL_PATHSPECS", "1")],
+            Self::default_deadline(),
+        )
+        .ok()?;
+
+        // `<mode> <object> <stage>\t<path>`, NUL-terminated.
+        Some(
+            output
+                .split(|&byte| byte == b'\0')
+                .filter_map(|entry| entry.strip_prefix(b"160000 "))
+                .filter_map(|entry| entry.splitn(2, |&byte| byte == b'\t').nth(1))
+                .any(|entry_path| parser::path_from_bytes(entry_path) == path),
         )
     }
 

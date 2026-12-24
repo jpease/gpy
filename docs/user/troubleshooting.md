@@ -58,6 +58,8 @@ A repository deleted and recreated at the same path (a fresh clone, or `rm -rf .
 
 The watcher honours your git ignore rules: global excludes (`core.excludesFile`, or git's default file) suppress refreshes too, a nested `.gitignore` anchors its patterns relative to its own directory, and patterns match without regard to case where `core.ignorecase` is set. A change to either setting in the repository's own config applies at once; one made in `~/.gitconfig` or a file it includes applies within a minute. A tracked file keeps refreshing the prompt when an ignore rule matches it, as it does after `git add -f` or after you add it to `.gitignore`: git still reports its changes.
 
+With one shell in a superproject and another in one of its submodules, an edit in the submodule refreshes both prompts. The agent reads which nested repository is a submodule from the superproject's index, when either is first watched and whenever that index changes; a repository that merely sits inside another refreshes only its own prompt. A submodule of a submodule reaches the outermost prompt only while a shell is also open in the one between them.
+
 Watcher lines in `agent.log`: `the OS file watch limit is reached` (new directories are not watched until the periodic reconcile), `could not watch the working tree of <repo> (<reason>); watching its .git only`, `watching the working tree of <repo> again`, and `file watching delivered no events on the filesystem of <dir>; switching to polling` (a silent health probe moved the whole agent to polling).
 
 ### Why it can silently stop working

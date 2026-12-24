@@ -126,14 +126,18 @@ fn arm_watch(events: &RepoEvents, roots: &[impl AsRef<Path>]) {
     events.lock().unwrap().clear();
 }
 
-/// Build a watcher that records the `repo` of every debounced event, or its
-/// [`probe_marker`] for a probe-only event.
+/// Build a watcher that records the `repo` of every debounced Git event, or
+/// its [`probe_marker`] for a probe-only event. Other events are not recorded:
+/// a language marker's own event names its repository without refreshing git.
 fn recording_watcher() -> (MultiRepoWatcher, RepoEvents) {
     let events: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
     let events_clone = Arc::clone(&events);
     let watcher = MultiRepoWatcher::builder()
         .config(WatcherConfig::default())
         .callback(Box::new(move |event: DebouncedEvent| {
+            if !matches!(event.event, FileEvent::Git { .. }) {
+                return;
+            }
             let recorded = if is_probe(&event) {
                 probe_marker(&event.repo)
             } else {

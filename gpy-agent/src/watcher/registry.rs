@@ -47,6 +47,9 @@ pub struct WatchRegistry {
     repo_filter: RwLock<Option<RepoFilter>>,
     /// Ignore caches consulted by the filesystem layer.
     ignore: filesystem::IgnoreCaches,
+    /// Which watched roots hold another as a submodule. Dropped with either
+    /// root, so [`Self::remove_roots`] and [`Self::clear_roots`] own that.
+    submodule_links: filesystem::SubmoduleLinks,
 }
 
 impl WatchRegistry {
@@ -58,6 +61,14 @@ impl WatchRegistry {
 
     /// [`Self::new`] over the given ignore caches.
     pub(crate) fn with_ignore(ignore: filesystem::IgnoreCaches) -> Self {
+        Self::with_sources(ignore, filesystem::SubmoduleLinks::default())
+    }
+
+    /// [`Self::new`] over the given ignore caches and submodule relations.
+    pub(crate) fn with_sources(
+        ignore: filesystem::IgnoreCaches,
+        submodule_links: filesystem::SubmoduleLinks,
+    ) -> Self {
         Self {
             roots: Mutex::new(HashSet::new()),
             worktree_roots: Mutex::new(HashSet::new()),
@@ -68,6 +79,7 @@ impl WatchRegistry {
             worktree_enabled: AtomicBool::new(env_watch_worktree_override().unwrap_or(true)),
             repo_filter: RwLock::new(None),
             ignore,
+            submodule_links,
         }
     }
 
@@ -99,6 +111,11 @@ impl WatchRegistry {
         &self.ignore
     }
 
+    /// The cached submodule relations among the watched roots.
+    pub(crate) const fn submodule_links(&self) -> &filesystem::SubmoduleLinks {
+        &self.submodule_links
+    }
+
     /// Record `root` as a watched git root.
     pub(crate) fn insert_root(&self, root: PathBuf) {
         self.roots.lock_or_recover().insert(root);
@@ -111,6 +128,7 @@ impl WatchRegistry {
         for root in roots {
             guard.remove(root);
             worktree_guard.remove(root);
+            self.submodule_links.forget_root(root);
         }
     }
 
@@ -118,6 +136,7 @@ impl WatchRegistry {
     pub(crate) fn clear_roots(&self) {
         self.roots.lock_or_recover().clear();
         self.worktree_roots.lock_or_recover().clear();
+        self.submodule_links.clear();
     }
 
     /// Record whether the working tree of `root` has a live recursive watch.
