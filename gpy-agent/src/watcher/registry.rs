@@ -165,6 +165,16 @@ impl WatchRegistry {
         self.roots.lock_or_recover().iter().cloned().collect()
     }
 
+    /// The watched roots at or below any of `dirs`.
+    pub(crate) fn roots_below(&self, dirs: &[PathBuf]) -> Vec<PathBuf> {
+        self.roots
+            .lock_or_recover()
+            .iter()
+            .filter(|root| dirs.iter().any(|dir| root.starts_with(dir)))
+            .cloned()
+            .collect()
+    }
+
     /// The deepest watched root that is an ancestor of (or equal to) `path`:
     /// one hash lookup per path component, longest first.
     pub(crate) fn longest_root_prefix(&self, path: &Path) -> Option<PathBuf> {

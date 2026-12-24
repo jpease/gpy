@@ -608,8 +608,10 @@ impl FileSystemWatcher {
         }
     }
 
-    /// Watched roots a rescan event affects; a pathless event (inotify
-    /// `IN_Q_OVERFLOW`) affects all of them.
+    /// Watched roots a rescan event affects: the one holding each directory it
+    /// names and every one below it, since the OS may name a directory above
+    /// all of them, up to `/`. A pathless event (inotify `IN_Q_OVERFLOW`)
+    /// affects all roots.
     fn affected_rescan_roots(event: &Event, registry: &WatchRegistry) -> Vec<PathBuf> {
         if event.paths.is_empty() {
             return registry.root_snapshot();
@@ -620,6 +622,7 @@ impl FileSystemWatcher {
             .iter()
             .filter_map(|path| attribute_repo(path, registry))
             .collect();
+        roots.extend(registry.roots_below(&event.paths));
         roots.sort();
         roots.dedup();
         roots
