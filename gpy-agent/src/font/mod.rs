@@ -140,9 +140,8 @@ fn run_fc_list() -> Option<String> {
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    crate::process::spawn_in_own_process_group(&mut command);
 
-    let child = command.spawn().ok()?;
+    let child = crate::process::spawn_bounded(&mut command).ok()?;
     let output = crate::process::wait_with_timeout(child, FC_LIST_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;

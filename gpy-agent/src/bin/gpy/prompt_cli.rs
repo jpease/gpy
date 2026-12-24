@@ -88,6 +88,7 @@ pub(crate) fn run(prompt: PromptCmd) -> Result<ExitCode> {
         gpy_agent::prompt::exit(pid);
         return Ok(ExitCode::SUCCESS);
     }
+    gpy_agent::interrupt::end_children_on_interrupt();
     let args = gpy_agent::prompt::PromptArgs {
         status,
         duration_ms,

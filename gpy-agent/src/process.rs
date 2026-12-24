@@ -34,8 +34,54 @@ impl std::fmt::Display for WaitError {
 
 impl std::error::Error for WaitError {}
 
+/// A running child that leads its own process group, to be collected by
+/// [`wait_with_timeout`] or one of its variants.
+#[derive(Debug)]
+pub struct BoundedChild {
+    child: Child,
+    /// Its entry among the children an interrupt ends.
+    #[cfg(unix)]
+    listed: Option<crate::interrupt::Listed>,
+}
+
+impl BoundedChild {
+    /// Read the child's output until every writer has closed it, then
+    /// collect the child.
+    ///
+    /// # Errors
+    /// If reading or waiting fails.
+    fn wait_with_output(self) -> std::io::Result<Output> {
+        let output = self.child.wait_with_output();
+        // Only now: the PID is the child's until it is collected.
+        #[cfg(unix)]
+        drop(self.listed);
+        output
+    }
+}
+
+/// Spawn `command` in its own process group. In a process that called
+/// `interrupt::end_children_on_interrupt`, a signal that ends the process
+/// ends the child too.
+///
+/// # Errors
+/// If the program cannot be started.
+pub fn spawn_bounded(command: &mut Command) -> std::io::Result<BoundedChild> {
+    spawn_in_own_process_group(command);
+    #[cfg(unix)]
+    {
+        let (child, listed) = crate::interrupt::spawn(command)?;
+        Ok(BoundedChild { child, listed })
+    }
+    #[cfg(not(unix))]
+    {
+        command.spawn().map(|child| BoundedChild { child })
+    }
+}
+
 /// Put the child in its own process group so `killpg` also reaches
-/// descendants holding its pipes open. No-op off Unix.
+/// descendants holding its pipes open, and a Ctrl-C does not reach it. For a
+/// child nothing waits for; see [`spawn_bounded`] for the others. No-op off
+/// Unix.
 pub fn spawn_in_own_process_group(command: &mut Command) {
     #[cfg(unix)]
     {
@@ -52,11 +98,11 @@ pub fn spawn_in_own_process_group(command: &mut Command) {
 ///
 /// The wait runs on a side thread: `wait_with_output` blocks until every pipe
 /// writer closes, which a `SIGTERM`-ignoring grandchild could delay forever.
-/// Requires piped stdout/stderr and [`spawn_in_own_process_group`].
+/// Requires piped stdout/stderr.
 ///
 /// # Errors
 /// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
-pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, WaitError> {
+pub fn wait_with_timeout(child: BoundedChild, timeout: Duration) -> Result<Output, WaitError> {
     wait_with_timeout_and_grace(child, timeout, TIMEOUT_KILL_GRACE)
 }
 
@@ -67,7 +113,7 @@ pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, Wait
 /// # Errors
 /// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
 pub fn wait_with_timeout_and_grace(
-    child: Child,
+    child: BoundedChild,
     timeout: Duration,
     grace: Duration,
 ) -> Result<Output, WaitError> {
@@ -81,12 +127,12 @@ pub fn wait_with_timeout_and_grace(
 /// # Errors
 /// Returns [`WaitError`] if the child's I/O fails or the timeout expires.
 pub fn wait_with_timeout_and_reap(
-    child: Child,
+    child: BoundedChild,
     timeout: Duration,
     grace: Duration,
     reap: Duration,
 ) -> Result<Output, WaitError> {
-    let raw_pid = child.id();
+    let raw_pid = child.child.id();
 
     // If the child somehow survives SIGKILL this thread leaks, but never blocks the caller.
     let (result_tx, result_rx) = mpsc::channel();
@@ -158,8 +204,7 @@ mod tests {
             c
         };
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        spawn_in_own_process_group(&mut command);
-        let child = command.spawn().expect("spawn sleep");
+        let child = spawn_bounded(&mut command).expect("spawn sleep");
 
         let start = Instant::now();
         let result = wait_with_timeout(child, Duration::from_millis(200));
@@ -179,8 +224,7 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "trap '' TERM; sleep 30"]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        spawn_in_own_process_group(&mut command);
-        let child = command.spawn().expect("spawn sh");
+        let child = spawn_bounded(&mut command).expect("spawn sh");
 
         let start = Instant::now();
         let result = wait_with_timeout(child, Duration::from_millis(200));
