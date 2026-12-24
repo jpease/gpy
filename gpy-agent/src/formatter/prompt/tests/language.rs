@@ -1,5 +1,6 @@
 use super::super::*;
 use super::{Config, SegmentPosition, ThemeConfig, ctx, rust_response};
+use crate::formatter::language_resolver::select_languages;
 
 #[test]
 fn language_without_format_emits_empty() {

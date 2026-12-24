@@ -10,7 +10,7 @@ use super::{Drawn, Render, env};
 use crate::agent::oneshot;
 use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::LangScope;
-use crate::formatter::language_resolver::select_languages;
+use crate::formatter::language_resolver::drawn_languages;
 use crate::ipc::Response;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -175,7 +175,8 @@ impl Render<'_> {
         let Response::Language { languages } = detected else {
             return None;
         };
-        select_languages(self.config, self.theme, languages)
+        drawn_languages(self.config, self.theme, &self.palette, languages)
+            .0
             .last()
             .map(|language| self.shell_color(language.color.as_str()))
     }

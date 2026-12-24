@@ -17,7 +17,7 @@ use crate::Result;
 use crate::config::Config;
 use crate::debug_log;
 use crate::formatter::PromptDialect;
-use crate::formatter::language_resolver::select_languages;
+use crate::formatter::language_resolver::drawn_languages;
 use crate::ipc::LanguageInfo;
 use crate::shell::Shell;
 use crate::sync_ext::RwLockExt;
@@ -127,8 +127,8 @@ impl InstantPromptCache {
 
     /// Record the background of the last pill `languages` draw for `scope`,
     /// per dialect, for the segment after the language one: the colour of
-    /// the last language [`select_languages`] keeps, empty when it keeps
-    /// none. `true` when any file changed. Each
+    /// the last of the [`drawn_languages`], empty when there are none.
+    /// `true` when any file changed. Each
     /// file passes `gate`. A failed write is logged: shells fall back to
     /// the segment's own colour.
     pub(super) fn write_lang_bg(
@@ -140,7 +140,8 @@ impl InstantPromptCache {
         gate: Option<&WriteGate<'_>>,
     ) -> bool {
         let (config, theme, palette) = inputs;
-        let last = select_languages(config, theme, languages)
+        let last = drawn_languages(config, theme, palette, languages)
+            .0
             .last()
             .map(|language| language.color.as_str());
         let token = scope.token(NO_PREV_BG_TOKEN);

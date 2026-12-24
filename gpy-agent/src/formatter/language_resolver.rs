@@ -9,13 +9,45 @@ use crate::formatter::SegmentPosition;
 use crate::formatter::chrome::SegmentChrome;
 use crate::formatter::separator::Glyphs;
 use crate::ipc::LanguageInfo;
-use crate::template::VariableResolver;
+use crate::template::{EvalContext, Palette, TemplateError, VariableResolver, render};
 use crate::theme::ThemeConfig;
 
 /// Most language pills one prompt draws.
 pub(crate) const MAX_LANGUAGE_PILLS: usize = 3;
 
-/// The languages the segment draws, in order, at most [`MAX_LANGUAGE_PILLS`]. With
+/// The languages the segment draws with `palette`, in order: those of
+/// [`select_languages`] whose pill renders, so without one whose colour the
+/// palette lacks. None when the theme has no language `format`. With them,
+/// the first failure among those left out.
+///
+/// Each is tried at [`SegmentPosition::MIDDLE`], where every cap and gap is
+/// set: a pill that renders there renders at any position.
+pub(crate) fn drawn_languages<'a>(
+    config: &Config,
+    theme: &ThemeConfig,
+    palette: &Palette,
+    languages: &'a [LanguageInfo],
+) -> (Vec<&'a LanguageInfo>, Option<TemplateError>) {
+    let Some(format) = theme.segments.language.format.as_deref() else {
+        return (Vec::new(), None);
+    };
+    let mut first_error = None;
+    let mut drawn = select_languages(config, theme, languages);
+    drawn.retain(|lang| {
+        let resolver = LanguageResolver::new(lang, config, theme, SegmentPosition::MIDDLE);
+        let ctx = EvalContext::new(&resolver).with_palette(palette.clone());
+        match render(format, &ctx) {
+            Ok(_) => true,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                false
+            }
+        }
+    });
+    (drawn, first_error)
+}
+
+/// The languages the segment is meant to draw, in order, at most [`MAX_LANGUAGE_PILLS`]. With
 /// `show_versions`, versionless ones are dropped unless `show_symbol_without_version`.
 pub(crate) fn select_languages<'a>(
     config: &Config,

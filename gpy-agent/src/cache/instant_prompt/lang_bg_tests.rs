@@ -67,6 +67,27 @@ fn language_write_records_the_last_pill_background_per_dialect() {
     }
 }
 
+/// A language whose colour the palette lacks has no pill: the last one that
+/// has gives the colour, and there is none when no pill is drawn.
+#[test]
+fn language_background_skips_a_language_that_is_not_drawn() {
+    let (_dir, cache, repo) = cache_with_repo();
+    for (colors, expected) in [
+        (&["green", "orange"][..], "green"),
+        (&["orange", "blue"][..], "blue"),
+        (&["orange"][..], ""),
+    ] {
+        write(&cache, &repo, colors, &Palette::default());
+        for dialect in PromptDialect::ALL {
+            assert_eq!(
+                recorded_bg(&cache, &repo, dialect).as_deref(),
+                Some(expected),
+                "{colors:?} in {dialect:?}"
+            );
+        }
+    }
+}
+
 /// Each dialect gets the colour as its shell spells it: index 196 is hex
 /// only for Fish.
 #[test]

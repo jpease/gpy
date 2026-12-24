@@ -24,16 +24,21 @@ const OFF: (&str, &str) = ("GPY_AGENT_ENABLED", "0");
 /// so a colour reads as its SGR code (`31` red, `32` green, `30` black).
 fn shell(segments: &str) -> Shell {
     let shell = Shell::with_theme(segments, "chev", Some(CHEVRONS));
+    configure(&shell, segments, "default");
+    shell
+}
+
+fn configure(shell: &Shell, segments: &str, palette: &str) {
     shell
         .sandbox
         .env
         .write_config(&format!(
             "[agent]\nenabled = true\n\n[agent.supervisor]\nenabled = false\n\n\
              [language]\nshow_versions = false\n\n\
-             [ui]\ntheme = \"chev\"\nshow_icons = false\nenabled_segments = [{segments}]\n"
+             [ui]\ntheme = \"chev\"\npalette = \"{palette}\"\nshow_icons = false\n\
+             enabled_segments = [{segments}]\n"
         ))
         .expect("write config");
-    shell
 }
 
 /// The foreground code of the `>` that opens the pill holding `text`.
@@ -117,9 +122,36 @@ fn a_oneshot_git_pill_starts_from_the_previous_background() {
 #[serial]
 fn the_chevron_after_a_language_pill_takes_its_colour() {
     let shell = shell(r#""language", "directory""#);
+    assert_node_colours_the_next_chevron(&shell, &["package.json"]);
+}
+
+/// A second language whose colour the palette lacks is not drawn, so the
+/// next chevron still takes the first one's.
+#[test]
+#[serial]
+fn the_chevron_after_a_language_that_is_not_drawn_takes_the_pill_before_it() {
+    let segments = r#""language", "directory""#;
+    let theme = format!("{CHEVRONS}swift_bg_color = \"orange\"\n");
+    let shell = Shell::with_theme(segments, "chev", Some(&theme));
+    let palettes = shell.root().join(".config/gpy/palettes");
+    std::fs::create_dir_all(&palettes).expect("mkdir palettes");
+    std::fs::write(
+        palettes.join("bare.toml"),
+        "name = \"bare\"\n[colors]\nred = \"red\"\n",
+    )
+    .expect("write palette");
+    configure(&shell, segments, "bare");
+    assert_node_colours_the_next_chevron(&shell, &["package.json", "Package.swift"]);
+}
+
+/// In a project holding `files`, node's among them, the directory pill after
+/// the languages starts from node's green, with no agent and with one.
+fn assert_node_colours_the_next_chevron(shell: &Shell, files: &[&str]) {
     let project = shell.root().join("webapp");
     std::fs::create_dir_all(&project).expect("mkdir");
-    std::fs::write(project.join("package.json"), "{}").expect("package.json");
+    for file in files {
+        std::fs::write(project.join(file), "{}").expect("write a marker file");
+    }
 
     let agentless = shell.prompt(&project, &[OFF, ANSI16]);
     assert!(agentless.stdout.contains("node"), "{}", agentless.stdout);

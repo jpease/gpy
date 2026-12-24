@@ -9,7 +9,7 @@ use crate::formatter::clock_resolver::ClockResolver;
 use crate::formatter::directory_resolver::DirectoryResolver;
 use crate::formatter::duration_resolver::DurationResolver;
 use crate::formatter::git_resolver::GitResolver;
-use crate::formatter::language_resolver::{LanguageResolver, select_languages};
+use crate::formatter::language_resolver::{LanguageResolver, drawn_languages};
 use crate::formatter::status_resolver::StatusResolver;
 use crate::formatter::{Formatter, IsFirst, IsLast, PromptDialect, RenderContext, SegmentPosition};
 use crate::ipc::{LanguageInfo, Response};
@@ -166,8 +166,7 @@ fn render_segment(
     render_or_warn(component, build(format?))
 }
 
-/// Render the selected languages, leaving out (with a warning) those whose pill
-/// fails on its own, such as one with a color the palette lacks.
+/// Render the [`drawn_languages`], with a warning when one was left out.
 ///
 /// # Errors
 /// Returns the first failure when no language renders.
@@ -177,14 +176,9 @@ fn render_languages_via_template(
     dialect: PromptDialect,
     format: &str,
 ) -> crate::template::Result<String> {
-    let mut selected = select_languages(ctx.config, ctx.theme, languages);
-    render_language_pills(&selected, ctx, dialect, format).or_else(|error| {
-        selected.retain(|lang| {
-            let resolver =
-                LanguageResolver::new(lang, ctx.config, ctx.theme, SegmentPosition::MIDDLE);
-            render_via_template(&resolver, ctx, dialect, format).is_ok()
-        });
-        if selected.is_empty() {
+    let (drawn, failure) = drawn_languages(ctx.config, ctx.theme, &ctx.palette, languages);
+    if let Some(error) = failure {
+        if drawn.is_empty() {
             return Err(error);
         }
         crate::debug::warn_fallback(
@@ -192,9 +186,8 @@ fn render_languages_via_template(
             "leaving out the languages that failed",
             &error,
         );
-        // Drawn again so the caps and `prev_bg` fit the pills that are left.
-        render_language_pills(&selected, ctx, dialect, format)
-    })
+    }
+    render_language_pills(&drawn, ctx, dialect, format)
 }
 
 /// Render each language independently and concatenate.
