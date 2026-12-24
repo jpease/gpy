@@ -1,4 +1,4 @@
-use super::super::ignore::force_added::CachedForceAdded;
+use super::super::ignore::force_added::{CachedForceAdded, LISTING_ATTEMPTS};
 use super::*;
 use crate::watcher::filesystem::submodule_links;
 use std::assert_matches;
@@ -604,6 +604,88 @@ fn overflowing_suppressed_edits_refresh_the_whole_repo_only_if_files_are_tracked
         }]
     );
     assert!(without.is_empty(), "no event expected, got {without:?}");
+}
+
+/// Tell the watcher that an ignore file of a repository it does not watch
+/// changed, which moves the rules counter every repository shares.
+fn change_rules_elsewhere(registry: &Arc<WatchRegistry>) {
+    super::super::ignore::ignore_file_changed(Path::new("/gpy-elsewhere/.gitignore"), registry);
+}
+
+/// Another repository's rule change during a listing proves nothing about
+/// this one: the listing runs again, and ignored churn held meanwhile is
+/// judged against it, not reported.
+#[test]
+fn a_rule_change_elsewhere_during_a_listing_does_not_report_ignored_churn() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = fake_repo_with_index(&tmp);
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let listing = vec![repo.join("tracked.log")];
+    let runs = Arc::new(AtomicUsize::new(0));
+    let entered = new_gate();
+    let release = new_gate();
+    let (runs_for_ls_files, entered_for_ls_files, release_for_ls_files) = (
+        Arc::clone(&runs),
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    );
+    let registry = test_registry_with_ls_files(true, HashSet::from([repo.clone()]), move |_| {
+        if runs_for_ls_files.fetch_add(1, Ordering::SeqCst) == 0 {
+            open_gate(&entered_for_ls_files);
+            wait_for_gate(&release_for_ls_files, GATE_BUDGET);
+        }
+        listing.clone()
+    });
+    let (callback, events) = shared_recording_callback();
+
+    edit(&registry, &callback, repo.join("noise.log"));
+    edit(&registry, &callback, repo.join("tracked.log"));
+    assert!(wait_for_gate(&entered, GATE_BUDGET), "the listing starts");
+    change_rules_elsewhere(&registry);
+    land_listing(&registry, &repo, &release);
+
+    let delivered = std::mem::take(&mut *events.lock().unwrap());
+    assert_matches!(
+        delivered.as_slice(),
+        [PendingEvent { event: FileEvent::Git { paths }, .. }]
+            if paths.as_slice() == Some(&[repo.join("tracked.log")][..]),
+        "only the tracked file is reported"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2, "one listing more");
+}
+
+/// Rules that keep changing do not keep git listing: after
+/// [`LISTING_ATTEMPTS`] runs the held paths are reported unjudged.
+#[test]
+fn listings_racing_rule_changes_are_bounded() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = fake_repo_with_index(&tmp);
+    std::fs::write(repo.join(".gitignore"), "*.log\n").expect("write gitignore");
+    let listing = vec![repo.join("tracked.log")];
+    let runs = Arc::new(AtomicUsize::new(0));
+    let runs_for_ls_files = Arc::clone(&runs);
+    let shared: Arc<Mutex<std::sync::Weak<WatchRegistry>>> = Arc::default();
+    let shared_for_ls_files = Arc::clone(&shared);
+    let registry = test_registry_with_ls_files(true, HashSet::from([repo.clone()]), move |_| {
+        runs_for_ls_files.fetch_add(1, Ordering::SeqCst);
+        let listed_for = shared_for_ls_files.lock().unwrap().upgrade();
+        if let Some(owner) = listed_for {
+            change_rules_elsewhere(&owner);
+        }
+        listing.clone()
+    });
+    *shared.lock().unwrap() = Arc::downgrade(&registry);
+    let (callback, events) = shared_recording_callback();
+    let noise = repo.join("noise.log");
+
+    edit(&registry, &callback, noise.clone());
+    land_listing(&registry, &repo, &new_gate());
+
+    assert_eq!(runs.load(Ordering::SeqCst), LISTING_ATTEMPTS);
+    assert!(
+        has_git_event_for(&events, &noise),
+        "a path no listing could judge is reported"
+    );
 }
 
 /// The roots of the Git events in `events`, sorted.

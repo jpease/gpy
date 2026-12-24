@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 /// is served before it is retried; an index change retries it sooner.
 const FORCE_ADDED_RETRY: Duration = Duration::from_secs(30);
 
+/// Listings one refresh runs before it uses a listing that raced an index
+/// write or a rule change as it is.
+pub(in crate::watcher::filesystem) const LISTING_ATTEMPTS: usize = 3;
+
 /// An event path judged ignored on the event thread, and the callback of the
 /// watcher that saw it.
 #[derive(Clone, Copy)]
@@ -56,8 +60,9 @@ impl Waiting {
 
     /// Report the paths the listing shows to be tracked: in `current` and not
     /// in `previous`, whose members were delivered when their event was judged.
-    /// `raced` means the index or the rules changed while the listing ran, so
-    /// it proves nothing about a path it lacks and every such path is reported.
+    /// `raced` means the index or the rules changed during every one of the
+    /// [`LISTING_ATTEMPTS`] listings, so the last proves nothing about a path
+    /// it lacks and every such path is reported.
     /// Each report also goes to the watched superprojects of `repo_root`.
     /// Runs with no lock held.
     fn deliver(
@@ -228,17 +233,31 @@ fn force_added_set_or_wait(
 
 /// Run `git ls-files` with no lock held, store the result, clear `refreshing`
 /// and report the waiting paths the new set holds. Fingerprinting before the
-/// run means a racing index write or rule change leaves it stale. A failed run
-/// keeps the previous set and is retried after [`FORCE_ADDED_RETRY`], so a
-/// timeout is never cached as an answer; its waiting paths are dropped.
+/// run means a racing index write or rule change leaves it stale.
+///
+/// A listing that raced one is run again, up to [`LISTING_ATTEMPTS`] in all:
+/// the rules counter is shared, so the change may be another repository's,
+/// and reporting every waiting path for it would scan this one for ignored
+/// churn. Paths held during the reruns wait for the last listing too.
+///
+/// A failed run keeps the previous set and is retried after
+/// [`FORCE_ADDED_RETRY`], so a timeout is never cached as an answer; its
+/// waiting paths are dropped.
 fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSet<PathBuf>> {
     let ignore = registry.ignore();
     let index = ignore.repo_git_paths(repo_root).index;
-    let index_signature = fingerprint_file(&index);
-    let rules_generation = ignore.rules_generation();
-    let listed = (ignore.ls_files)(repo_root);
-    let raced = fingerprint_file(&index) != index_signature
-        || ignore.rules_generation() != rules_generation;
+    let mut attempts_left = LISTING_ATTEMPTS;
+    let (index_signature, rules_generation, listed, raced) = loop {
+        let index_signature = fingerprint_file(&index);
+        let rules_generation = ignore.rules_generation();
+        let listed = (ignore.ls_files)(repo_root);
+        let raced = fingerprint_file(&index) != index_signature
+            || ignore.rules_generation() != rules_generation;
+        attempts_left = attempts_left.saturating_sub(1);
+        if !raced || listed.is_none() || attempts_left == 0 {
+            break (index_signature, rules_generation, listed, raced);
+        }
+    };
     let tick = ignore.next_tick();
 
     let mut cache = ignore.force_added.lock_or_recover();
