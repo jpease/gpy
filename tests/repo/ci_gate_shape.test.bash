@@ -10,7 +10,8 @@
 #       would only wait for
 #   (c) the shell job's shards (in gate-legs.yml, which pr-gate.yml calls as
 #       its `gate-legs` job) run every `quality-check.sh --shell-only` part
-#       exactly once, so sharding cannot drop a suite
+#       exactly once on Linux, and every part but `checks` (platform
+#       independent) exactly once on macOS, so sharding cannot drop a suite
 #   (d) release.yml's build, package, smoke and create-release jobs carry
 #       `!cancelled()`, so a proven gate (skipped legs) still builds and publishes
 #   (e) rerun-unacquired.yml watches exactly the cross-platform run on main,
@@ -85,19 +86,28 @@ else
     fail "pr-gate's gate-legs job does not call ./.github/workflows/gate-legs.yml"
 fi
 
-echo "--- (c) the shell shards cover every --shell-only part once ---"
+echo "--- (c) the shell shards cover every --shell-only part once per OS ---"
 all_parts="$(sed -n 's/^SHELL_PARTS_ALL="\(.*\)"$/\1/p' scripts/quality-check.sh)"
-shard_entries="$(yq '.jobs.shell.strategy.matrix.parts[]' "$GATE_LEGS")"
-if [[ -z "$all_parts" || -z "$shard_entries" ]]; then
-    fail "could not read SHELL_PARTS_ALL from quality-check.sh or the matrix parts in gate-legs.yml"
+# The matrix is a bare `include` list, one entry per job. Another key would add
+# or remove jobs in a way not computed here.
+matrix_keys="$(yq '.jobs.shell.strategy.matrix | keys | join(",")' "$GATE_LEGS")"
+shard_oses="$(yq '.jobs.shell.strategy.matrix.include[].os' "$GATE_LEGS" | LC_ALL=C sort -u | tr '\n' ' ')"
+if [[ -z "$all_parts" ]]; then
+    fail "could not read SHELL_PARTS_ALL from quality-check.sh"
+elif [[ "$matrix_keys" != include || "$shard_oses" != "macos-latest ubuntu-latest " ]]; then
+    fail "the shell matrix in gate-legs.yml must be an include list for ubuntu-latest and macos-latest: keys [$matrix_keys], systems [$shard_oses]"
 else
-    want="$(tr ',' '\n' <<<"$all_parts" | sort)"
-    have="$(tr ',' '\n' <<<"$shard_entries" | sort)"
-    if [[ "$have" == "$want" ]]; then
-        pass "the shell shards run each of $all_parts exactly once"
-    else
-        fail "the shell shards run [$(tr '\n' ' ' <<<"$have")] but each of [$(tr '\n' ' ' <<<"$want")] must run exactly once: $(tr '\n' ' ' <<<"$shard_entries")"
-    fi
+    for os in ubuntu-latest macos-latest; do
+        want="$(tr ',' '\n' <<<"$all_parts" | LC_ALL=C sort)"
+        [[ "$os" != macos-latest ]] || want="$(grep -vx checks <<<"$want")"
+        have="$(os="$os" yq '.jobs.shell.strategy.matrix.include[] | select(.os == strenv(os)) | .parts' "$GATE_LEGS" |
+            tr ',' '\n' | LC_ALL=C sort)"
+        if [[ "$have" == "$want" ]]; then
+            pass "the $os shards run each of $(tr '\n' ' ' <<<"$want")exactly once"
+        else
+            fail "the $os shards run [$(tr '\n' ' ' <<<"$have")] but must run each of [$(tr '\n' ' ' <<<"$want")] exactly once"
+        fi
+    done
 fi
 
 echo "--- (d) release jobs run when the gate was proven (its legs skipped) ---"

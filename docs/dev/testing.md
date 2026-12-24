@@ -83,8 +83,11 @@ another's verdict:
 - the Rust gate (format, strict clippy, nextest, doc tests, `cargo audit`,
   `cargo deny`, a release build; on macOS that build is `release-dist`, and
   its `gpy` must link only libSystem);
-- the Fish, Bash and Zsh integration suites on `ubuntu-latest` and
-  `macos-latest`;
+- the Fish, Bash and Zsh integration suites and the repository invariant
+  tests on `ubuntu-latest` and `macos-latest`;
+- the repository checks (licenses, privacy patterns, links, file size), Fish
+  lint, `shellcheck` and `actionlint`, on `ubuntu-latest` only, since their
+  result does not depend on the platform;
 - the absolute performance budgets (`scripts/bench.sh --ci`);
 - a clean-container fresh install on `ubuntu:24.04`, with the upgrade,
   idempotency and repository-code scenarios in `tests/docker/scenarios/`;

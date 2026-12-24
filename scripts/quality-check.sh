@@ -182,7 +182,8 @@ SHELL_TEST_AGENT_DIR=""
 # The parts --shell-only runs: `checks` (repo checks, Fish lint, shellcheck)
 # the repo invariant tests (`repo`), and one entry per suite; the Bash suite is two shards, bash1 and bash2
 # (`bash` on the command line means both). CI shards the shell gate by part;
-# the shard list in gate-legs.yml must cover every part (tests/repo/ci_gate_shape).
+# gate-legs.yml's shards must run every part on each OS, except `checks`, which
+# runs on Linux only (tests/repo/ci_gate_shape).
 SHELL_PARTS_ALL="checks,repo,fish,bash1,bash2,zsh"
 SHELL_PARTS="$SHELL_PARTS_ALL"
 
@@ -469,7 +470,6 @@ case "${1:-}" in
         ;;
     --rust-only)
         require_pinned_toolchain
-        run_repo_checks
         pushd gpy-agent >/dev/null
         run_rust_lint_and_tests --no-fail-fast
         run_rust_deep_checks

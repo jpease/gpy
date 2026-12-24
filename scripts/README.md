@@ -42,6 +42,12 @@ It checks:
   `release`; the CI macOS leg sets `release-dist` and checks that build's
   `gpy` with `check-macos-dylibs.sh`).
 
+`--rust-only` runs no repository checks, so `just check-rust` alone does not
+check licenses, privacy patterns, links or file size; `just check` and
+`just check-fast` do. In CI the `checks` part (repository checks, Fish lint,
+`shellcheck`, `actionlint`) runs once per PR, on Linux; every other shell part,
+including `repo`, runs on Linux and macOS.
+
 Required: the pinned Rust toolchain with clippy and rustfmt, `cargo-nextest`,
 `fish`, `zsh` (for the `zsh` part), `cargo-audit`, `cargo-deny` and, for the
 `repo` part, mikefarah `yq` ≥ 4.52.4

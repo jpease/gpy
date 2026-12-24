@@ -79,12 +79,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         # Three shards of `quality-check.sh --shell-only` per OS, balanced on
         # measured wall time: the Bash suite in two halves (bash1, bash2),
-        # and everything else. Together they must cover every part
+        # and everything else. `checks` gives the same result on every
+        # platform, so only Linux runs it; every other part runs on both
         # (tests/repo/ci_gate_shape).
-        parts: [bash1, bash2, "checks,repo,fish,zsh"]
+        include:
+          - { os: ubuntu-latest, parts: bash1 }
+          - { os: ubuntu-latest, parts: bash2 }
+          - { os: ubuntu-latest, parts: "checks,repo,fish,zsh" }
+          - { os: macos-latest, parts: bash1 }
+          - { os: macos-latest, parts: bash2 }
+          - { os: macos-latest, parts: "repo,fish,zsh" }
 
     steps:
       - name: Checkout
