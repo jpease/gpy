@@ -19,6 +19,9 @@ struct Layout {
 enum Checkout {
     /// `git clone --separate-git-dir`.
     SeparateGitDir,
+    /// The same into a directory itself named `.git`, as if it belonged to
+    /// the directory around it.
+    SeparateDotGit,
     /// `git worktree add` from `source`, on a branch of its own.
     LinkedWorktree,
 }
@@ -90,8 +93,13 @@ impl Layout {
         let sub = self.path("outer/sub");
         let sub_arg = sub.to_str().expect("utf-8 path");
         match how {
-            Checkout::SeparateGitDir => {
-                let git_dir = self.path("store.git");
+            Checkout::SeparateGitDir | Checkout::SeparateDotGit => {
+                let git_dir = self.path(match how {
+                    Checkout::SeparateDotGit => "store/.git",
+                    _ => "store.git",
+                });
+                let around = git_dir.parent().expect("parent");
+                std::fs::create_dir_all(around).expect("directory around the git directory");
                 self.git(
                     "",
                     &[
@@ -205,7 +213,11 @@ fn ref_change_below_the_modules_of_an_ordinary_nested_repository_stays_in_it() {
 /// The path of the change names neither the submodule nor its superproject.
 #[test]
 fn ref_change_in_an_external_git_dir_refreshes_only_a_superproject() {
-    for how in [Checkout::SeparateGitDir, Checkout::LinkedWorktree] {
+    for how in [
+        Checkout::SeparateGitDir,
+        Checkout::SeparateDotGit,
+        Checkout::LinkedWorktree,
+    ] {
         for is_submodule in [true, false] {
             let layout = Layout::new();
             layout.check_out_sub(how);
@@ -226,6 +238,23 @@ fn ref_change_in_an_external_git_dir_refreshes_only_a_superproject() {
             );
         }
     }
+}
+
+/// The directory around a git directory named `.git` is a repository to git
+/// too: it refreshes along with the owner, but only while it is watched.
+#[test]
+fn ref_change_in_an_external_dot_git_refreshes_the_directory_around_it_only_if_watched() {
+    let layout = Layout::new();
+    layout.check_out_sub(Checkout::SeparateDotGit);
+    let written = layout.soft_reset("outer/sub");
+
+    let owner_only = layout.watch(&["outer/sub"]);
+    assert!(layout.refreshes(&owner_only, "outer/sub", &written) > 0);
+    assert_eq!(layout.refreshes(&owner_only, "store", &written), 0);
+
+    let both = layout.watch(&["outer/sub", "store"]);
+    assert!(layout.refreshes(&both, "outer/sub", &written) > 0);
+    assert!(layout.refreshes(&both, "store", &written) > 0);
 }
 
 /// A linked worktree's branch lives in the common git directory, where another
