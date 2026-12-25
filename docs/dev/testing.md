@@ -54,6 +54,27 @@ surface the integration targets use.
 - A new test is run once against a deliberately broken tree before it lands,
   and the commit says so.
 
+## Supported git versions
+
+GPY tests against the oldest git shipped by any OS release still in free vendor
+support. Paid extended support does not count. The rule has a date anyone can
+check, and it names the oldest git a user on a supported OS is likely to have.
+
+The floor is **git 2.34**, the package in Ubuntu 22.04. Review it when that
+release leaves standard support on 2027-05-31. Stock git as of 2026-12-25:
+
+| OS | Oldest release in free support | git | Support ends |
+|---|---|---|---|
+| Ubuntu | 22.04 LTS | 2.34.1 | [2027-05-31](https://ubuntu.com/22-04) |
+| macOS | Sonoma 14 | 2.39.5 (Command Line Tools; not confirmed on a Sonoma machine) | not published |
+| RHEL | 8.10 | [2.43.7](https://access.redhat.com/errata/RHSA-2026:104818) | [2029-05-31](https://access.redhat.com/support/policy/updates/errata) |
+| Windows | any | git is not included | n/a |
+
+`just test-old-git` (needs Docker; not run in CI) runs the untracked-cache guard
+tests and the promisor-remote lazy-fetch test on Ubuntu 22.04's git and on the
+newest stable release, built from source. No other test is run against a chosen
+git version.
+
 ## Coverage
 
 `just coverage` writes `gpy-agent/lcov.info` and prints the summary table.
