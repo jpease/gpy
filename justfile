@@ -42,7 +42,7 @@ check-shell parts="":
 check-platforms *args:
     ./{{scripts_dir}}/check-platforms.sh {{args}}
 
-# Run the untracked-cache guard tests against Debian's older git in Docker; needs Docker
+# Run the git-version tests on the oldest supported and newest git; needs Docker
 [group('gate')]
 test-old-git:
     ./{{scripts_dir}}/test-old-git.sh

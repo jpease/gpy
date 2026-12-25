@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The git segment can show the CI state of the checked-out commit (#236). `git.ci_enabled` turns it on; it is off by default because it uses the network, through `gh` for GitHub and `glab` for GitLab. List self-hosted servers in `git.ci_hosts`; a theme with its own git `format` needs `$ci`. See "CI status" in `docs/user/configuration-reference.md`.
 
 ### Changed
+- The minimum supported git is now 2.34, the oldest version tested; it was listed as 2.11 (#363). Older git may work, but it is untested and can ignore the setting that stops a repository's promisor remote from running a program.
 - `gpy` is about 1.8 MB larger (10.2 MB on Linux x86-64), because it can now detect languages itself when no agent is running (#243). The size and instruction budgets are raised to match.
 - Text on colored segments is easier to read (#353). The `text` theme draws dark text on colors, and its path in white on black. In the `default` theme the same goes for a merge or rebase in progress and for the root user name.
 - Three palettes use other official colors for gray blocks and the text on colors (#353). `catppuccin-latte` is now light: pale gray blocks with dark text. `catppuccin-frappe` uses its darker Surface 0. `gruvbox-dark-medium` uses bg1, so the blocks show on a Gruvbox background.
