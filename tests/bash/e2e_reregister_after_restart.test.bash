@@ -104,9 +104,17 @@ shell_e2e_poll 5 scanned || fail "the restarted agent never scanned the repo aft
 # Digest only `.none` files: `{token}` files depend on queries and are pruned at restart.
 git_digest() { find "$XDG_CACHE_HOME/gpy/instant-prompts" -name '*.git*.none.bash' -exec cat {} + 2>/dev/null | cksum; }
 digest_before="$(git_digest)"
+log_lines_before_edit="$(wc -l <"$GPY_DEBUG_LOG")"
 echo dirty >>"$SHELL_E2E_REPO/tracked.txt"
-cache_changed() { [ "$(git_digest)" != "$digest_before" ]; }
-if shell_e2e_poll 10 cache_changed; then
+# The agent writes one file per context and logs the change after the last.
+# Enter is sent once and Bash repaints only then, so a digest that differs
+# after the first file is not enough.
+cache_published() {
+    [ "$(git_digest)" != "$digest_before" ] &&
+        tail -n "+$((log_lines_before_edit + 1))" "$GPY_DEBUG_LOG" |
+        grep -q "Status changed for .*$(basename "$SHELL_E2E_REPO"), notifying"
+}
+if shell_e2e_poll 10 cache_published; then
     pass "the restarted agent rewrote the instant cache for the edit"
 else
     fail "the instant cache did not change after the edit"
