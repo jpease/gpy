@@ -3,8 +3,8 @@
 #
 # Builds an isolated fixture $HOME, installs the current build into it, seeds
 # small Rust and Python repos, and records with VHS: demo/demo.tape into
-# assets/demo.gif, or with --gallery demo/gallery.tape into the PNG screenshots
-# under assets/.
+# assets/demo.gif, or with --gallery demo/gallery.tape and demo/palette.tape into
+# the PNG screenshots under assets/.
 #
 # Never touches the real ~/.config/gpy, ~/.local/bin or default tmux server:
 # HOME/XDG_*/PATH point at a new directory under /tmp, outside the checkout
@@ -136,8 +136,22 @@ if test $tape = gallery
 
     mkdir -p assets/gallery
     echo "Recording demo/gallery.tape → assets/prompt.png, assets/gallery/"
-    vhs -o $fixture_home/unused.gif demo/gallery.tape
-    exit $status
+    vhs -o $fixture_home/unused.gif demo/gallery.tape; or exit 1
+
+    # Each palette on the terminal theme it was made for.
+    for pair in \
+        "nord:nord" \
+        "gruvbox-dark-medium:GruvboxDark" \
+        "catppuccin-latte:Catppuccin Latte" \
+        "catppuccin-frappe:Catppuccin Frappe" \
+        "catppuccin-macchiato:Catppuccin Macchiato" \
+        "catppuccin-mocha:Catppuccin Mocha"
+        set -l parts (string split : $pair)
+        string replace -a @PALETTE@ $parts[1] <demo/palette.tape \
+            | string replace -a @TERMINAL@ $parts[2] >$fixture_home/palette.tape
+        vhs -o $fixture_home/unused.gif $fixture_home/palette.tape; or exit 1
+    end
+    exit 0
 end
 
 # Three panes in one repo: commands are typed in the top one; the Fish and Zsh

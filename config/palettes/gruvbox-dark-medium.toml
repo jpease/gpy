@@ -2,7 +2,8 @@ name = "gruvbox-dark-medium"
 description = "Imported base scheme: Gruvbox dark, medium (dark)"
 
 [colors]
-black = "#282828"
+# Gruvbox bg1. The imported bg0 is the terminal background, which hides the blocks.
+black = "#3c3836"
 blue = "#83a598"
 bright_black = "#665c54"
 bright_blue = "#83a598"

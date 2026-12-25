@@ -15,7 +15,8 @@
 #      (a squash or merge-commit landing of that PR)
 #   2. that PR's head commit has the same tree SHA as the commit
 #   3. a `pr-gate.yml` pull_request run on that head commit has a `gate-result`
-#      job whose conclusion is `success`
+#      job whose conclusion is `success`, and no job that was skipped: a
+#      documentation-only pull request passes without the full gate
 # Anything else, including any API or git error, is "not proven": the caller
 # runs the full gate. This script fails closed and never exits non-zero for a
 # negative answer.
@@ -92,10 +93,11 @@ run_ids="$(jq -r '.workflow_runs[]? | select((.path // "") | startswith(".github
 
 while IFS= read -r run_id; do
     jobs="$(api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100")" || continue
-    ok="$(jq -r '[.jobs[]? | select(.name == "gate-result" and .conclusion == "success")] | length' <<<"$jobs")" || continue
+    ok="$(jq -r 'if any(.jobs[]?; .conclusion == "skipped") then 0
+        else [.jobs[]? | select(.name == "gate-result" and .conclusion == "success")] | length end' <<<"$jobs")" || continue
     if [ "$ok" -ge 1 ] 2>/dev/null; then
         emit true "PR #$pr_number head $head_sha passed gate-result in run $run_id and has the same tree $tree as $SHA"
     fi
 done <<<"$run_ids"
 
-unproven "no successful gate-result for PR #$pr_number head $head_sha"
+unproven "no successful full gate-result for PR #$pr_number head $head_sha"

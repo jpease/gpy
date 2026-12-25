@@ -2,7 +2,8 @@ name = "catppuccin-latte"
 description = "Imported base scheme: Catppuccin Latte (light)"
 
 [colors]
-black = "#5c5f77"
+# Latte is light: `black` is its crust and `white` its text color.
+black = "#dce0e8"
 blue = "#1e66f5"
 bright_black = "#6c6f85"
 bright_blue = "#209fb5"
@@ -18,5 +19,5 @@ green = "#40a02b"
 magenta = "#8839ef"
 orange = "#fe640b"
 red = "#d20f39"
-white = "#acb0be"
+white = "#4c4f69"
 yellow = "#df8e1d"

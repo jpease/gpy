@@ -9,7 +9,7 @@ Require tmux
 Require zsh
 
 Set Shell "fish"
-Set FontFamily "JetBrainsMono Nerd Font Mono"
+Set FontFamily "MesloLGS Nerd Font"
 Set FontSize 17
 Set Width 1200
 Set Height 400

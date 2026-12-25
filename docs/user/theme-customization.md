@@ -182,7 +182,7 @@ ssh_icon = "🌐 "
 
 [segments.username]
 root_bg_color = "red"
-root_text_color = "white"
+root_text_color = "black"
 ```
 
 `bg_color`, `text_color` and `icon` always apply. The per-variant keys `<variant>_bg_color`, `<variant>_text_color` and `<variant>_icon` apply while the plugin prints that variant: `ssh` for `hostname` over SSH, `root` for `username` as root. A `<variant>_icon` needs its own trailing space too.

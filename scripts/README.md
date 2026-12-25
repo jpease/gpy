@@ -103,7 +103,8 @@ variant so its paired differences still isolate the fixture segments.
 | `generate-sbom.sh` | CycloneDX SBOM from `Cargo.lock` (needs `jq`). |
 | `package-release.sh` | Build the release archives and checksums; fails closed on any missing file. |
 | `release-notes.sh` | Release notes from the CHANGELOG section and the built assets. |
-| `release-gate-proven.sh --sha SHA --repo OWNER/REPO` | Decide whether the PR gate already passed on exactly the tree of a commit on main. `release.yml` then skips its gate legs (the `perf` job runs regardless), and `cross-platform-test.yml` skips the macOS shell shards on a push. |
+| `ci-docs-only.sh` | Decide whether a pull request changes only documentation, so `pr-gate.yml` can skip the jobs that documentation cannot affect. Any doubt means the full gate. |
+| `release-gate-proven.sh --sha SHA --repo OWNER/REPO` | Decide whether the full PR gate already passed on exactly the tree of a commit on main. `release.yml` then skips its gate legs (the `perf` job runs regardless), and `cross-platform-test.yml` skips the macOS shell shards on a push. |
 | `smoke-release.sh` | Install and run the binaries a release is about to publish, in a sandboxed `HOME`. |
 | `test-fresh-install.sh` | Install into a stock `ubuntu:24.04` container and render a prompt per shell, then run each `tests/docker/scenarios/*.sh` in a fresh container (upgrades from the published v0.11.0 with Bash, Zsh and Fish sessions held open, v0.10.5 and v0.8.0, `gpy setup` idempotency, `core.fsmonitor` and toolchain-install suppression); PASS/FAIL per check, a failed download named apart from a failed assertion. |
 | `wsl-smoke.sh [--prompts \| --prompts-only]` | Inside WSL: font detection via `gpy setup`, `gpy-agent oneshot git` on Linux and Windows-drive repos, and optionally the golden prompts for Bash, Zsh and Fish. `GPY_AGENT_BIN` and `GPY_WSL_DRVFS_DIR` override paths. |

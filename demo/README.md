@@ -14,7 +14,7 @@ new theme or palette, here and in [`docs/user/gallery.md`](../docs/user/gallery.
 brew install vhs tmux zsh
 ```
 
-The tapes use the font `JetBrainsMono Nerd Font Mono`. Install it, or change
+The tapes use the font `MesloLGS Nerd Font`. Install it, or change
 `Set FontFamily`.
 
 ## How it works

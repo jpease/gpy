@@ -26,18 +26,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # Documentation-only pull requests skip the jobs documentation cannot
+    # affect. If this job fails, the jobs that need it are skipped and
+    # gate-result fails.
+    name: Classify the changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.classify.outputs.docs-only }}
+    steps:
+      # The pull request's test merge and its parents.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # A dispatch run has no pull request, so it is always a full run.
+      - name: Classify
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            ./scripts/ci-docs-only.sh >>"$GITHUB_OUTPUT"
+          else
+            echo docs-only=false >>"$GITHUB_OUTPUT"
+          fi
+
   gate-legs:
     # The Rust and shell legs; cross-platform-test.yml runs them again after
     # merge (without the macOS shell shards when this run proved the tree).
     # This PR run restores the cache that run saves on main.
+    needs: [changes]
     uses: ./.github/workflows/gate-legs.yml
     with:
       cache: true
       save-cache: false
+      docs-only: ${{ needs.changes.outputs.docs-only == 'true' }}
 
   coverage:
     # Non-gating: not a `needs` of gate-result.
     name: Coverage (non-gating)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     continue-on-error: true
@@ -79,6 +112,8 @@ jobs:
     # The absolute micro-benchmark budgets (benchmarks/perf-budgets.json) and
     # the benchmark integrity run gate; advisory timing is in perf-advisory.
     name: Performance budgets
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -132,6 +167,8 @@ jobs:
     # its own noise floor, and the strict deadline is a p99 bound. The job
     # turns red and the step summary shows why; the run stays green.
     name: Advisory benchmarks (non-gating)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
@@ -211,6 +248,8 @@ jobs:
     # idempotency and repository-code scenarios in tests/docker/scenarios/
     # (two of them download published releases from github.com).
     name: Fresh install in a clean container
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -223,6 +262,8 @@ jobs:
         run: ./scripts/test-fresh-install.sh
 
   windows-gate:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
     uses: ./.github/workflows/windows-gate.yml
 
   new-allows:
@@ -252,17 +293,25 @@ jobs:
     # skipped. List every gating job in `needs` (tests/repo/ci_gate_shape).
     name: gate-result
     if: ${{ always() }}
-    needs: [gate-legs, perf, fresh-install, windows-gate, new-allows]
+    needs: [changes, gate-legs, perf, fresh-install, windows-gate, new-allows]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      # A docs-only run may skip exactly the three legs named here.
       - name: Every gating leg succeeded
+        id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          bad="$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success") | .key')"
+          bad="$(echo "$NEEDS" | jq -r '
+            (.changes.outputs["docs-only"] == "true") as $docs_only
+            | to_entries[]
+            | select(.value.result != "success")
+            | select(($docs_only and .value.result == "skipped"
+                and (.key | IN("perf", "fresh-install", "windows-gate"))) | not)
+            | .key')"
           if [ -n "$bad" ]; then
             echo "::error::gating leg(s) did not succeed: $(echo "$bad" | tr '\n' ' ')"
             exit 1

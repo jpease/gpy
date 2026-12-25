@@ -20,6 +20,9 @@
 #   (f) only cross-platform-test.yml sets skip-macos-shell, and only to true for
 #       a push whose tree release-gate-proven.sh proved; the Rust and shell
 #       jobs run for every caller
+#   (g) a docs-only pull request keeps the Linux Rust leg and the checks and repo
+#       parts; only pr-gate.yml asks for that, and gate-result accepts a skipped
+#       leg only then
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -92,21 +95,28 @@ fi
 
 echo "--- (c) the shell shards cover every --shell-only part once per OS ---"
 all_parts="$(sed -n 's/^SHELL_PARTS_ALL="\(.*\)"$/\1/p' scripts/quality-check.sh)"
-# The matrix is a bare `include` of two JSON job lists picked by
-# skip-macos-shell. Another key or shape would add or remove jobs in a way not
+# The matrix is a bare `include` of three JSON job lists picked by docs-only
+# and skip-macos-shell. Another key or shape would add or remove jobs in a way not
 # computed here.
 matrix_keys="$(yq '.jobs.shell.strategy.matrix | keys | join(",")' "$GATE_LEGS")"
 include="$(yq '.jobs.shell.strategy.matrix.include' "$GATE_LEGS")"
 read -r shape <<'EOF'
-^\$\{\{ fromJSON\(inputs\.skip-macos-shell && '([^']*)' \|\| '([^']*)'\) \}\}$
+^\$\{\{ fromJSON\(inputs\.docs-only && '([^']*)' \|\| inputs\.skip-macos-shell && '([^']*)' \|\| '([^']*)'\) \}\}$
 EOF
 if [[ -z "$all_parts" ]]; then
     fail "could not read SHELL_PARTS_ALL from quality-check.sh"
 elif [[ "$matrix_keys" != include || ! "$include" =~ $shape ]]; then
-    fail "the shell matrix in gate-legs.yml must be one include: fromJSON(inputs.skip-macos-shell && '...' || '...'): keys [$matrix_keys], include $include"
+    fail "the shell matrix in gate-legs.yml must be one include: fromJSON(inputs.docs-only && '...' || inputs.skip-macos-shell && '...' || '...'): keys [$matrix_keys], include $include"
 else
-    skipped_list="${BASH_REMATCH[1]}"
-    full_list="${BASH_REMATCH[2]}"
+    docs_list="${BASH_REMATCH[1]}"
+    skipped_list="${BASH_REMATCH[2]}"
+    full_list="${BASH_REMATCH[3]}"
+    docs_jobs="$(yq -p=json -o=yaml '.[] | .os + " " + .parts' <<<"$docs_list")"
+    if [[ "$docs_jobs" == "ubuntu-latest checks,repo" ]]; then
+        pass "docs-only: one Linux shard runs checks and repo"
+    else
+        fail "docs-only must run exactly [ubuntu-latest checks,repo], runs [$docs_jobs]"
+    fi
     for skip in false true; do
         list="$full_list"
         oses="macos-latest ubuntu-latest "
@@ -188,23 +198,29 @@ expect() {
 
 expect "skip-macos-shell defaults to running every shard" false "$GATE_LEGS" \
     '.on.workflow_call.inputs."skip-macos-shell".default'
-expect "the Rust job runs on both systems" ubuntu-latest,macos-latest "$GATE_LEGS" \
-    '.jobs.rust.strategy.matrix.os | join(",")'
+# shellcheck disable=SC2016 # a literal GitHub expression, not a shell expansion
+expect "the Rust job runs on both systems, and on Linux for docs-only" \
+    '${{ fromJSON(inputs.docs-only && '\''["ubuntu-latest"]'\'' || '\''["ubuntu-latest", "macos-latest"]'\'') }}' \
+    "$GATE_LEGS" '.jobs.rust.strategy.matrix.os'
 expect "no caller input can skip the Rust or shell job" "" "$GATE_LEGS" \
     '[.jobs.rust.if, .jobs.shell.if] | map(select(. != null)) | join(",")'
 
 callers=0
 for wf in .github/workflows/*.yml; do
-    while IFS=' ' read -r job sets; do
+    while IFS=' ' read -r job sets docs; do
         [[ -n "$job" ]] || continue
         callers=$((callers + 1))
+        if [[ "$docs" == true && "$wf" != "$PR_GATE" ]]; then
+            fail "$wf job $job sets docs-only; only $PR_GATE may"
+        fi
         if [[ "$sets" == true && "$wf" != "$XPLAT" ]]; then
             fail "$wf job $job sets skip-macos-shell; only $XPLAT may"
         else
             pass "$wf job $job may call gate-legs.yml with skip-macos-shell set: $sets"
         fi
     done < <(yq '.jobs | to_entries | .[] | select((.value.uses // "") | test("/gate-legs\.yml")) |
-        .key + " " + ((.value.with // {}) | has("skip-macos-shell") | tostring)' "$wf")
+        .key + " " + ((.value.with // {}) | has("skip-macos-shell") | tostring) +
+        " " + ((.value.with // {}) | has("docs-only") | tostring)' "$wf")
 done
 [[ "$callers" -ge 3 ]] || fail "found $callers callers of gate-legs.yml, expected pr-gate, release and cross-platform-test"
 
@@ -247,5 +263,53 @@ proof_case "a proven commit, asked about by SHA and repository" true \
     '[ "$*" = "--sha abc --repo o/r" ] && echo proven=true || echo proven=false'
 proof_case "an unproven commit" false 'echo proven=false'
 proof_case "a script that fails after claiming proof" false 'echo proven=true; exit 1'
+
+echo "--- (g) a docs-only pull request runs less, and nothing else may ---"
+expect "docs-only defaults to the full legs" false "$GATE_LEGS" '.on.workflow_call.inputs."docs-only".default'
+# shellcheck disable=SC2016 # literal GitHub expressions, not shell expansions
+{
+    expect "pr-gate passes the classification on" '${{ needs.changes.outputs.docs-only == '\''true'\'' }}' \
+        "$PR_GATE" '.jobs."gate-legs".with."docs-only"'
+    expect "the classification is the classify step's answer" '${{ steps.classify.outputs.docs-only }}' \
+        "$PR_GATE" '.jobs.changes.outputs."docs-only"'
+    for job in perf fresh-install windows-gate; do
+        expect "$job is skipped only for docs-only" '${{ needs.changes.outputs.docs-only != '\''true'\'' }}' \
+            "$PR_GATE" ".jobs.\"$job\".if"
+    done
+}
+expect "no other gating job has a condition" "" "$PR_GATE" \
+    '[.jobs.changes.if, .jobs."gate-legs".if, .jobs."new-allows".if] | map(select(. != null)) | join(",")'
+
+verdict="$(yq '.jobs."gate-result".steps[] | select(.id == "verdict") | .run' "$PR_GATE")"
+# verdict_case LABEL pass|red DOCS_ONLY [JOB=RESULT...]: other jobs succeeded.
+verdict_case() {
+    local label="$1" want="$2" json got=pass pair
+    json="$(jq -n --arg d "$3" --arg jobs "$needs" \
+        '($jobs | split("\n") | map({key: ., value: {result: "success", outputs: {}}}) | from_entries)
+            | .changes.outputs["docs-only"] = $d')"
+    shift 3
+    for pair in "$@"; do
+        json="$(jq --arg k "${pair%%=*}" --arg v "${pair#*=}" '.[$k].result = $v' <<<"$json")"
+    done
+    NEEDS="$json" bash -c "$verdict" >/dev/null 2>&1 || got=red
+    if [[ "$got" == "$want" ]]; then
+        pass "gate-result, $label: $want"
+    else
+        fail "gate-result, $label: $got, expected $want"
+    fi
+}
+if [[ -z "$verdict" ]]; then
+    fail "gate-result has no step with id 'verdict'"
+else
+    skips=(perf=skipped fresh-install=skipped windows-gate=skipped)
+    verdict_case "full run, all green" pass false
+    verdict_case "docs-only run" pass true "${skips[@]}"
+    verdict_case "legs skipped on a full run" red false "${skips[@]}"
+    verdict_case "legs skipped with no classification" red "" "${skips[@]}"
+    verdict_case "docs-only run without the gate legs" red true "${skips[@]}" gate-legs=skipped
+    verdict_case "docs-only run with a red leg" red true "${skips[@]}" gate-legs=failure
+    verdict_case "docs-only run with a red performance job" red true perf=failure
+    verdict_case "a failed classification" red "" changes=failure gate-legs=skipped "${skips[@]}"
+fi
 
 test_finish "the CI gate keeps its shape"

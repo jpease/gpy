@@ -44,7 +44,7 @@ gpy theme use text --force
 
 ## Palettes
 
-Shown on the `default` theme, in a terminal set to Catppuccin Mocha. There are two
+Shown on the `default` theme, each in a terminal set to the same colors. There are two
 more, not pictured: `default` uses your terminal's own colors, and `starship` goes with
 the `starship` theme.
 
