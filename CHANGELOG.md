@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Two lines written to the `GPY_DEBUG_LOG` file or `agent.log` at the same moment no longer run together on one line (#192).
+- `gpy theme use --help` now says that `--force` overwrites your current values; it used to say that it kept them (#354).
 - `gpy setup` no longer tells you to delete a pre-0.9 directory that another shell still loads, or may load through an edited, incomplete or unreadable startup file (#241). It lists such a directory as one to keep, with the next step, usually `gpy setup --shell <shell>`.
 - `gpy setup --check` refuses an install location that `gpy setup` itself refuses, such as a symlinked `plugins` directory or a shell directory linked to the source (#242). The installers run the check first, so an upgrade now stops before it replaces the binaries instead of leaving new binaries with old shell files.
 - The language segment no longer disappears or stays stale without an agent: with agent mode off, or no agent reachable, `gpy prompt` detects the project's languages itself when nothing fresh is cached, honouring the language settings, the theme and the active virtualenv, and a project that lost its languages drops the segment (#243). A version tool too slow for the prompt is skipped for a minute.

@@ -209,9 +209,9 @@ enum ThemeAction {
     Use {
         /// Theme name
         name: String,
-        /// Apply the theme's recommended layout/config (segment order, directory
-        /// display, language icons, …), preserving any settings you've
-        /// explicitly configured.
+        /// Also apply the settings the theme recommends (segment order,
+        /// directory display, language detection, palette), overwriting your
+        /// current values
         #[arg(long)]
         force: bool,
     },
