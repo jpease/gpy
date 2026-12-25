@@ -422,6 +422,17 @@ impl FileSystemWatcher {
             }
 
             if let Some(pending) = should_trigger_update(path, registry) {
+                // An external gitdir itself named `.git` classifies as the
+                // directory around it, which is a repository of its own to git
+                // but only wants the event while it is watched.
+                if matches!(pending.event, super::FileEvent::Git { .. })
+                    && let Some(owner) = external.filter(|owner| *owner != pending.repo)
+                {
+                    callback_arc(PendingEvent::git(owner, path.clone()));
+                    if !registry.root_is_registered(&pending.repo) {
+                        break;
+                    }
+                }
                 if Self::is_unregistered_common_gitdir_wake(&pending.repo, path, registry) {
                     // Drop the delivery but keep the once-per-event break.
                     break;

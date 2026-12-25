@@ -107,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Language segment: where no live watch runs, such as outside git, a language change could take about 60 s to be noticed; the 30 s now count from the last detection (#348). Shells in different directories of one project outside git all get the result of a detection they share.
 - The agent no longer logs a "Broken pipe" warning when `gpy prompt` hangs up without reading the reply to a background refresh (#349).
 - A superproject's prompt also refreshes after a ref-only change in a submodule of a submodule that keeps its own `.git` directory, and in one made with `--separate-git-dir` or checked out as a linked worktree while a shell is open in it (#350).
+- A repository made with `--separate-git-dir` pointing at a directory itself named `.git` now refreshes its prompt after a ref-only change such as `git reset --soft` (#358).
 - A version tool, git command or script that hits its time limit no longer leaves processes it started running (#351). Ctrl-C during `gpy doctor`, `gpy uninstall` or `gpy-agent oneshot` now ends the programs they started too.
 
 ## [0.16.1] - 2026-12-22
