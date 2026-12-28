@@ -560,6 +560,49 @@ fn poll_watch_targets_skip_git_noise_subdirectories() {
     }
 }
 
+/// A submodule's git directory under `.git/modules` has the same noise
+/// subtrees as `.git` itself, and they are left out the same way. A
+/// submodule may be named after one (`logs`): its git directory is no noise.
+#[test]
+fn poll_watch_targets_skip_the_noise_subdirectories_of_submodule_git_directories() {
+    let registry = test_registry(true, HashSet::new());
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    let modules = repo.join(".git").join("modules");
+    let submodules = [
+        modules.join("sub"),
+        modules.join("logs"),
+        modules.join("sub").join("modules").join("inner"),
+    ];
+    for git_dir in &submodules {
+        for kept in ["refs/heads", "info"] {
+            std::fs::create_dir_all(git_dir.join(kept)).expect("kept dir");
+        }
+        for noise in ["objects/ab", "logs/refs", "hooks", "refs/tags"] {
+            std::fs::create_dir_all(git_dir.join(noise)).expect("noise dir");
+        }
+        std::fs::write(git_dir.join("HEAD"), b"ref: refs/heads/main\n").expect("HEAD");
+    }
+
+    let targets = poll_watch_targets(&repo, &registry);
+
+    for git_dir in &submodules {
+        assert!(
+            targets.contains(&git_dir.join("refs").join("heads")),
+            "refs/heads of {} must stay polled, got: {targets:?}",
+            git_dir.display()
+        );
+        for noise in ["objects", "logs", "hooks", "refs/tags"] {
+            let dir = git_dir.join(noise);
+            assert!(
+                !targets.iter().any(|target| target.starts_with(&dir)),
+                "{} must not be polled, got: {targets:?}",
+                dir.display()
+            );
+        }
+    }
+}
+
 /// Git metadata outside the `objects` store is polled with content comparison;
 /// the worktree and object packs are not.
 #[test]

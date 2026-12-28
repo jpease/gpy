@@ -212,6 +212,24 @@ fn is_git_noise_path(path: &Path) -> bool {
         .any(|subdir| path_contains_git_subdir(path, subdir))
 }
 
+/// Whether the directory `path` is the top of a [`GIT_NOISE_SUBDIRS`] subtree
+/// of a submodule's git directory below `.git/modules`. A git directory
+/// holds a `HEAD`, which tells its `logs` from a submodule named `logs`.
+fn is_submodule_git_noise_dir(path: &Path) -> bool {
+    path_contains_git_subdir(path, &["modules"])
+        && GIT_NOISE_SUBDIRS.iter().any(|subdir| {
+            subdir
+                .iter()
+                .rev()
+                .try_fold(path, |dir, expected| {
+                    (dir.file_name() == Some(OsStr::new(*expected)))
+                        .then(|| dir.parent())
+                        .flatten()
+                })
+                .is_some_and(|git_dir| git_dir.join("HEAD").is_file())
+        })
+}
+
 /// Whether `relative` (a path inside a git directory) lies in a
 /// [`GIT_NOISE_SUBDIRS`] subtree.
 fn is_git_noise_relative(relative: &Path) -> bool {
