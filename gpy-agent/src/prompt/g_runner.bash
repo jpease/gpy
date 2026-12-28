@@ -529,15 +529,21 @@ __gpy_g_scan() {
     exec 2>/dev/null
     local IFS=$' \t\n'
     local LC_ALL=C
-    local body= pid= c w nf nd ne id
+    local body= pid= late= c w nf nd ne id
     if ((BASH_VERSINFO[0] >= 4)); then
         # The child names itself, so a stale $! is never signalled.
         exec 3< <(
             printf '%s\n' "$BASHPID"
             __gpy_g_scan_body "$@"
         )
-        IFS= read -r -t "$__gpy_g_scan_t" -u 3 pid
-        if ! IFS= read -r -d $'\035' -t "$__gpy_g_scan_t" -u 3 body || [[ $body != *Z ]]; then
+        IFS= read -r -t "$__gpy_g_scan_t" -u 3 pid || late=1
+        IFS= read -r -d $'\035' -t "$__gpy_g_scan_t" -u 3 body || body=${body%Z}
+        # The PID line came after its own read gave up: it leads the records.
+        if [[ -n $late && $body == *$'\n'* ]]; then
+            pid+=${body%%$'\n'*}
+            body=${body#*$'\n'}
+        fi
+        if [[ $body != *Z ]]; then
             [[ -n $pid && $pid != *[!0-9]* ]] && kill -KILL "$pid"
             body=
         fi

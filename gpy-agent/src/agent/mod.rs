@@ -561,8 +561,8 @@ impl Agent {
         let watcher_for_pruning = Arc::clone(&watcher);
         let mut pruning_timer = startup::create_pruning_timer();
         let mut cache_sweep_timer = startup::create_cache_sweep_timer();
-        // The earliest the next look for due CI queries may be.
-        let mut ci_due = tokio::time::Instant::now();
+        // When due CI queries were last looked for.
+        let mut ci_looked: Option<std::time::Instant> = None;
         // Bounded per-PID re-nudge budget; see [`ShellRenudger`].
         #[cfg(unix)]
         let mut shell_renudger = ShellRenudger::default();
@@ -589,7 +589,7 @@ impl Agent {
             let clock_tick = startup::sleep_for(clock_wait(&ctx));
             let ci_tick = startup::sleep_for(
                 ci_polling_on(&ctx)
-                    .then(|| ci_due.saturating_duration_since(tokio::time::Instant::now())),
+                    .then(|| startup::until_next_ci_look(ci_looked.map(|at| at.elapsed()))),
             );
             tokio::select! {
                 joined = &mut server_task => {
@@ -664,7 +664,7 @@ impl Agent {
                     tokio::task::spawn_blocking(move || instant_cache.sweep_stale_entries());
                 }
                 () = ci_tick => {
-                    ci_due = tokio::time::Instant::now() + crate::ci::poller::POLL_TICK;
+                    ci_looked = Some(std::time::Instant::now());
                     if ctx.config_manager.get().agent.live_updates {
                         ctx.ci_poller().poll_due();
                     }

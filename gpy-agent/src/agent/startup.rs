@@ -147,6 +147,14 @@ pub(super) fn until_next_second(now: std::time::SystemTime) -> Duration {
     Duration::from_secs(1).saturating_sub(Duration::from_nanos(since_epoch.subsec_nanos().into()))
 }
 
+/// How long until due CI queries are looked for again, when the last look was
+/// `since_last` ago; at once before the first.
+pub(super) fn until_next_ci_look(since_last: Option<Duration>) -> Duration {
+    since_last.map_or(Duration::ZERO, |since| {
+        crate::ci::poller::POLL_TICK.saturating_sub(since)
+    })
+}
+
 /// Sleep for `wait`; `None` never ends.
 pub(super) async fn sleep_for(wait: Option<Duration>) {
     match wait {
