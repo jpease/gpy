@@ -118,8 +118,8 @@ impl Rendered {
 /// The shell is exiting: unregister it from the agent and remove the files
 /// kept for it.
 pub fn exit(pid: u32) {
-    let config = load_config().unwrap_or_default();
-    session::exit(&Link::new(agent_enabled(&config), pid), pid);
+    let (_config, enabled) = load_config_and_switch(false);
+    session::exit(&Link::new(enabled, pid), pid);
 }
 
 /// Render the prompt for the current directory (`$PWD`). A warning shows on
@@ -131,7 +131,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     // The session decides which warnings show; until it does, they are held.
     let _held = crate::debug::hold_stderr();
     let phases = Phases::begin(args.hook_start_us);
-    let config = phases.time("config_load", config_or_default);
+    let (config, enabled) = phases.time("config_load", || load_config_and_switch(true));
     // Plugin discovery reads every manifest: only when a segment needs it.
     let exports = phases.time("plugins", || {
         if config
@@ -143,7 +143,6 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
             collect_script_segments(&crate::plugin::discover_plugins(), &config)
         }
     });
-    let enabled = agent_enabled(&config);
     let mut session = phases.time("session_open", || {
         session::Session::open(args.pid, &args.instance, enabled)
     });
@@ -233,12 +232,23 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     Ok(rendered)
 }
 
-/// The user's config, else the defaults, with a warning.
-fn config_or_default() -> Config {
-    load_config().unwrap_or_else(|e| {
-        crate::debug::warn_fallback("Config loading", "using defaults", &e);
-        Config::default()
-    })
+/// The user's config and whether agent mode is on. A config that fails to
+/// load gives the defaults, with a warning when `warn`, and the switch as
+/// the file itself holds it: the defaults have the agent on, and one invalid
+/// value elsewhere must not turn an agent the user switched off back on.
+fn load_config_and_switch(warn: bool) -> (Config, bool) {
+    match load_config() {
+        Ok(config) => {
+            let enabled = agent_enabled(&config);
+            (config, enabled)
+        }
+        Err(e) => {
+            if warn {
+                crate::debug::warn_fallback("Config loading", "using defaults", &e);
+            }
+            (Config::default(), crate::config::loader::agent_enabled().0)
+        }
+    }
 }
 
 /// `$PWD` when it names the working directory, else the physical one; and
