@@ -152,10 +152,12 @@ impl RepoGitPaths {
     }
 }
 
-/// [`RepoGitPaths`] and when its index was last seen to exist.
+/// [`RepoGitPaths`], when its index was last seen to exist, and the index
+/// fingerprint read last with the time that read began.
 struct CachedGitPaths {
     paths: RepoGitPaths,
     checked_at: Instant,
+    index_read: Option<(FileFingerprint, Instant)>,
 }
 
 /// The ignore-related memoization caches owned by a [`WatchRegistry`].
@@ -249,9 +251,53 @@ impl IgnoreCaches {
             CachedGitPaths {
                 paths: resolved.clone(),
                 checked_at: now,
+                index_read: None,
             },
         );
         resolved
+    }
+
+    /// The fingerprint of `repo_root`'s index. The event thread
+    /// ([`Lookup::NoWait`]) trusts one read less than [`EVENT_REVALIDATE`]
+    /// ago instead of reading the file for every ignored path; the watcher's
+    /// own event for the index ends that trust at once
+    /// ([`Self::index_changed`]). Every read is kept, so the event thread
+    /// never judges by an older one than a listing has seen.
+    pub(super) fn index_fingerprint(&self, repo_root: &Path, lookup: Lookup) -> FileFingerprint {
+        let started = Instant::now();
+        if lookup == Lookup::NoWait
+            && let Some((fingerprint, read_at)) = self
+                .git_paths
+                .lock_or_recover()
+                .get(repo_root)
+                .and_then(|cached| cached.index_read)
+            && started.saturating_duration_since(read_at) < EVENT_REVALIDATE
+        {
+            return fingerprint;
+        }
+        let fingerprint = fingerprint_file(&self.repo_git_paths(repo_root).index);
+        if let Some(cached) = self.git_paths.lock_or_recover().get_mut(repo_root)
+            && cached
+                .index_read
+                .is_none_or(|(_, read_at)| read_at <= started)
+        {
+            cached.index_read = Some((fingerprint, started));
+        }
+        fingerprint
+    }
+
+    /// Forget the fingerprint read of every index at `path`: the watcher saw
+    /// it change. Called for every event path, so anything not named `index`
+    /// returns before the lock.
+    pub(in crate::watcher::filesystem) fn index_changed(&self, path: &Path) {
+        if path.file_name() != Some(std::ffi::OsStr::new("index")) {
+            return;
+        }
+        for cached in self.git_paths.lock_or_recover().values_mut() {
+            if cached.paths.index == path {
+                cached.index_read = None;
+            }
+        }
     }
 
     /// The `info/exclude` file the repository at `repo_root` reads.

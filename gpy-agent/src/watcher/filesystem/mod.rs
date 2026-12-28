@@ -399,6 +399,7 @@ impl FileSystemWatcher {
                 ignore::ignore_file_changed(path, registry);
             }
             ignore::settings::git_config_changed(path, registry);
+            registry.ignore().index_changed(path);
             submodule_links::parent_index_changed(path, registry);
         }
 

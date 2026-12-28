@@ -493,3 +493,56 @@ fn git_config_event_refreshes_the_ignore_settings() {
         "a file the old excludes file matched must stop being suppressed"
     );
 }
+
+/// The event thread does not read the index again for every ignored file:
+/// it trusts the fingerprint it read a moment ago. The watcher's own event
+/// for the index ends that trust at once, so a file force-added just now is
+/// listed by the lookup that follows.
+#[test]
+fn an_index_event_makes_the_event_thread_list_force_added_files_again() {
+    use super::super::ignore::force_added::{CachedForceAdded, force_added_set};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    let index = repo.join(".git").join("index");
+    std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+    std::fs::write(&index, b"one").expect("write index");
+    let forced = repo.join("dist").join("index.js");
+    let listings = Arc::new(AtomicUsize::new(0));
+    let tracked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let registry = {
+        let (counted, served) = (Arc::clone(&listings), Arc::clone(&tracked));
+        test_registry_with_ls_files(true, HashSet::new(), move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            served.lock().unwrap().clone()
+        })
+    };
+    assert!(force_added_set(&repo, &registry, Lookup::Wait).is_empty());
+    drop(force_added_set(&repo, &registry, Lookup::NoWait));
+    assert_eq!(listings.load(Ordering::SeqCst), 1, "the first listing");
+
+    tracked.lock().unwrap().push(forced.clone());
+    std::fs::write(&index, b"two, and longer").expect("rewrite index");
+    drop(force_added_set(&repo, &registry, Lookup::NoWait));
+    // A lookup that finds the index changed marks the entry before it
+    // returns, and the listing it starts counts itself.
+    let relisting = registry
+        .ignore()
+        .force_added
+        .lock()
+        .unwrap()
+        .get(&repo)
+        .is_some_and(CachedForceAdded::refreshing)
+        || listings.load(Ordering::SeqCst) > 1;
+    assert!(
+        !relisting,
+        "the event thread read the index again for the next ignored file"
+    );
+
+    registry.ignore().index_changed(&index);
+    let listed = wait_until(Duration::from_secs(10), || {
+        force_added_set(&repo, &registry, Lookup::NoWait).contains(&forced)
+    });
+    assert!(listed, "the index event did not bring a new listing");
+}
