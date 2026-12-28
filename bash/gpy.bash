@@ -75,10 +75,20 @@ __gpy_armed=""
 # (`exec bash`, a recycled PID): drawn once per load, never inherited.
 __gpy_instance="$RANDOM$RANDOM${EPOCHREALTIME-}"
 
-# The `gpy` command into variable $1: PATH first, then ~/.local/bin.
+# The `gpy` command into variable $1: PATH first, then ~/.local/bin. Bash 4+
+# reads it from the command hash table, which `hash gpy` fills from a new
+# PATH search without a fork; `$(type -P gpy)` forks, on every prompt. That
+# is left for Bash 3.2 (no BASH_CMDS), `set +h` (no table) and a BASH_CMDS
+# the user unset.
 __gpy_bin_into() {
-    local __gpy_b
-    __gpy_b="$(type -P gpy 2>/dev/null)" ||
+    local __gpy_b=""
+    if ((BASH_VERSINFO[0] < 4)) || [[ $- != *h* ]]; then
+        __gpy_b="$(type -P gpy 2>/dev/null)"
+    elif hash gpy 2>/dev/null; then
+        __gpy_b=${BASH_CMDS[gpy]-}
+        [[ -n $__gpy_b ]] || __gpy_b="$(type -P gpy 2>/dev/null)"
+    fi
+    [[ -n $__gpy_b ]] ||
         { [[ -n ${HOME-} && -x $HOME/.local/bin/gpy ]] && __gpy_b="$HOME/.local/bin/gpy"; }
     [[ -n $__gpy_b ]] || return 1
     printf -v "$1" '%s' "$__gpy_b"
