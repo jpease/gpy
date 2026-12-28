@@ -63,15 +63,24 @@ const REMOVAL_STOPS_MAX: u32 = 3;
 /// already printed.
 ///
 /// # Errors
-/// Returns an error if `gpy-agent stop` cannot run or the socket path cannot
-/// be determined.
+/// Returns an error if `gpy-agent stop` cannot run while an agent listens, or
+/// the socket path cannot be determined.
 pub fn stop_agent_for_removal() -> Result<bool> {
-    for _ in 0..REMOVAL_STOPS_MAX {
-        if run_agent_code("stop")? != 0 {
-            return Ok(false);
-        }
+    let none_listens = || -> Result<bool> {
         let client = AgentClient::new(&SocketPath::resolve(None)?)?;
-        if matches!(client.probe_status(), StatusProbe::NotListening(_)) {
+        Ok(matches!(
+            client.probe_status(),
+            StatusProbe::NotListening(_)
+        ))
+    };
+    for _ in 0..REMOVAL_STOPS_MAX {
+        match run_agent_code("stop") {
+            Ok(0) => {}
+            Ok(_) => return Ok(false),
+            // A missing `gpy-agent` matters only while an agent runs.
+            Err(err) => return if none_listens()? { Ok(true) } else { Err(err) },
+        }
+        if none_listens()? {
             return Ok(true);
         }
     }

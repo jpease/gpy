@@ -12,6 +12,8 @@
 )]
 
 mod common;
+#[path = "uninstall/missing_agent.rs"]
+mod missing_agent;
 #[path = "common/setup_harness.rs"]
 mod setup_harness;
 
