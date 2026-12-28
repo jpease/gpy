@@ -112,6 +112,7 @@ load_budgets() {
     BUDGET_GIT_COLD=.budgets.git_status_cold.max_ms \
     BUDGET_MEMORY_STARTUP=.budgets.memory_usage.max_mb \
     BUDGET_MEMORY_LONG=.budgets.memory_long_running.max_mb \
+    BUDGET_MEMORY_PROJECTS=.budgets.memory_project_growth.max_mb \
     BUDGET_IDLE_CPU=.budgets.agent_idle_cpu.max_percent \
     BUDGET_G_BASH=.budgets.script_segments_bash.max_ms \
     BUDGET_G_ZSH=.budgets.script_segments_zsh.max_ms \
@@ -422,6 +423,67 @@ scenario_memory() {
     return
   fi
   check_memory "long-running RSS" "$BUDGET_MEMORY_LONG" "$peak"
+  stop_daemon
+}
+
+# A project whose .ts and .h files make the agent read contents to tell their
+# language, and whose .gitignore it compiles.
+make_scan_project() {
+  local dir="$1" i sub
+  mkdir -p "$dir"
+  git init -q "$dir"
+  for i in $(seq 1 60); do
+    sub="$dir/module$((i % 7))/part-${dir##*/}-$i"
+    mkdir -p "$sub"
+    printf '#include <vector>\nclass A {};\n' >"$sub/view_$i.h"
+    printf "import { a } from './a';\n" >"$sub/Item$i.ts"
+    printf 'fn main() {}\n' >"$sub/item-$i.rs"
+    printf '/out%s/\n*.tmp%s\nbuild-*/x%s\n' "$i" "$i" "$i" >>"$dir/.gitignore"
+  done
+}
+
+# What the agent keeps per project visited: RSS growth from the 5th project to
+# the last. The first ones load what every later one shares.
+scenario_project_growth() {
+  local projects="$BENCH_CACHE/scan-projects" warmup=5 total=35 i pid base="" last
+  if ! start_daemon; then
+    record_hard "project RSS growth: daemon failed to start or never became responsive"
+    return
+  fi
+  pid="$(daemon_pid)"
+  bench_info "Scenario: project RSS growth ($total projects)"
+  # One live shell that visits every project; the agent drops a dead one.
+  sleep 600 &
+  local holder=$!
+  for i in $(seq 1 "$total"); do
+    make_scan_project "$projects/p$i"
+    (cd "$projects/p$i" && env XDG_CACHE_HOME="$BENCH_CACHE" GPY_AGENT_SOCKET_PATH="$BENCH_SOCKET" \
+      "$RELEASE_DIR/gpy" prompt bash --status 0 --pid "$holder" >/dev/null 2>&1)
+    # Let the scan the prompt started finish, then have the watcher judge a path.
+    sleep 0.6
+    printf 'x\n' >"$projects/p$i/new.txt"
+    sleep 0.4
+    if [[ "$i" -eq "$warmup" ]] && ! base="$(sample_rss_mb "$pid")"; then
+      record_hard "project RSS growth: measured an empty/zero RSS (process not alive)"
+      kill "$holder" 2>/dev/null
+      stop_daemon
+      return
+    fi
+  done
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  local scanned
+  scanned="$(XDG_CACHE_HOME="$BENCH_CACHE" "$AGENT_BIN" status --socket "$BENCH_SOCKET" 2>/dev/null |
+    sed -n 's/^cache_entries: //p')"
+  if ! last="$(sample_rss_mb "$pid")"; then
+    record_hard "project RSS growth: measured an empty/zero RSS (process not alive)"
+  elif [[ ! "$scanned" =~ ^[0-9]+$ || "$scanned" -lt "$total" ]]; then
+    record_hard "project RSS growth: the agent served ${scanned:-0} of $total projects"
+  else
+    # At least 0.1: check_memory takes 0 for a failed measurement.
+    check_memory "project RSS growth" "$BUDGET_MEMORY_PROJECTS" \
+      "$(awk -v a="$base" -v b="$last" 'BEGIN { d = b - a; if (d < 0.1) d = 0.1; printf "%.1f", d }')"
+  fi
   stop_daemon
 }
 
@@ -1031,6 +1093,7 @@ main() {
   scenario_script_segments
   scenario_large_repo
   scenario_memory
+  scenario_project_growth
   scenario_idle_cpu
   generate_report
   print_summary

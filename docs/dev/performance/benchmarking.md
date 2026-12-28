@@ -229,6 +229,7 @@ release. A broken measurement is still a hard failure.
 | large repository    | Cold git scan on a 1,500-file synthetic repo       | `git_status_cold`                               |
 | startup RSS         | Daemon RSS right after it becomes responsive       | `memory_usage`                                  |
 | long-running RSS    | Peak daemon RSS under sustained prompt load        | `memory_long_running`                           |
+| project RSS growth  | Daemon RSS added from the 5th to the 35th project visited, each scanned for languages | `memory_project_growth` |
 | idle CPU            | Agent CPU time over a window with one live shell in a quiet watched repo, as a share of one core | `agent_idle_cpu` |
 
 ### Measurement safeguards

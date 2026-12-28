@@ -123,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A language's version no longer drops out of the prompt for a moment when its lockfile changes while the version is being read (#365).
 - Bash 4 and later: each prompt is about 2 ms faster, because the hook no longer forks to find `gpy` (#365).
 - The agent runs one `git status`, not two, when you save a file in a subdirectory that git does not track yet, and reads the index once per burst of ignored-file events, not once per file a build writes (#365).
+- The agent no longer grows with every project you visit (#371). It kept the compiled `.gitignore` files of repositories no shell is in any more, and, with `language.detection_mode` set to `content` or `hybrid`, matching state from its language scans.
 
 ## [0.16.1] - 2026-12-22
 
