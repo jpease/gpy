@@ -21,10 +21,11 @@ use std::time::{Duration, Instant};
 /// window misses. Must exceed the 30s git-status TTL.
 const MAX_IMMEDIATE_STALE_AGE: Duration = Duration::from_mins(1);
 
-/// How long a failed status for a repository with no cached status is
-/// answered from memory before git is run again, so a repository git always
-/// refuses (dubious ownership, corruption) or a hung mount does not cost a
-/// full capture on every prompt.
+/// How long a failed status is answered from memory (with the last good
+/// status, else the error) before git is run again, so a repository git
+/// always refuses (dubious ownership, corruption) or a hung mount does not
+/// cost a full capture on every prompt. A noted change ends it at once; see
+/// [`GitHandler::remembered_failure`].
 const FAILURE_TTL: Duration = Duration::from_secs(5);
 
 /// How long the status of a repository nothing watches (no live watch,
@@ -37,7 +38,15 @@ const FAILURE_TTL: Duration = Duration::from_secs(5);
 const UNWATCHED_TRUST_TTL: Duration = Duration::from_secs(2);
 
 /// Recent failures by canonical repository root.
-type FailureCache = TtlMap<PathBuf, String>;
+type FailureCache = TtlMap<PathBuf, Failure>;
+
+/// A failed status scan.
+#[derive(Clone)]
+struct Failure {
+    message: String,
+    /// When the scan started: a change noted since may have cured it.
+    started: Instant,
+}
 
 /// The agent's lazily-set repository watcher.
 pub(super) type WatcherSlot = Arc<Mutex<Option<Arc<MultiRepoWatcher>>>>;
@@ -83,7 +92,7 @@ pub struct GitHandler {
     /// Handles for publishing to the instant-prompt cache; see [`publish_and_repaint`].
     render: RenderDeps,
     in_flight: SingleFlight<PathBuf, SharedGitStatusResult>,
-    /// Failures with no status to fall back on; see [`FAILURE_TTL`].
+    /// The last scan's failure, while it is recent; see [`FAILURE_TTL`].
     failures: Arc<FailureCache>,
     /// Tells whether change events keep a repository's cached status current.
     watcher: Option<WatcherSlot>,
@@ -290,6 +299,25 @@ impl GitHandler {
         })
     }
 
+    /// The answer a recent failed scan of `git_root` still stands for: the
+    /// last good status, marked stale, else the error. `None` once the
+    /// failure is older than [`FAILURE_TTL`], a change was noted since that
+    /// scan started, or another scan (the event path's) succeeded meanwhile.
+    fn remembered_failure(&self, git_root: &Path) -> Option<Result<git::RepositoryStatus, String>> {
+        let failure = self.failures.get(git_root)?;
+        if self
+            .git_cache
+            .changed_since_canonical(git_root, failure.started)
+        {
+            return None;
+        }
+        match self.git_cache.get_any_canonical(git_root) {
+            None => Some(Err(failure.message)),
+            Some(stale) if stale.stale_error => Some(Ok(stale)),
+            Some(_) => None,
+        }
+    }
+
     /// Number of repositories with a cached status.
     #[must_use]
     pub(crate) fn cached_repo_count(&self) -> usize {
@@ -313,7 +341,9 @@ impl GitHandler {
             self.drop_excluded(&git_root);
             return;
         }
-        if self.git_cache.is_fresh_canonical(&git_root) || self.failures.get(&git_root).is_some() {
+        if self.git_cache.is_fresh_canonical(&git_root)
+            || self.remembered_failure(&git_root).is_some()
+        {
             return;
         }
         drop(self.git_status_job(&git_root, git_root.clone()));
@@ -397,9 +427,17 @@ impl GitHandler {
             ));
         }
 
-        // A failure with nothing cached is answered again until it expires.
-        if let Some(error) = self.failures.get(&git_root) {
-            return Err(HandlerError::Git(error));
+        match self.remembered_failure(&git_root) {
+            None => {}
+            Some(Err(error)) => return Err(HandlerError::Git(error)),
+            Some(Ok(stale)) => {
+                // The failed scan's job published the stale status. Entries
+                // keep that age, so shells ask again when the failure expires.
+                if !self.render.instant_cache.holds_git(&git_root, prev_bg) {
+                    publish_and_repaint(&self.render, &self.git_cache, &git_root, &stale, prev_bg);
+                }
+                return Ok(Self::make_git_response(stale, config.git.show_upstream));
+            }
         }
 
         let job = self.git_status_job(&git_root, path_buf.to_path_buf());
@@ -499,12 +537,15 @@ impl GitHandler {
         }
     }
 
-    /// Revalidate a within-TTL cache hit in the background once past its cooldown.
+    /// Revalidate a within-TTL cache hit in the background once past its
+    /// cooldown, unless a recent scan failed.
     ///
     /// The cooldown throttles this to one recompute per window per repo; never
     /// awaited on the request path.
     fn revalidate_stale_hit(&self, git_root: &Path, path: &Path) {
-        if !self.git_cache.is_fresh_canonical(git_root) {
+        if !self.git_cache.is_fresh_canonical(git_root)
+            && self.remembered_failure(git_root).is_none()
+        {
             drop(self.git_status_job(git_root, path.to_path_buf()));
         }
     }
@@ -562,9 +603,7 @@ impl GitHandler {
                     Duration::from_secs(config.git.timeout_seconds.get()),
                 )
             });
-            if result.is_ok() {
-                job_spec.failures.remove(&job_spec.git_root);
-            }
+            job_spec.failures.remove(&job_spec.git_root);
             let shared_result = match result {
                 Ok(Some(scan)) => {
                     let board = job_spec.render.instant_cache.ci();
@@ -630,6 +669,12 @@ impl GitHandler {
                 }
                 Ok(None) => Ok(None),
                 Err(e) => {
+                    let message = e.to_string();
+                    let failure = Failure {
+                        message: message.clone(),
+                        started,
+                    };
+                    job_spec.failures.insert(job_spec.git_root.clone(), failure);
                     // Serve and publish the last good status with unknown
                     // upstream counts (`↑?`); no last good status keeps the error.
                     if let Some(stale) = job_spec.cache.mark_stale_error(&job_spec.git_root, None) {
@@ -642,10 +687,6 @@ impl GitHandler {
                         );
                         Ok(Some(JobStatus::cached(stale)))
                     } else {
-                        let message = e.to_string();
-                        job_spec
-                            .failures
-                            .insert(job_spec.git_root.clone(), message.clone());
                         Err(message)
                     }
                 }
@@ -1639,7 +1680,7 @@ mod tests {
         // Seed a WRONG (Clean) status; the true state is Dirty (untracked file).
         cache.set_canonical(&git_root, status(0), HashMap::new());
         // Backdate past MAX_IMMEDIATE_STALE_AGE.
-        let age = MAX_IMMEDIATE_STALE_AGE + Duration::from_secs(1);
+        let age = MAX_IMMEDIATE_STALE_AGE.saturating_add(Duration::from_secs(1));
         cache.age_entry_for_test(&git_root, age, age);
 
         let job = handler.git_status_job(&git_root, git_root.clone());
@@ -1769,7 +1810,10 @@ mod tests {
         let Err(HandlerError::Git(first)) = handler.status(&safe_path, None) else {
             panic!("a bare repository fails git status");
         };
-        assert_eq!(handler.failures.get(&root), Some(first));
+        assert_eq!(
+            handler.failures.get(&root).map(|failure| failure.message),
+            Some(first)
+        );
 
         // A healthy repository with a remembered failure: a capture would succeed,
         // so the remembered error and an idle single-flight prove none started.
@@ -1781,9 +1825,13 @@ mod tests {
             .expect("run git init");
         assert!(output.status.success(), "git init failed");
         let worktree_root = std::fs::canonicalize(&worktree).expect("canonical worktree");
-        handler
-            .failures
-            .insert(worktree_root.clone(), "remembered".to_owned());
+        handler.failures.insert(
+            worktree_root.clone(),
+            Failure {
+                message: "remembered".to_owned(),
+                started: Instant::now(),
+            },
+        );
         let worktree_path =
             crate::security::SafePath::new(worktree_root.to_str().expect("utf8 path"))
                 .expect("safe path");
@@ -1794,6 +1842,77 @@ mod tests {
         );
         handler.prewarm(&worktree_root);
         assert!(handler.in_flight.is_idle());
+    }
+
+    fn served_status(handler: &GitHandler, root: &Path) -> RepositoryStatus {
+        let safe_path =
+            crate::security::SafePath::new(root.to_str().expect("utf8 path")).expect("safe path");
+        let Response::RepositoryStatus(served) = handler.status(&safe_path, None).expect("status")
+        else {
+            panic!("expected a RepositoryStatus response");
+        };
+        served
+    }
+
+    /// A handler and a repository whose last scan failed, leaving an expired
+    /// status to fall back on, and which has been repaired since: a scan now
+    /// finds it dirty.
+    fn repaired_after_a_failed_scan(temp_dir: &tempfile::TempDir) -> (GitHandler, PathBuf) {
+        let root = init_dirty_repo(temp_dir);
+        let git_config = root.join(".git/config");
+        let intact = std::fs::read_to_string(&git_config).expect("read git config");
+        let cache = zero_cooldown_cache();
+        let (handler, _registry) = make_handler_with_cache(Arc::clone(&cache));
+        cache.set_canonical(&root, status(0), HashMap::new());
+
+        std::fs::write(&git_config, "not a config\n").expect("break git config");
+        let reply = handler
+            .git_status_job(&root, root.clone())
+            .wait_timeout(STATUS_TIMEOUT)
+            .expect("the job finishes")
+            .expect("the last good status is served")
+            .expect("repository found");
+        assert!(reply.status.stale_error, "control: the scan failed");
+        std::fs::write(&git_config, intact).expect("repair git config");
+        // Too old to be served while a scan runs, so a scan's result shows.
+        let age = MAX_IMMEDIATE_STALE_AGE.saturating_add(Duration::from_secs(1));
+        cache.age_entry_for_test(&root, age, age);
+        (handler, root)
+    }
+
+    /// While a failure is remembered its stale status is answered without
+    /// running git again; a change event ends that at once.
+    #[test]
+    fn failure_with_last_good_status_is_answered_from_memory_until_a_change() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let (handler, root) = repaired_after_a_failed_scan(&temp_dir);
+
+        assert!(
+            served_status(&handler, &root).stale_error,
+            "a scan ran although the failure is recent"
+        );
+        handler.revalidate_stale_hit(&root, &root);
+        handler.prewarm(&root);
+        assert!(handler.in_flight.is_idle());
+
+        handler.git_cache.note_change_canonical(&root);
+        let recovered = served_status(&handler, &root);
+        assert!(!recovered.stale_error);
+        assert_eq!(recovered.state, RepositoryState::Dirty);
+    }
+
+    /// The first request after the failure window scans again.
+    #[test]
+    fn recovery_is_noticed_when_the_failure_window_ends() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let (mut handler, root) = repaired_after_a_failed_scan(&temp_dir);
+        let expired = TtlMap::with_ttl(GIT_STATUS_CACHE_CAPACITY, Duration::ZERO);
+        if let Some(failure) = handler.failures.get(&root) {
+            expired.insert(root.clone(), failure);
+        }
+        handler.failures = Arc::new(expired);
+
+        assert!(!served_status(&handler, &root).stale_error);
     }
 
     /// A change noted while a job's scan runs (a checkout while a prompt
