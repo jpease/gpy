@@ -167,12 +167,7 @@ impl Link {
             }
         };
         let budget = Duration::from_millis(timeout_ms.unwrap_or_else(warm_timeout_ms).max(1));
-        let line = format!("{request}\n");
-        if stream.set_write_timeout(Some(budget)).is_err()
-            || stream.write_all(line.as_bytes()).is_err()
-            || stream.shutdown(std::net::Shutdown::Write).is_err()
-            || stream.set_read_timeout(Some(budget)).is_err()
-        {
+        if send_line(&mut stream, &format!("{request}\n"), budget).is_err() {
             return Reply::Late;
         }
         let mut reply = String::new();
@@ -275,6 +270,18 @@ impl Link {
             Connect::Refused => false,
         }
     }
+}
+
+/// Write `line` to the agent and close the sending side, with `budget` for
+/// the write and for each read that follows. Both timeouts are set first:
+/// macOS refuses a socket option (`EINVAL`) once both directions are shut
+/// down, and an agent that replies and closes at once gets there before a
+/// read timeout set after the half-close.
+fn send_line(stream: &mut UnixStream, line: &str, budget: Duration) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(budget))?;
+    stream.set_read_timeout(Some(budget))?;
+    stream.write_all(line.as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)
 }
 
 /// How [`connect_now`] ended.
@@ -402,12 +409,12 @@ fn now_ms() -> u128 {
 mod tests {
     use super::{
         Connect, Link, Reply, connect_now, is_recent, late_window_file, now_ms, now_secs,
-        stamp_name, write_private,
+        send_line, stamp_name, write_private,
     };
     use crate::cache::InstantPromptCache;
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -446,6 +453,28 @@ mod tests {
         ] {
             assert_eq!(is_recent(then, now, span), recent, "{then} {now} {span}");
         }
+    }
+
+    /// An agent that replied and closed before this side got to its read is
+    /// still heard. macOS refuses a socket option once both directions of a
+    /// socket are shut down, which the request's own half-close completes.
+    #[test]
+    fn a_reply_sent_before_the_read_starts_is_still_read() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let (mut client, mut agent) = UnixStream::pair().expect("socket pair");
+        agent.write_all(b"reply\n").expect("the agent replies");
+        agent
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the agent closes its side");
+
+        send_line(&mut client, "request\n", Duration::from_secs(5)).expect("the request is sent");
+
+        let mut reply = String::new();
+        BufReader::new(client)
+            .read_line(&mut reply)
+            .expect("read the reply");
+        assert_eq!(reply, "reply\n");
     }
 
     /// A link to a bound socket under `root`, and its listener.
