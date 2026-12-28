@@ -71,6 +71,7 @@ impl AgentContext {
             watch_registry: Arc::new(crate::watcher::WatchRegistry::new()),
             announce_gate: Arc::new(Mutex::new(())),
             reconcile_pace: Arc::default(),
+            rearm_timers: Arc::default(),
             ci_source: Arc::new(ci::Answers::default()),
         }
     }

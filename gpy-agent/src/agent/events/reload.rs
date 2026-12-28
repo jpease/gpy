@@ -326,6 +326,7 @@ pub(in crate::agent) fn handle_config_reload(
         // one that re-renders, so the render epoch's config never falls
         // behind the one the manager is about to store.
         ctx.instant_cache.adopt_render_config(new_config);
+        ctx.rearm_timers.notify_one();
         if old_config.git.ci_enabled != new_config.git.ci_enabled
             || old_config.git.ci_hosts != new_config.git.ci_hosts
         {
@@ -388,6 +389,7 @@ pub(in crate::agent) fn handle_theme_reload(ctx: &AgentContext, reload: &dyn Fn(
     if !reload() {
         return;
     }
+    ctx.rearm_timers.notify_one();
     // The latest config reload's config, which its manager stores only once
     // that reload returns.
     let config = ctx.instant_cache.render_config(ctx.config_manager.get());

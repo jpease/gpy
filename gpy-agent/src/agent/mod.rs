@@ -118,34 +118,11 @@ async fn run_reconcile_scan<R, F>(
     in_flight.store(false, Ordering::Release);
 }
 
-/// Prune dead clients from `registry` and unregister them from the watcher,
-/// then release repos left without clients for longer than the watcher's
-/// teardown grace and, off this thread, re-arm repos whose directories were
-/// replaced; returns the pruned PIDs. The watcher `Arc` is cloned out of the
-/// slot so the slot lock is not held across watcher calls.
-fn prune_dead_clients(registry: &ClientDirectory, watcher_slot: &SharedWatcherSlot) -> Vec<u32> {
-    let mut pruned_pids = registry.prune_dead_clients();
-
-    let current_watcher = watcher_slot.lock_or_recover().clone();
-    if let Some(watcher) = current_watcher {
-        for pid in &pruned_pids {
-            watcher.unregister_client(*pid);
-        }
-
-        // Snapshot first so the watcher is never called with registry state held.
-        for pid in watcher.client_pids() {
-            if !registry.is_registered(pid) {
-                watcher.unregister_client(pid);
-                if !pruned_pids.contains(&pid) {
-                    pruned_pids.push(pid);
-                }
-            }
-        }
-        watcher.release_idle_repos();
-        // Arming walks the tree, and this runs on the event loop.
-        crate::ipc::handlers::spawn_detached(move || watcher.rearm_replaced_repos());
-    }
-
+/// Prune dead clients from `registry`, then bring the watcher in line on
+/// another thread: every watcher call here may wait for a tree walk that is
+/// arming a repository, and this runs on the event loop.
+fn prune_dead_clients(registry: &Arc<ClientDirectory>, watcher_slot: &SharedWatcherSlot) {
+    let pruned_pids = registry.prune_dead_clients();
     if !pruned_pids.is_empty() {
         debug_log!(
             "agent",
@@ -154,7 +131,30 @@ fn prune_dead_clients(registry: &ClientDirectory, watcher_slot: &SharedWatcherSl
         );
     }
 
-    pruned_pids
+    let current_watcher = watcher_slot.lock_or_recover().clone();
+    if let Some(watcher) = current_watcher {
+        let clients = Arc::clone(registry);
+        crate::ipc::handlers::spawn_detached(move || {
+            release_unregistered_clients(&clients, &watcher);
+            watcher.release_idle_repos();
+            watcher.rearm_replaced_repos();
+        });
+    }
+}
+
+/// Unregister from `watcher` every client `registry` no longer holds: those
+/// just pruned, and those a broadcast dropped. Judged by the registry as it is
+/// now, not by a list of pruned PIDs, one of which may be a new shell's.
+fn release_unregistered_clients(
+    registry: &ClientDirectory,
+    watcher: &crate::watcher::multi_repo::MultiRepoWatcher,
+) {
+    // Snapshot first so the watcher is never called with registry state held.
+    for pid in watcher.client_pids() {
+        if !registry.is_registered(pid) {
+            watcher.unregister_client(pid);
+        }
+    }
 }
 
 /// Stop the repository, theme and config watchers.
@@ -167,6 +167,22 @@ fn stop_watchers(watcher_slot: &SharedWatcherSlot, ctx: &events::AgentContext) {
     }
     ctx.theme_manager.stop_watching();
     ctx.config_manager.stop_watching();
+}
+
+/// How long the clock may sleep before [`handle_clock_tick`] has to look
+/// again; `None` while no prompt shows a clock that repaints.
+fn clock_wait(ctx: &events::AgentContext) -> Option<Duration> {
+    // Not the manager's config: it stores a reload only after the callback
+    // that rings `rearm_timers` has returned.
+    let config = ctx.instant_cache.render_config(ctx.config_manager.get());
+    (config.agent.live_updates && config.segment_enabled("clock"))
+        .then(|| startup::until_next_second(std::time::SystemTime::now()))
+}
+
+/// Whether due CI queries have to be looked for.
+fn ci_polling_on(ctx: &events::AgentContext) -> bool {
+    let config = ctx.instant_cache.render_config(ctx.config_manager.get());
+    config.agent.live_updates && config.git.ci_enabled
 }
 
 /// Ring the clock repaint doorbell if this tick warrants it. Returns the
@@ -185,11 +201,7 @@ fn handle_clock_tick(
     let clock_show_seconds = ctx.theme_manager.get().segments.clock.show_seconds();
     debug_log!("agent", "Clock tick: show_seconds={}", clock_show_seconds);
 
-    let current_minute = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        / 60;
+    let current_minute = startup::current_minute();
     let (should_send, new_minute) =
         startup::clock_signal_decision(clock_show_seconds, current_minute, last_notified_minute);
 
@@ -330,6 +342,7 @@ impl Agent {
             watch_registry,
             announce_gate: Arc::new(Mutex::new(())),
             reconcile_pace: Arc::default(),
+            rearm_timers: Arc::default(),
             ci_source: Arc::new(crate::ci::cli::CliSource::from_env()),
         };
 
@@ -546,10 +559,10 @@ impl Agent {
         let registry_for_clock = Arc::clone(&ctx.registry);
         let registry_for_pruning = Arc::clone(&ctx.registry);
         let watcher_for_pruning = Arc::clone(&watcher);
-        let mut clock_timer = startup::create_clock_timer();
         let mut pruning_timer = startup::create_pruning_timer();
         let mut cache_sweep_timer = startup::create_cache_sweep_timer();
-        let mut ci_timer = startup::create_ci_timer();
+        // The earliest the next look for due CI queries may be.
+        let mut ci_due = tokio::time::Instant::now();
         // Bounded per-PID re-nudge budget; see [`ShellRenudger`].
         #[cfg(unix)]
         let mut shell_renudger = ShellRenudger::default();
@@ -567,12 +580,17 @@ impl Agent {
         let shutdown_tx = server.shutdown_sender();
         let mut server_task = tokio::spawn(async move { server.start().await });
         let mut shutdown_signal = startup::create_shutdown_signal();
-        let mut last_notified_minute = 0_u64;
+        let mut last_notified_minute = startup::current_minute();
 
         loop {
-            // No `if` preconditions on timer arms: `select!` evaluates them once per
-            // entry, so a flag flipped at runtime would not take effect until another
-            // arm fires.
+            // The clock and CI arms sleep only while something needs them. A
+            // reload that changes that rings `rearm_timers`, which ends this
+            // pass, so both are worked out again.
+            let clock_tick = startup::sleep_for(clock_wait(&ctx));
+            let ci_tick = startup::sleep_for(
+                ci_polling_on(&ctx)
+                    .then(|| ci_due.saturating_duration_since(tokio::time::Instant::now())),
+            );
             tokio::select! {
                 joined = &mut server_task => {
                     server_stopped.store(true, Ordering::Release);
@@ -621,15 +639,15 @@ impl Agent {
 
                     return Ok(());
                 }
-                _ = clock_timer.tick() => {
+                () = ctx.rearm_timers.notified() => {}
+                () = clock_tick => {
                     if ctx.config_manager.get().agent.live_updates {
                         last_notified_minute =
                             handle_clock_tick(&ctx, &registry_for_clock, last_notified_minute);
                     }
                 }
                 _ = pruning_timer.tick() => {
-                    let _pruned_pids =
-                        prune_dead_clients(&registry_for_pruning, &watcher_for_pruning);
+                    prune_dead_clients(&registry_for_pruning, &watcher_for_pruning);
 
                     // Re-nudge live tracked shells missing from the registry
                     // (e.g. their circuit breaker was backing off at restart).
@@ -645,7 +663,8 @@ impl Agent {
                     let instant_cache = Arc::clone(&ctx.instant_cache);
                     tokio::task::spawn_blocking(move || instant_cache.sweep_stale_entries());
                 }
-                _ = ci_timer.tick() => {
+                () = ci_tick => {
+                    ci_due = tokio::time::Instant::now() + crate::ci::poller::POLL_TICK;
                     if ctx.config_manager.get().agent.live_updates {
                         ctx.ci_poller().poll_due();
                     }

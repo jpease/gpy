@@ -215,7 +215,7 @@ mod reconcile_scan_tests {
 /// Registry and watcher agree after every prune, even when a broadcast dropped clients from the registry alone.
 mod prune_reconcile_tests {
 
-    use super::super::{Arc, Mutex, PathBuf, prune_dead_clients};
+    use super::super::{Arc, Mutex, PathBuf, prune_dead_clients, release_unregistered_clients};
     use super::super::{ClientDirectory, SharedWatcherSlot, WatcherConfig};
     use crate::watcher::multi_repo::MultiRepoWatcher;
     use std::collections::{BTreeMap, BTreeSet};
@@ -249,7 +249,7 @@ mod prune_reconcile_tests {
         repos: Vec<PathBuf>,
         /// `(cwd, index into repos)`
         cwds: Vec<(PathBuf, usize)>,
-        registry: ClientDirectory,
+        registry: Arc<ClientDirectory>,
         slot: SharedWatcherSlot,
         watcher: Arc<MultiRepoWatcher>,
         _tmp: tempfile::TempDir,
@@ -275,7 +275,7 @@ mod prune_reconcile_tests {
             _tmp: tmp,
             repos,
             cwds,
-            registry: ClientDirectory::with_shell_dir(shell_dir),
+            registry: Arc::new(ClientDirectory::with_shell_dir(shell_dir)),
             slot,
             watcher,
         }
@@ -302,9 +302,8 @@ mod prune_reconcile_tests {
             "watcher still holds it"
         );
 
-        let pruned = prune_dead_clients(&fx.registry, &fx.slot);
+        release_unregistered_clients(&fx.registry, &fx.watcher);
 
-        assert_eq!(pruned, vec![pid], "reconciled pid is reported once");
         assert_eq!(fx.watcher.client_pids(), Vec::<u32>::new());
         assert_eq!(fx.watcher.watched_repo_count(), 0);
         assert_eq!(fx.watcher.watched_roots(), Vec::<std::path::PathBuf>::new());
@@ -323,15 +322,44 @@ mod prune_reconcile_tests {
         fx.watcher.attach_client(dead_pid, &repo).unwrap();
         assert_eq!(fx.watcher.watched_repo_count(), 1);
 
-        let pruned = prune_dead_clients(&fx.registry, &fx.slot);
+        assert_eq!(fx.registry.prune_dead_clients(), vec![dead_pid]);
+        release_unregistered_clients(&fx.registry, &fx.watcher);
 
-        assert_eq!(pruned, vec![dead_pid]);
         assert!(!fx.registry.is_registered(dead_pid));
         assert_eq!(
             fx.watcher.watched_repo_count(),
             0,
             "pruning must also unregister the dead client from the watcher"
         );
+    }
+
+    /// The event loop runs the prune: a repository being armed, which holds
+    /// the watcher's lock for a whole tree walk, must not hold it up. The client
+    /// goes once the walk is done.
+    #[test]
+    fn prune_does_not_wait_for_a_repository_being_armed() {
+        let fx = fixture();
+        let repo = fx.repos.first().expect("repo").clone();
+        // Known to the watcher alone, as after a broadcast dropped it.
+        fx.watcher.attach_client(std::process::id(), &repo).unwrap();
+
+        let arming = fx.watcher.hold_ops_for_test();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let (registry, slot) = (Arc::clone(&fx.registry), Arc::clone(&fx.slot));
+        let pruning = std::thread::spawn(move || {
+            prune_dead_clients(&registry, &slot);
+            let _ = done_tx.send(());
+        });
+        let returned = done.recv_timeout(std::time::Duration::from_secs(5));
+        drop(arming);
+        pruning.join().expect("prune thread");
+
+        assert!(returned.is_ok(), "the prune waited for the arming walk");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while fx.watcher.watched_repo_count() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fx.watcher.watched_repo_count(), 0);
     }
 
     proptest::proptest! {
@@ -389,7 +417,8 @@ mod prune_reconcile_tests {
                     }
                 }
                 if prune || trace.len() == steps.len() {
-                    let _ = prune_dead_clients(&fx.registry, &fx.slot);
+                    let _ = fx.registry.prune_dead_clients();
+                    release_unregistered_clients(&fx.registry, &fx.watcher);
                     let mut registered = fx.registry.clients();
                     registered.sort_unstable();
                     assert_eq!(
@@ -413,7 +442,7 @@ mod prune_reconcile_tests {
 #[cfg(unix)]
 mod clock_tick_tests {
     use super::super::events::AgentContext;
-    use super::super::handle_clock_tick;
+    use super::super::{ci_polling_on, clock_wait, handle_clock_tick};
     use crate::config::Config;
     use crate::config::manager::ConfigManager;
     use crate::ipc::ClientDirectory;
@@ -453,5 +482,50 @@ mod clock_tick_tests {
 
         assert_ne!(carried, 7, "a listed clock advances the minute");
         assert!(rings.load(Ordering::SeqCst) >= 1, "the doorbell rings");
+    }
+
+    /// Nothing wakes the loop for a clock no prompt shows, or for CI while it
+    /// is off; a reload that turns them on is seen before the manager has
+    /// stored it, which is when the loop is woken.
+    #[test]
+    fn timers_run_only_while_something_needs_them() {
+        let mut idle = Config::default();
+        idle.ui.enabled_segments = vec!["directory".to_owned()];
+        let (ctx, _rings) = context_with(idle.clone());
+        assert_eq!(clock_wait(&ctx), None);
+        assert!(!ci_polling_on(&ctx));
+
+        let mut wanted = idle.clone();
+        wanted.ui.enabled_segments = vec!["clock".to_owned(), "git".to_owned()];
+        wanted.git.ci_enabled = true;
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        super::super::events::handle_config_reload(
+            &ctx,
+            &slot,
+            super::super::WatcherConfig::default(),
+            true,
+            &idle,
+            &wanted,
+        )
+        .expect("reload");
+        assert!(clock_wait(&ctx).is_some());
+        assert!(ci_polling_on(&ctx));
+        let rung = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    ctx.rearm_timers.notified(),
+                )
+                .await
+            });
+        assert!(rung.is_ok(), "the reload rings the event loop");
+
+        wanted.agent.live_updates = false;
+        ctx.instant_cache.adopt_render_config(&wanted);
+        assert_eq!(clock_wait(&ctx), None);
+        assert!(!ci_polling_on(&ctx));
     }
 }
