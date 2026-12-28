@@ -162,6 +162,14 @@ pub(crate) fn load_link(top: ChainLink) -> Result<LoadedTheme> {
     load_with(top, OwnName::Listed, &mut Candidates::discover())
 }
 
+/// [`load_link`], with every base file on disk it resolved: also those of a
+/// failed load, the one it failed at included.
+pub(crate) fn load_link_with_bases(top: ChainLink) -> (Result<LoadedTheme>, Vec<PathBuf>) {
+    let mut candidates = Candidates::discover();
+    let loaded = load_with(top, OwnName::Listed, &mut candidates);
+    (loaded, candidates.base_files)
+}
+
 /// Loads the theme file at `path`, falling back to the builtin with its stem
 /// when no file exists. The file is a user theme named after its stem, unless
 /// it lies in a plugin's `themes/` directory, where the plugin rule applies.
@@ -341,6 +349,7 @@ fn read_chain(
             ));
         }
         let base_label = if link.on_disk {
+            candidates.base_files.push(link.path.clone());
             link.path.display().to_string()
         } else {
             format!("builtin theme '{}'", link.name)

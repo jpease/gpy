@@ -26,7 +26,21 @@ struct SourceWatch {
 #[derive(Debug)]
 struct ArmedSource {
     watch: SourceWatch,
+    /// The directory the watch is on; `None` for a file. A file needs none:
+    /// where a watch stays with a replaced file (inotify), its directory's
+    /// watch reports the new one.
+    dir: Option<DirState>,
     spellings: Vec<PathBuf>,
+}
+
+impl ArmedSource {
+    /// Whether another directory is now where the watched one was. A missing
+    /// one does not count: a watch by path still sees it return.
+    fn is_replaced(&self) -> bool {
+        self.dir.is_some()
+            && DirState::read(&self.watch.path)
+                .is_some_and(|now| DirState::moved(self.dir.as_ref(), Some(&now)))
+    }
 }
 
 /// Whether `dir` lies outside `config_root`, as named or once links are
@@ -106,11 +120,24 @@ impl SourceWatches {
     /// nothing is released, so its target is seen to return.
     pub(super) fn follow(&mut self, coordinator: &mut WatchCoordinator, chain: &ThemeChain) {
         let config_root = crate::paths::config_root().ok();
-        self.follow_themes_dir(coordinator, config_root.as_deref());
-        let wanted = wanted_watches(chain, config_root.as_deref());
+        self.follow_below(coordinator, chain, config_root.as_deref());
+    }
+
+    /// [`follow`](Self::follow) with the config root given.
+    fn follow_below(
+        &mut self,
+        coordinator: &mut WatchCoordinator,
+        chain: &ThemeChain,
+        config_root: Option<&Path>,
+    ) {
+        self.follow_themes_dir(coordinator, config_root);
+        let wanted = wanted_watches(chain, config_root);
         if !chain.iter().any(|link| is_dangling(&link.path)) {
             self.release_except(coordinator, &wanted);
         }
+        // Even one not wanted while a link dangles: its target returns there.
+        let replaced = self.release(coordinator, ArmedSource::is_replaced);
+        self.acquire(coordinator, replaced);
         self.acquire(coordinator, wanted);
     }
 
@@ -167,14 +194,25 @@ impl SourceWatches {
 
     /// Release every source watch not in `wanted`.
     fn release_except(&mut self, coordinator: &mut WatchCoordinator, wanted: &[SourceWatch]) {
+        self.release(coordinator, |source| !wanted.contains(&source.watch));
+    }
+
+    /// Release every source watch that `is_stale`; returns what they were.
+    /// All go before any is armed again: two may share one OS watch.
+    fn release(
+        &mut self,
+        coordinator: &mut WatchCoordinator,
+        is_stale: impl Fn(&ArmedSource) -> bool,
+    ) -> Vec<SourceWatch> {
         let released: Vec<ArmedSource> = self
             .sources
-            .extract_if(.., |source| !wanted.contains(&source.watch))
+            .extract_if(.., |source| is_stale(source))
             .collect();
         for stale in &released {
             unwatch(coordinator, &stale.watch.path, stale.watch.target_dir);
             self.unregister_unused(coordinator.registry(), &stale.spellings);
         }
+        released.into_iter().map(|source| source.watch).collect()
     }
 
     /// Register and watch whatever of `wanted` is not armed yet. Registered
@@ -190,12 +228,16 @@ impl SourceWatches {
                     .registry()
                     .register_reload_path(path, ReloadKind::Theme)
             });
+            // Read before arming: a directory replaced in between then
+            // counts as moved, and the next call arms it again.
+            let dir = DirState::read(&source.path);
             if !watch(coordinator, &source.path, source.target_dir) {
                 self.unregister_unused(coordinator.registry(), &spellings);
                 continue;
             }
             self.sources.push(ArmedSource {
                 watch: source,
+                dir,
                 spellings,
             });
         }
@@ -253,6 +295,7 @@ mod tests {
     use super::{SourceWatch, SourceWatches, wanted_watches};
     use crate::theme::overlay::load_path;
     use crate::theme::user_copy::builtin_content;
+    use crate::watcher::dir_identity::DirState;
     use crate::watcher::{ReloadKind, WatchCoordinator};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -273,6 +316,90 @@ mod tests {
             target_dir: false,
             register: Some(named.to_path_buf()),
         }
+    }
+
+    /// Put a new directory at `dir`, as a plugin reinstall does.
+    fn replace_dir(dir: &Path) {
+        std::fs::rename(dir, dir.with_extension("bak")).expect("move the directory aside");
+        std::fs::create_dir_all(dir).expect("create the new directory");
+    }
+
+    /// A source directory replaced at the same path is re-armed on the new
+    /// one: a plugin's `themes`, and a linked theme's target directory, even
+    /// while the link dangles because its target is not back yet.
+    #[test]
+    fn a_replaced_source_directory_is_armed_again() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let base = std::fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+        let config_root = base.join("config/gpy");
+        let themes = base.join("plugin/themes");
+        let target = base.join("target");
+        for dir in [&config_root, &themes, &target] {
+            std::fs::create_dir_all(dir).expect("create dir");
+        }
+        let file = target.join("t.toml");
+        std::fs::write(&file, builtin_content("default").expect("builtin")).expect("write theme");
+        let link = themes.join("mine.toml");
+        std::os::unix::fs::symlink(&file, &link).expect("link theme");
+        let chain = load_path(&link).expect("load theme").chain;
+        let mut coordinator = polling_coordinator();
+        let mut watches = SourceWatches::default();
+        watches.follow_below(&mut coordinator, &chain, Some(&config_root));
+
+        replace_dir(&themes);
+        replace_dir(&target);
+        std::os::unix::fs::symlink(&file, &link).expect("link theme again");
+        watches.follow_below(&mut coordinator, &chain, Some(&config_root));
+
+        for dir in [&themes, &target] {
+            let source = watches
+                .sources
+                .iter()
+                .find(|source| source.watch.path == *dir)
+                .expect("still a source");
+            assert!(
+                !DirState::moved(source.dir.as_ref(), DirState::read(dir).as_ref()),
+                "{} is watched as it was before",
+                dir.display()
+            );
+        }
+        let registry = coordinator.registry();
+        assert_eq!(registry.reload_kind(&themes), Some(ReloadKind::Theme));
+        assert_eq!(registry.reload_kind(&file), Some(ReloadKind::Theme));
+    }
+
+    /// inotify watches stay with the directory they were armed on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn edits_in_a_replaced_plugin_directory_are_reported() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir");
+        let base = std::fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+        let config_root = base.join("config/gpy");
+        let themes = base.join("plugin/themes");
+        let theme = themes.join("mine.toml");
+        let content = builtin_content("default").expect("builtin");
+        std::fs::create_dir_all(&config_root).expect("config root");
+        std::fs::create_dir_all(&themes).expect("themes dir");
+        std::fs::write(&theme, content).expect("write theme");
+        let chain = load_path(&theme).expect("load theme").chain;
+        let (sender, events) = std::sync::mpsc::channel();
+        let mut coordinator = WatchCoordinator::new(
+            Duration::from_millis(50),
+            Box::new(move |event| drop(sender.send(event))),
+            None,
+        )
+        .expect("coordinator");
+        let mut watches = SourceWatches::default();
+        watches.follow_below(&mut coordinator, &chain, Some(&config_root));
+
+        replace_dir(&base.join("plugin"));
+        std::fs::create_dir_all(&themes).expect("new themes dir");
+        std::fs::write(&theme, content).expect("write the new theme");
+        watches.follow_below(&mut coordinator, &chain, Some(&config_root));
+        std::fs::write(&theme, content).expect("edit the new theme");
+
+        let event = events.recv_timeout(Duration::from_secs(10));
+        assert!(event.is_ok(), "the edit was not reported");
     }
 
     /// The polling backend arms each directory on its own and leaves out the

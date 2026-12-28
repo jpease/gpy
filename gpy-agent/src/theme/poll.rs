@@ -3,7 +3,8 @@
 
 use super::ThemeManager;
 use super::manager::{push_unique, resolve_top};
-use super::overlay::{self, ThemeChain};
+use super::overlay::{self, LoadedTheme, ThemeChain};
+use crate::Result;
 use crate::sync_ext::MutexExt;
 use crate::watcher::hot_reload::content_fingerprint;
 use std::ffi::OsStr;
@@ -63,8 +64,9 @@ fn push_toml_files(dir: &Path, inputs: &mut Vec<(PathBuf, Option<u64>)>) {
 }
 
 /// The poll fallback's path source: re-resolves the chain (plugin discovery
-/// plus a full theme load) only when the subject or the resolution inputs
-/// changed since the last tick, not on every tick.
+/// plus a full theme load) only when the subject, the resolution inputs or a
+/// polled file ([`forget`](Self::forget)) changed since the last tick, not on
+/// every tick.
 #[derive(Default)]
 pub(super) struct PollPaths {
     memo: Mutex<Option<(PollSubject, ResolutionInputs, Vec<PathBuf>)>>,
@@ -86,23 +88,41 @@ impl PollPaths {
         drop(memo);
         paths
     }
+
+    /// Resolve again on the next tick. To be called when a polled file
+    /// changed: it may extend another base now, which shows in neither the
+    /// subject nor the inputs if the reload fails.
+    pub(super) fn forget(&self) {
+        *self.memo.lock_or_recover() = None;
+    }
 }
 
 /// The files to fingerprint for `subject`, re-resolving its chain now. A
-/// chain that no longer loads is polled at the file its name resolves to and
-/// at the files of the chain last loaded, so fixing any of them reloads; so is
-/// the file a requested name a fallback stands in for resolves to.
+/// chain that no longer loads is polled at the files it resolves to as far as
+/// it does and at those of the chain last loaded, so fixing any of them
+/// reloads; so is the chain of a requested name a fallback stands in for.
 fn resolve_paths(subject: &PollSubject) -> Vec<PathBuf> {
-    let top = resolve_top(&subject.name);
-    let top_path = top.path.clone();
-    let mut paths = overlay::load_link(top).map_or_else(
-        |_| chain_files(&subject.chain, vec![top_path]),
-        |loaded| chain_files(&loaded.chain, Vec::new()),
+    let (loaded, files) = load_with_files(&subject.name);
+    let mut paths = loaded.map_or_else(
+        |_| chain_files(&subject.chain, files),
+        |theme| chain_files(&theme.chain, Vec::new()),
     );
     if subject.requested != subject.name {
-        push_unique(&mut paths, &resolve_top(&subject.requested).path);
+        for file in load_with_files(&subject.requested).1 {
+            push_unique(&mut paths, &file);
+        }
     }
     paths
+}
+
+/// Load the theme `name` resolves to now, with the files it resolved, the
+/// theme's own path first; a failed load has those up to where it failed.
+fn load_with_files(name: &str) -> (Result<LoadedTheme>, Vec<PathBuf>) {
+    let top = resolve_top(name);
+    let mut files = vec![top.path.clone()];
+    let (loaded, bases) = overlay::load_link_with_bases(top);
+    files.extend(bases);
+    (loaded, files)
 }
 
 /// `paths` plus every file of `chain` on disk and the requested file's path,
