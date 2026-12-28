@@ -59,7 +59,8 @@ enum Commands {
     /// or Fish's prompt. Used by the shell integrations on every prompt. For
     /// Zsh the prompt symbol alone (the transient prompt), for Fish the
     /// transient line, follows after a 0x1F byte. With `--exit`, the shell
-    /// is exiting: unregister it and print nothing.
+    /// is exiting: unregister it and print nothing. With `--final`, only what
+    /// follows the 0x1F byte is drawn.
     #[cfg(unix)]
     #[command(hide = true)]
     Prompt(PromptCmd),

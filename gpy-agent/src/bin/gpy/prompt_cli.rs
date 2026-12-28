@@ -36,6 +36,10 @@ pub(crate) struct PromptCmd {
     /// under `GPY_PROFILE`, to time this process's startup
     #[arg(long)]
     hook_start_us: Option<u64>,
+    /// Fish asks for the transient line of the prompt just submitted: print
+    /// only that, after the 0x1F byte
+    #[arg(long = "final")]
+    final_line: bool,
     /// The shell is exiting: unregister it and print nothing
     #[arg(long)]
     exit: bool,
@@ -82,6 +86,7 @@ pub(crate) fn run(prompt: PromptCmd) -> Result<ExitCode> {
         instance,
         shell_version,
         hook_start_us,
+        final_line,
         exit,
     } = prompt;
     if exit {
@@ -96,6 +101,7 @@ pub(crate) fn run(prompt: PromptCmd) -> Result<ExitCode> {
         cmd,
         instance,
         hook_start_us,
+        final_line,
     };
     let rendered = gpy_agent::prompt::render(shell, args, &shell_version)?;
     let mut out = rendered.prompt;
@@ -145,6 +151,8 @@ mod tests {
             "prompt fish --status 0 --pid 4242 --shell-version 4.0.2",
             "prompt fish --status 1 --pid 4242 --shell-version 4.0.2 --instance a1b2 --cmd 3 \
              --duration-ms 12 --hook-start-us 1765000000123456",
+            "prompt fish --status 0 --pid 4242 --shell-version 4.2.0 --instance a1b2 --cmd 3 \
+             --final",
             "prompt bash --exit --pid 4242",
             "prompt zsh --exit --pid 4242",
             "prompt fish --exit --pid 4242",

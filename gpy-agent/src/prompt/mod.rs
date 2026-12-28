@@ -6,6 +6,7 @@
 
 mod dialect;
 mod entry;
+mod final_line;
 mod language;
 mod link;
 mod phases;
@@ -67,6 +68,9 @@ pub struct PromptArgs {
     /// The shell's epoch-microsecond stamp from just before it ran `gpy`,
     /// read only under `GPY_PROFILE` to time the process's startup.
     pub hook_start_us: Option<u64>,
+    /// The command line was submitted, and the shell wants only what stays in
+    /// scrollback for it: [`Rendered::tail`], with no prompt.
+    pub final_line: bool,
 }
 
 /// The built-in segments `gpy prompt` draws; any other enabled name is a
@@ -135,17 +139,19 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     // The script segments and a theme a plugin provides both ask for the
     // plugins: one read of the manifests answers both.
     let _discovery = crate::plugin::DiscoveryPass::begin();
-    // Plugin discovery reads every manifest: only when a segment needs it.
-    let exports = phases.time("plugins", || {
-        if config
-            .effective_segments()
-            .all(|segment| BUILTIN_SEGMENTS.contains(&segment))
-        {
-            ScriptSegmentExports::default()
-        } else {
-            collect_script_segments(&crate::plugin::discover_plugins(), &config)
-        }
-    });
+    // Off with the clock, what stays is the whole prompt, drawn below.
+    if args.final_line && (config.ui.transient_prompt || !clock_enabled(&config)) {
+        let pid = args.pid;
+        let tail = final_line::tail(dialect, args, &config, &phases);
+        phases.finish(dialect.request_shell(), pid);
+        // The prompt this line replaces has shown them.
+        drop(crate::debug::take_held());
+        return tail.map(|line| Rendered {
+            prompt: String::new(),
+            tail: line,
+        });
+    }
+    let exports = phases.time("plugins", || script_exports(&config));
     let mut session = phases.time("session_open", || {
         session::Session::open(args.pid, &args.instance, enabled)
     });
@@ -230,6 +236,26 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     });
     phases.finish(dialect.request_shell(), render.args.pid);
     Ok(rendered)
+}
+
+/// The enabled script segments. Plugin discovery reads every manifest, so
+/// only when a segment needs it.
+fn script_exports(config: &Config) -> ScriptSegmentExports {
+    if config
+        .effective_segments()
+        .all(|segment| BUILTIN_SEGMENTS.contains(&segment))
+    {
+        ScriptSegmentExports::default()
+    } else {
+        collect_script_segments(&crate::plugin::discover_plugins(), config)
+    }
+}
+
+/// Whether the clock segment is enabled.
+fn clock_enabled(config: &Config) -> bool {
+    config
+        .effective_segments()
+        .any(|segment| segment == "clock")
 }
 
 /// The user's config and whether agent mode is on. A config that fails to
@@ -370,6 +396,25 @@ impl Render<'_> {
         if self.vars.or_nonempty("__gpy_two_line", "0") == "1" {
             out.push('\n');
         }
+        let (symbol, symbol_alone) = self.symbols(&prev_bg);
+        out.push_str(&symbol);
+        let has_clock = clock_enabled(self.config);
+        // What stays in scrollback once the line is submitted: transient on,
+        // the clock time and the symbol; off with the clock, the whole prompt
+        // (the time it was submitted); off without it, nothing to swap in.
+        let tail = match self.dialect {
+            Dialect::Zsh | Dialect::Fish if self.config.ui.transient_prompt => {
+                self.transient_line(&symbol_alone, has_clock)
+            }
+            Dialect::Zsh | Dialect::Fish if has_clock => out.clone(),
+            Dialect::Bash | Dialect::Zsh | Dialect::Fish => String::new(),
+        };
+        Rendered { prompt: out, tail }
+    }
+
+    /// The prompt symbol after a segment on `prev_bg`, with the status icon
+    /// and without it.
+    fn symbols(&self, prev_bg: &str) -> (String, String) {
         let root = self.is_root;
         let character = if root {
             String::new()
@@ -382,7 +427,7 @@ impl Render<'_> {
                     is_last: true,
                     is_first: false,
                 },
-                &prev_bg,
+                prev_bg,
             )
         };
         let prompt_tail = |show_status: bool| {
@@ -394,27 +439,11 @@ impl Render<'_> {
                 show_status,
             )
         };
-        let (symbol, symbol_alone) = if character.is_empty() {
+        if character.is_empty() {
             (prompt_tail(SHOW_STATUS.flag()), prompt_tail(false))
         } else {
             (character.clone(), character)
-        };
-        out.push_str(&symbol);
-        let has_clock = self
-            .config
-            .effective_segments()
-            .any(|segment| segment == "clock");
-        // What stays in scrollback once the line is submitted: transient on,
-        // the clock time and the symbol; off with the clock, the whole prompt
-        // (the time it was submitted); off without it, nothing to swap in.
-        let tail = match self.dialect {
-            Dialect::Zsh | Dialect::Fish if self.config.ui.transient_prompt => {
-                self.transient_line(&symbol_alone, has_clock)
-            }
-            Dialect::Zsh | Dialect::Fish if has_clock => out.clone(),
-            Dialect::Bash | Dialect::Zsh | Dialect::Fish => String::new(),
-        };
-        Rendered { prompt: out, tail }
+        }
     }
 
     /// The transient line: the clock time (when the clock is enabled) and
