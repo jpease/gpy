@@ -33,7 +33,9 @@ pub(crate) fn affects_other_paths(relative: &Path) -> bool {
 ///
 /// - Git collapsed an untracked directory to `dir/`: a cached untracked entry
 ///   is an ancestor of a scanned path, or the scan reports a nested untracked
-///   file.
+///   file the cache does not hold. One it holds was listed by itself in a
+///   full scan, so its directory has files in the index, and only an index
+///   change, which is a full scan, takes them away.
 /// - The scan disagrees with the cache about which scanned paths are staged.
 ///   A worktree edit stages nothing, so either the pathspec cut a staged
 ///   rename in half (git pairs renames across the paths it is given only, and
@@ -61,7 +63,9 @@ pub(super) fn matches_full_scan(
     };
     let nested_untracked = || {
         results.iter().any(|(path, status)| {
-            status.untracked && path.parent().is_some_and(|parent| !parent.is_empty())
+            status.untracked
+                && path.parent().is_some_and(|parent| !parent.is_empty())
+                && !cached.get(path).is_some_and(|known| known.untracked)
         })
     };
     let intent_to_add = || {
@@ -74,6 +78,24 @@ pub(super) fn matches_full_scan(
         && !nested_untracked()
         && !intent_to_add()
         && same_staged_paths(cached, scanned, results, ignore_case)
+}
+
+/// Whether `cached` alone rules an incremental scan of `scanned` out:
+/// [`matches_full_scan`] refuses whatever such a scan reports, so the caller
+/// need not run it. Paths are compared as spelled; one that differs in case
+/// only is left to that check.
+#[must_use]
+pub(super) fn rules_out_incremental(
+    cached: &HashMap<PathBuf, FileStatus>,
+    scanned: &[&Path],
+) -> bool {
+    cached.iter().any(|(path, status)| {
+        status.intent_to_add
+            || (status.untracked
+                && scanned
+                    .iter()
+                    .any(|relative| *relative != path.as_path() && relative.starts_with(path)))
+    })
 }
 
 /// Whether `results` stages exactly the paths under `scanned` that `cached` does.

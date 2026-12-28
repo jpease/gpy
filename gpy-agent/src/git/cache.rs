@@ -10,7 +10,7 @@ use crate::cache::bounded::{
     drop_file_details_to_budget, evict_to_capacity,
 };
 use crate::debug_log;
-use crate::git::incremental::{matches_full_scan, path_starts_with};
+use crate::git::incremental::{matches_full_scan, path_starts_with, rules_out_incremental};
 use crate::git::native::resolve_overall_state;
 use crate::git::{FileStatus, RepositoryStatus, StatusAggregate};
 use crate::sync_ext::MutexExt;
@@ -395,6 +395,26 @@ impl GitStatusCache {
             },
         );
         status
+    }
+
+    /// Whether [`Self::update_paths_canonical`] refuses `scanned` whatever a
+    /// pathspec scan of it reports: the entry is missing, lost its details
+    /// or is stale, or its files alone rule the merge out
+    /// ([`rules_out_incremental`]). The caller then skips that scan.
+    #[must_use]
+    pub fn refuses_incremental_canonical(&self, key: &Path, scanned: &[PathBuf]) -> bool {
+        let entries = self.entries.lock_or_recover();
+        let Some(entry) = entries.get(key) else {
+            return true;
+        };
+        if !entry.files_complete || entry.data.aggregates.stale_error {
+            return true;
+        }
+        let relative_scanned: Vec<&Path> = scanned
+            .iter()
+            .map(|path| path.strip_prefix(key).unwrap_or(path))
+            .collect();
+        rules_out_incremental(&entry.data.files, &relative_scanned)
     }
 
     /// Fold a pathspec-limited scan into the cached file map.

@@ -299,6 +299,85 @@ fn ordinary_file_write_takes_the_incremental_route_in_one_capture_round() {
     );
 }
 
+/// A save of an untracked file the cache lists by itself stays incremental:
+/// git lists it by itself for as long as the index keeps a file in its
+/// directory, and an index change is a full scan anyway. One new to the
+/// cache may sit in a directory git reports whole, and takes the full scan.
+#[test]
+fn a_listed_untracked_file_in_a_subdirectory_is_rescanned_alone() {
+    let (_tmp, repo) = create_temp_repo();
+    fs::create_dir_all(repo.join("src")).expect("src dir");
+    fs::write(repo.join("src/lib.txt"), "lib\n").expect("write lib.txt");
+    commit_all(&repo);
+    let listed = repo.join("src/new.txt");
+    fs::write(&listed, "one\n").expect("write new.txt");
+    let ctx = make_agent_context();
+    let config = Config::default();
+    let backend = CountingGitBackend::new();
+    refresh_repo_status_with(&backend, &ctx, &repo, &config, None);
+
+    fs::write(&listed, "two\n").expect("rewrite new.txt");
+    let refreshed = refresh_repo_status_with(
+        &backend,
+        &ctx,
+        &repo,
+        &config,
+        Some(std::slice::from_ref(&listed)),
+    );
+
+    assert_eq!(
+        (backend.full_count(), backend.pathspec_count()),
+        (1, 1),
+        "the warm-up full scan plus one pathspec scan"
+    );
+    assert_eq!(refreshed.status.map(|status| status.untracked), Some(1));
+
+    let unknown = repo.join("src/other.txt");
+    fs::write(&unknown, "x\n").expect("write other.txt");
+    refresh_repo_status_with(&backend, &ctx, &repo, &config, Some(&[unknown]));
+    assert_eq!(
+        backend.full_count(),
+        2,
+        "a nested untracked file new to the cache takes a full scan"
+    );
+}
+
+/// A refusal the cache decides by itself costs no pathspec scan first: no
+/// entry, a path below an untracked directory git reports whole, and a file
+/// added with `git add -N` anywhere in the repository.
+#[test]
+fn a_refusal_the_cache_decides_costs_no_pathspec_scan() {
+    let (_tmp, repo) = create_temp_repo();
+    let tracked = repo.join("a.txt");
+    fs::write(&tracked, "one\n").expect("write a.txt");
+    commit_all(&repo);
+    let ctx = make_agent_context();
+    let config = Config::default();
+    let backend = CountingGitBackend::new();
+    let scans = || (backend.full_count(), backend.pathspec_count());
+    let refresh = |hint: Option<&[PathBuf]>| {
+        refresh_repo_status_with(&backend, &ctx, &repo, &config, hint);
+    };
+
+    fs::write(&tracked, "two\n").expect("modify a.txt");
+    refresh(Some(std::slice::from_ref(&tracked)));
+    assert_eq!(scans(), (1, 0), "no cache entry");
+
+    let nested = repo.join("fresh/f.txt");
+    fs::create_dir_all(repo.join("fresh")).expect("fresh dir");
+    fs::write(&nested, "x\n").expect("write fresh/f.txt");
+    refresh(None);
+    fs::write(&nested, "y\n").expect("rewrite fresh/f.txt");
+    refresh(Some(&[nested]));
+    assert_eq!(scans(), (3, 0), "a path below a directory reported whole");
+
+    assert!(git_in(&repo, &["add", "-N", "fresh/f.txt"]));
+    refresh(None);
+    fs::write(&tracked, "three\n").expect("modify a.txt again");
+    refresh(Some(&[tracked]));
+    assert_eq!(scans(), (5, 0), "a file added with git add -N");
+}
+
 #[test]
 fn incremental_and_full_scan_share_one_backend() {
     let (_tmp, repo) = create_temp_repo();
@@ -309,6 +388,8 @@ fn incremental_and_full_scan_share_one_backend() {
     let index_path = repo.join(".git/index");
     let forced_hint = vec![index_path];
 
+    // The incremental route is taken only over a cache entry.
+    refresh_repo_status_with(&backend, &ctx, &repo, &config, None);
     refresh_repo_status_with(&backend, &ctx, &repo, &config, Some(&forced_hint));
 
     assert_eq!(
@@ -317,11 +398,7 @@ fn incremental_and_full_scan_share_one_backend() {
         "the incremental call site must share the caller's backend, or a \
          scan counter is blind to it"
     );
-    assert_eq!(
-        backend.full_count(),
-        1,
-        "the incremental attempt fell through to the full scan the event always needed"
-    );
+    assert_eq!(backend.full_count(), 1, "the warm-up scan");
 }
 
 #[test]
