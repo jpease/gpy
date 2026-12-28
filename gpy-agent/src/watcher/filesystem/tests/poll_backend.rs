@@ -476,6 +476,34 @@ fn poll_watch_targets_excludes_gitignored_directories() {
     );
 }
 
+/// A gitignored directory holding a force-added file is polled: the file is
+/// tracked, so its edits change `git status`. An ignored directory below it
+/// that holds none stays out.
+#[test]
+fn poll_watch_targets_keep_an_ignored_directory_holding_a_force_added_file() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    std::fs::write(repo.join(".gitignore"), b"dist/\n").expect("write .gitignore");
+    let dist = repo.join("dist");
+    std::fs::create_dir_all(dist.join("assets")).expect("dist dirs");
+    let forced = dist.join("index.js");
+    std::fs::write(&forced, b"x").expect("write force-added file");
+    std::fs::write(dist.join("assets").join("app.js"), b"x").expect("write ignored file");
+    let listed = forced.clone();
+    let registry = test_registry_with_ls_files(true, HashSet::new(), move |_| vec![listed.clone()]);
+
+    let targets = poll_watch_targets(&repo, &registry);
+
+    assert!(
+        targets.contains(&dist),
+        "the directory of a force-added file must be a watch target, got: {targets:?}"
+    );
+    assert!(
+        !targets.contains(&dist.join("assets")),
+        "an ignored directory without one must not be, got: {targets:?}"
+    );
+}
+
 /// A `.gitignore` rule (e.g. `heads/`) never prunes anything under `.git`.
 #[test]
 fn poll_watch_targets_never_prunes_inside_git_dir() {

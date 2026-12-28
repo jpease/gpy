@@ -8,7 +8,7 @@ use super::attribution::{is_directory_create, is_in_git_dir, is_poll_directory_m
 use super::ignore::force_added::prime_force_added;
 use super::meta_poll::MetadataPoller;
 use super::queue::EventSender;
-use super::{FileSystemWatcher, path_is_gitignored};
+use super::{FileSystemWatcher, holds_force_added, path_is_gitignored};
 use crate::sync_ext::MutexExt;
 use crate::{Error, Result};
 use notify::event::{EventKind, RemoveKind};
@@ -661,7 +661,9 @@ pub(super) fn poll_targets_from(
 /// or the same subtrees below a `root` that is itself a git directory), or a
 /// gitignored path outside `.git` (ignore rules never apply inside it). A
 /// registered reload path is never skipped for being ignored: its changes
-/// reload the config or theme whatever git makes of them.
+/// reload the config or theme whatever git makes of them. Neither is an
+/// ignored directory with a force-added file below it, whose edits change
+/// `git status`.
 pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry>) -> bool {
     if is_git_noise_path(path) {
         return true;
@@ -673,6 +675,7 @@ pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry
     !is_in_git_dir(path)
         && registry.reload_kind(path).is_none()
         && path_is_gitignored(root, path, registry)
+        && !holds_force_added(root, path, registry)
 }
 
 /// Keep the poll expansion in step with the tree: `PollWatcher` scans one

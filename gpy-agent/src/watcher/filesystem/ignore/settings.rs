@@ -39,6 +39,10 @@ pub(in crate::watcher::filesystem) trait SettingsListener:
 {
     /// The settings of `repo_root` changed.
     fn settings_changed(self: Arc<Self>, repo_root: &Path);
+
+    /// A listing of `repo_root`'s force-added files differs from the one
+    /// before it; told on the thread that listed them, with no lock held.
+    fn force_added_changed(self: Arc<Self>, repo_root: &Path);
 }
 
 /// The listeners of one registry; a watcher's entry dies with the watcher.
@@ -234,14 +238,7 @@ fn resolve_ignore_settings(
         };
         if changed {
             ignore.rules_changed();
-            // Upgraded under the lock, called outside it.
-            let listeners: Vec<Arc<dyn SettingsListener>> = ignore
-                .settings_listeners
-                .lock_or_recover()
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect();
-            for listener in listeners {
+            for listener in ignore.listeners() {
                 listener.settings_changed(repo_root);
             }
         }

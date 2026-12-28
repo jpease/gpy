@@ -75,6 +75,48 @@ fn poll_backend_arms_a_directory_that_stops_being_ignored() {
     );
 }
 
+/// A file force-added after arming gets its ignored directory polled: it is
+/// tracked from then on, so its edits change `git status`.
+#[test]
+fn poll_backend_arms_an_ignored_directory_once_a_file_in_it_is_force_added() {
+    let poll = PollRepo::forced_poll(POLL_INTERVAL);
+    git_init(&poll.root);
+    let out = poll.root.join("out");
+    let file = out.join("f");
+    std::fs::create_dir_all(&out).expect("create out");
+    std::fs::write(&file, b"0\n").expect("write out/f");
+    std::fs::write(poll.root.join(".gitignore"), "out/\n").expect("write .gitignore");
+    git_in(&poll.root, &["add", ".gitignore"]);
+    git_in(&poll.root, &["commit", "-q", "-m", "ignore out"]);
+    poll.watcher.watch(&poll.root).expect("watch repo");
+    let pruned = !armed_dirs(&poll.watcher).contains(&out);
+
+    // Staged again with new content each round: the poller sees an index
+    // write only once it differs from the one it last saw.
+    let mut round = 0_u32;
+    let armed = wait_until(REBUILD_BUDGET, || {
+        round = round.saturating_add(1);
+        std::fs::write(&file, format!("{round}\n")).expect("rewrite out/f");
+        git_in(&poll.root, &["add", "-f", "out/f"]);
+        wait_until(Duration::from_millis(500), || {
+            armed_dirs(&poll.watcher).contains(&out)
+        })
+    });
+    let delivered = wait_until(REBUILD_BUDGET, || {
+        let mut handle = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .expect("open out/f");
+        std::io::Write::write_all(&mut handle, b"edit\n").expect("append");
+        drop(handle);
+        wait_for_git_event_for(&poll.events, &file, Duration::from_millis(500))
+    });
+
+    assert!(pruned, "an ignored directory is not armed");
+    assert!(armed, "the directory of a force-added file must be armed");
+    assert!(delivered, "an edit to the force-added file must arrive");
+}
+
 /// A directory added to `.gitignore` after arming is no longer polled.
 #[test]
 fn poll_backend_releases_a_directory_that_becomes_ignored() {

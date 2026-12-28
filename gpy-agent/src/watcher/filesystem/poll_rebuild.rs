@@ -8,6 +8,8 @@
 
 use super::attribution::is_ignore_file;
 use super::backend::{PollRebuild, WatcherBackend, poll_targets_from};
+use super::ignore::Lookup;
+use super::ignore::force_added::force_added_set;
 use super::ignore::settings::SettingsListener;
 use super::submodule_links::refresh_with_owners;
 use crate::sync_ext::MutexExt;
@@ -67,6 +69,24 @@ impl PollRebuilder {
                     || (is_exclude && self.registry.ignore().info_exclude(&root) == *file)
                 {
                     self.request(&root);
+                }
+            }
+        }
+    }
+
+    /// List the force-added files of every polled root whose index is among
+    /// the paths of `event`, in the background. An ignored directory is
+    /// armed for the force-added files in it, and nothing else looks at the
+    /// set until an event for an ignored file does, which an unarmed
+    /// directory never sends. A set that changed comes back through
+    /// [`SettingsListener::force_added_changed`].
+    pub(super) fn index_changed(&self, event: &Event) {
+        let is_index = |path: &&PathBuf| path.file_name() == Some(OsStr::new("index"));
+        for file in event.paths.iter().filter(is_index) {
+            let roots = self.backend.lock_or_recover().recursive_roots();
+            for root in roots {
+                if self.registry.ignore().index(&root) == *file {
+                    drop(force_added_set(&root, &self.registry, Lookup::NoWait));
                 }
             }
         }
@@ -170,6 +190,12 @@ impl SettingsListener for PollRebuilder {
     /// A changed excludes file or case setting changes which directories of
     /// `repo_root` are ignored.
     fn settings_changed(self: Arc<Self>, repo_root: &Path) {
+        self.request(repo_root);
+    }
+
+    /// A file force-added or no longer tracked changes which ignored
+    /// directories of `repo_root` hold one.
+    fn force_added_changed(self: Arc<Self>, repo_root: &Path) {
         self.request(repo_root);
     }
 }

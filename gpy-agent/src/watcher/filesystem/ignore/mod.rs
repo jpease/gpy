@@ -259,6 +259,20 @@ impl IgnoreCaches {
         self.repo_git_paths(repo_root).info_exclude
     }
 
+    /// The index file of the repository at `repo_root`.
+    pub(super) fn index(&self, repo_root: &Path) -> PathBuf {
+        self.repo_git_paths(repo_root).index
+    }
+
+    /// The live listeners, for a caller that holds no lock when it calls them.
+    fn listeners(&self) -> Vec<Arc<dyn settings::SettingsListener>> {
+        self.settings_listeners
+            .lock_or_recover()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+
     /// The ignore file `file` compiled with patterns relative to `root`,
     /// folding case if `ignore_case`; `None` when it is absent or empty. File
     /// I/O runs with no lock held.
@@ -599,6 +613,21 @@ pub(super) fn path_is_gitignored(
     registry: &Arc<WatchRegistry>,
 ) -> bool {
     gitignore_verdict(repo_root, path, registry, Lookup::Wait, None)
+}
+
+/// Whether a force-added file lies below the ignored directory `dir` of
+/// `repo_root`. Its edits change `git status`, so the poll backend arms the
+/// directory like any other; the events of the ignored files beside it are
+/// still judged one by one. Waits for the first listing, as an arming walk
+/// may.
+pub(super) fn holds_force_added(
+    repo_root: &Path,
+    dir: &Path,
+    registry: &Arc<WatchRegistry>,
+) -> bool {
+    force_added_set(repo_root, registry, Lookup::Wait)
+        .iter()
+        .any(|file| file.starts_with(dir))
 }
 
 /// Whether `path` under `repo_root` is gitignored and not force-added.

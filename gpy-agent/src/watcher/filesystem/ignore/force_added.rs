@@ -269,6 +269,7 @@ fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSe
     cached.rules_generation = rules_generation;
     let waiting = std::mem::take(&mut cached.waiting);
     let previous = Arc::clone(&cached.files);
+    let relisted = cached.populated;
     let landed = listed.is_some();
     if let Some(files) = listed {
         cached.files = Arc::new(files.into_iter().collect());
@@ -290,6 +291,12 @@ fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSe
     drop(cache);
     if landed {
         waiting.deliver(repo_root, registry, &previous, &files, raced);
+        // Not for a first listing: an arming walk runs it before it looks.
+        if relisted && *previous != *files {
+            for listener in ignore.listeners() {
+                listener.force_added_changed(repo_root);
+            }
+        }
     }
     files
 }
