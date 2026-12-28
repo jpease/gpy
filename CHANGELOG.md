@@ -113,6 +113,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A superproject's prompt also refreshes after a ref-only change in a submodule of a submodule that keeps its own `.git` directory, and in one made with `--separate-git-dir` or checked out as a linked worktree while a shell is open in it (#350).
 - A repository made with `--separate-git-dir` pointing at a directory itself named `.git` now refreshes its prompt after a ref-only change such as `git reset --soft` (#358).
 - A version tool, git command or script that hits its time limit no longer leaves processes it started running (#351). Ctrl-C during `gpy doctor`, `gpy uninstall` or `gpy-agent oneshot` now ends the programs they started too.
+- macOS: `gpy prompt` no longer drops an agent reply that arrived before it began to read (#365). Under load this could leave the git segment out for one prompt, or make a healthy agent look dead and start `gpy-agent start` again.
+- `gpy uninstall` no longer deletes your configuration when it lives in `~/.local/share/gpy` (`XDG_CONFIG_HOME=~/.local/share`) and `--purge-config` was not given (#365).
+- mise: a tool shows its version within a minute of `mise trust` or `mise install`; it used to stay without one for up to `language.cache_ttl_hours` (#365).
+- The git segment no longer keeps an old status in a repository you return to after about a thousand other directories were visited (#365).
+- `agent.enabled = false` holds when another value in `config.toml` is invalid; prompts used to start and supervise the agent again (#365).
+- `gpy setup --shell bash` no longer removes the `gpy` completion of a zsh whose startup file it cannot see, such as one under a `ZDOTDIR` only zsh sets, and the reverse (#365).
+- On network mounts and with `GPY_WATCH_FORCE_POLL`, an edit to a file added with `git add -f` inside an ignored directory updates the prompt (#365).
+- A language's version no longer drops out of the prompt for a moment when its lockfile changes while the version is being read (#365).
+- Bash 4 and later: each prompt is about 2 ms faster, because the hook no longer forks to find `gpy` (#365).
+- The agent runs one `git status`, not two, when you save a file in a subdirectory that git does not track yet, and reads the index once per burst of ignored-file events, not once per file a build writes (#365).
 
 ## [0.16.1] - 2026-12-22
 
