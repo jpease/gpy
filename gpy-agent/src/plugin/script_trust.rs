@@ -2,8 +2,9 @@
 //!
 //! Discovery applies the same ownership, mode and ACL checks to every plugin,
 //! and plugins under one root share every directory above it. A [`TrustMemo`]
-//! lives for one pass (one discovery, one manifest load or one script
-//! resolution) and remembers which canonical paths passed which check, so each
+//! lives for one pass (one discovery, one manifest load, one export of the
+//! enabled script segments or one script resolution) and remembers which
+//! canonical paths passed which check, so each
 //! is inspected once per pass. Only complete walks are remembered: a script is
 //! trusted through the whole chain from it up to `/`, so the paths a walk
 //! passes are kept only when the walk reaches `/` without a failure. A path
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 /// What one pass over the script trust checks has established so far.
 #[derive(Default)]
-pub(super) struct TrustMemo {
+pub(crate) struct TrustMemo {
     /// The plugin root resolved last. A pass finishes one plugin before the
     /// next, so one slot serves every lookup for a plugin.
     root: Option<ResolvedRoot>,
@@ -57,6 +58,15 @@ impl TrustMemo {
         };
         let entered = self.root.insert(resolved);
         Ok((entered.canonical.as_path(), &mut self.passed))
+    }
+
+    /// The canonical form of `root`, as [`Self::for_root`] resolves it.
+    ///
+    /// # Errors
+    /// Returns an error naming `root` if it cannot be resolved.
+    #[cfg(unix)]
+    pub(crate) fn canonical_root(&mut self, root: &Path) -> Result<&Path> {
+        self.for_root(root).map(|(canonical, _checks)| canonical)
     }
 }
 

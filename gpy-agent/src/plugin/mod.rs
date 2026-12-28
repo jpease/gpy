@@ -22,6 +22,8 @@ pub use manifest::{
     CompatibilityConstraints, EntryType, GpyVersion, PluginApiVersion, PluginId, PluginManifest,
     SegmentName, SegmentTokenCollision, first_token_collision,
 };
+#[cfg(unix)]
+pub(crate) use registry::DiscoveryPass;
 pub(crate) use registry::candidate_dirs;
 pub use registry::{
     DiscoveredPlugin, PluginDiagnostic, PluginDiscovery, PluginSource, bundled_plugins_dir,
@@ -33,6 +35,8 @@ pub use script::{
     VariantColorPart, VariantName, VariantStyleKey, check_owned_and_not_shared,
     script_segment_manifest_path,
 };
+#[cfg(unix)]
+pub(crate) use script_trust::TrustMemo;
 pub use settings::{SettingDecl, SettingKey, SettingValue};
 
 /// Segments provided by the plugins `gpy setup` installs under the bundled

@@ -6,7 +6,7 @@
 //! exactly the names the prompt values use.
 
 use super::shell_colors::ShellColors;
-use super::values::{Assignments, builtin_value_names, set};
+use super::values::{Assignments, is_builtin_value_name, set};
 use crate::debug_log;
 use crate::formatter::separator::Glyphs;
 use crate::plugin::{SegmentName, VariantColorPart};
@@ -240,7 +240,7 @@ impl<'a> Claims<'a> {
     ) -> Result<(), PluginVariableCollision> {
         if let Some(variable) = variables
             .iter()
-            .find(|variable| builtin_value_names().contains(&variable.name))
+            .find(|variable| is_builtin_value_name(&variable.name))
         {
             return Err(PluginVariableCollision {
                 variable: variable.name.clone(),

@@ -132,6 +132,9 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     let _held = crate::debug::hold_stderr();
     let phases = Phases::begin(args.hook_start_us);
     let (config, enabled) = phases.time("config_load", || load_config_and_switch(true));
+    // The script segments and a theme a plugin provides both ask for the
+    // plugins: one read of the manifests answers both.
+    let _discovery = crate::plugin::DiscoveryPass::begin();
     // Plugin discovery reads every manifest: only when a segment needs it.
     let exports = phases.time("plugins", || {
         if config

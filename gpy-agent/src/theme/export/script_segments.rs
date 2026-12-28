@@ -7,7 +7,7 @@ use crate::config::plugin_segments::{self, PluginSegmentConfig};
 use crate::debug_log;
 use crate::plugin::{
     BuiltinSegment, DiscoveredPlugin, EntryType, InputName, PluginDiscovery, ScriptSegmentManifest,
-    SegmentName, check_owned_and_not_shared,
+    SegmentName, TrustMemo, check_owned_and_not_shared,
 };
 use crate::{Error, Result};
 use std::collections::HashSet;
@@ -80,6 +80,8 @@ impl Default for ScriptSegmentExports {
 /// order. Built-in names, names that are not script segments and repeated
 /// tokens are skipped; a segment that fails containment, the ownership check
 /// or its `[plugin.<segment>]` overrides is skipped with a debug log line.
+/// The trust checks of the whole export are one pass: a directory the
+/// segments share (every one above the plugin roots) is inspected once.
 #[must_use]
 pub(crate) fn collect_script_segments(
     discovery: &PluginDiscovery,
@@ -87,6 +89,7 @@ pub(crate) fn collect_script_segments(
 ) -> ScriptSegmentExports {
     let mut tokens = HashSet::new();
     let mut segments = Vec::new();
+    let mut trust = TrustMemo::default();
     for raw_name in &config.ui.enabled_segments {
         let Ok(name) = SegmentName::new(raw_name) else {
             continue;
@@ -98,7 +101,13 @@ pub(crate) fn collect_script_segments(
         let Some((plugin, manifest)) = find_script_segment(discovery, &name) else {
             continue;
         };
-        match export_segment(plugin, &name, manifest, config.plugin.get(&name)) {
+        match export_segment(
+            plugin,
+            &name,
+            manifest,
+            config.plugin.get(&name),
+            &mut trust,
+        ) {
             Ok(segment) => segments.push(segment),
             Err(e) => debug_log!("theme", "Skipped script segment {name}: {e}"),
         }
@@ -132,32 +141,29 @@ fn path_text(path: PathBuf) -> Result<String> {
 }
 
 /// Resolve one segment. Containment and ownership are checked again here, not
-/// only at discovery: the files may have changed since.
+/// only at discovery: the files may have changed since. `trust` is the
+/// export's pass over those checks.
 fn export_segment(
     plugin: &DiscoveredPlugin,
     name: &SegmentName,
     manifest: &ScriptSegmentManifest,
     overrides: Option<&PluginSegmentConfig>,
+    trust: &mut TrustMemo,
 ) -> Result<ScriptSegmentExport> {
     let root = plugin
         .root
         .as_deref()
         .ok_or_else(|| Error::invalid("the plugin has no root directory"))?;
-    let command = path_text(manifest.command.resolve(root)?)?;
+    let command = path_text(manifest.command.resolve_with(root, trust)?)?;
     let require_command = manifest
         .require_command
         .as_ref()
-        .map(|script| script.resolve(root).and_then(path_text))
+        .map(|script| script.resolve_with(root, trust).and_then(path_text))
         .transpose()?
         .unwrap_or_default();
-    // `resolve` checked that the scripts' canonical paths, which start with
-    // this one, are UTF-8 without control characters.
-    let canonical_root = path_text(root.canonicalize().map_err(|e| {
-        Error::invalid(format!(
-            "cannot resolve plugin root '{}': {e}",
-            root.to_string_lossy().escape_debug()
-        ))
-    })?)?;
+    // Resolving the scripts checked that their canonical paths, which start
+    // with this one, are UTF-8 without control characters.
+    let canonical_root = path_text(trust.canonical_root(root)?.to_path_buf())?;
     let resolved = plugin_segments::resolve(name, manifest, overrides)?;
     let opts: Vec<String> = resolved
         .settings
