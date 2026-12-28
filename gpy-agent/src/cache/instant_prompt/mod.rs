@@ -24,7 +24,7 @@ use crate::cache::bounded::{
 use crate::ci::board::CiBoard;
 use crate::config::Config;
 use crate::debug_log;
-use crate::formatter::{Formatter, PromptDialect, PromptFormatter, RenderContext, SegmentPosition};
+use crate::formatter::{PromptDialect, PromptFormatter, RenderContext, SegmentPosition};
 use crate::git::RepositoryStatus;
 use crate::ipc::Response;
 use crate::shell::Shell;
@@ -414,7 +414,7 @@ impl InstantPromptCache {
             None,
             |position, prev_bg_color| {
                 let ctx = render_context(config, theme, palette, position, prev_bg_color);
-                render_all_dialects(&response, &ctx)
+                Ok(render_all_dialects(&response, &ctx))
             },
         )?;
         Ok(bg_changed || variants_changed)
@@ -761,19 +761,9 @@ fn render_context<'a>(
         .with_prev_colors(None, prev_bg)
 }
 
-/// Render `response` in `ctx` once per [`PromptDialect`].
-/// # Errors
-/// Returns an error if prompt rendering fails.
-fn render_all_dialects(response: &Response, ctx: &RenderContext<'_>) -> Result<DialectPrompts> {
-    PromptDialect::ALL
-        .iter()
-        .map(|&dialect| {
-            Ok((
-                dialect,
-                PromptFormatter::new(dialect).render(response, ctx)?,
-            ))
-        })
-        .collect()
+/// Render `response` in `ctx` for every [`PromptDialect`].
+fn render_all_dialects(response: &Response, ctx: &RenderContext<'_>) -> DialectPrompts {
+    PromptFormatter::render_each_dialect(response, ctx)
 }
 
 #[cfg(test)]

@@ -13,7 +13,20 @@ use crate::formatter::language_resolver::{LanguageResolver, drawn_languages};
 use crate::formatter::status_resolver::StatusResolver;
 use crate::formatter::{Formatter, IsFirst, IsLast, PromptDialect, RenderContext, SegmentPosition};
 use crate::ipc::{LanguageInfo, Response};
-use crate::template::VariableResolver;
+use crate::template::{Span, VariableResolver};
+
+/// A segment's template output before any shell's escaping: the styled spans
+/// of each pill, in order (the language segment draws one per language).
+/// Evaluating a template reads no dialect, so one evaluation serves them all.
+#[derive(Debug)]
+struct Evaluated(Vec<Vec<Span>>);
+
+impl Evaluated {
+    /// The segment's text as `dialect` spells it, each pill encoded by itself.
+    fn encode(&self, dialect: PromptDialect) -> String {
+        self.0.iter().map(|pill| dialect.encode(pill)).collect()
+    }
+}
 
 /// Format responses as ANSI-rendered prompt segments in one [`PromptDialect`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,58 +46,72 @@ impl PromptFormatter {
     /// with: no `format`, a template error (warned), or a response that is
     /// no segment.
     pub(crate) fn try_render(self, response: &Response, ctx: &RenderContext<'_>) -> Option<String> {
-        let dialect = self.dialect;
+        Self::evaluate(response, ctx).map(|segment| segment.encode(self.dialect))
+    }
+
+    /// `response`'s segment in every dialect, from one evaluation of its
+    /// template; empty where there is nothing to render it with, as
+    /// [`Formatter::render`] gives it.
+    pub(crate) fn render_each_dialect(
+        response: &Response,
+        ctx: &RenderContext<'_>,
+    ) -> Vec<(PromptDialect, String)> {
+        let evaluated = Self::evaluate(response, ctx);
+        PromptDialect::ALL
+            .iter()
+            .map(|&dialect| {
+                let text = evaluated
+                    .as_ref()
+                    .map_or_else(String::new, |segment| segment.encode(dialect));
+                (dialect, text)
+            })
+            .collect()
+    }
+
+    /// [`Self::try_render`] up to the encoding.
+    fn evaluate(response: &Response, ctx: &RenderContext<'_>) -> Option<Evaluated> {
         let segments = &ctx.theme.segments;
         let (config, theme, pos) = (ctx.config, ctx.theme, ctx.position);
         match response {
-            Response::RepositoryStatus(repo) => render_resolved(
-                "git segment",
-                segments.git.format.as_deref(),
-                ctx,
-                dialect,
-                || {
+            Response::RepositoryStatus(repo) => {
+                render_resolved("git segment", segments.git.format.as_deref(), ctx, || {
                     let state = crate::theme::GitState::from_status(repo);
                     GitResolver::new(repo, state, config, theme, pos).with_ci(ctx.ci)
-                },
-            ),
+                })
+            }
             Response::Language { languages } => render_segment(
                 "language segment",
                 segments.language.format.as_deref(),
-                |f| render_languages_via_template(languages, ctx, dialect, f),
+                |f| render_languages_via_template(languages, ctx, f),
             ),
             Response::Directory { cwd, read_only } => render_resolved(
                 "directory segment",
                 segments.directory.format.as_deref(),
                 ctx,
-                dialect,
                 || DirectoryResolver::new(cwd, *read_only, ctx.directory, config, theme, pos),
             ),
             Response::Clock { shell } => render_resolved(
                 "clock segment",
                 segments.clock.format.as_deref(),
                 ctx,
-                dialect,
                 || ClockResolver::new(*shell, config, theme, pos),
             ),
             Response::Duration { duration_ms } => render_resolved(
                 "duration segment",
                 segments.duration.format.as_deref(),
                 ctx,
-                dialect,
                 || DurationResolver::new(*duration_ms, config, theme, pos),
             ),
             Response::Character { success } => render_resolved(
                 "character segment",
                 segments.character.format.as_deref(),
                 ctx,
-                dialect,
                 || CharacterResolver::new(*success, config, theme, pos),
             ),
             Response::ExitStatus { success } => render_resolved(
                 "status segment",
                 segments.status.format.as_deref(),
                 ctx,
-                dialect,
                 || StatusResolver::new(*success, config, theme, pos),
             ),
             // The reply is printed verbatim into the prompt, so protocol JSON must never reach it.
@@ -109,22 +136,20 @@ fn render_resolved<R: VariableResolver>(
     component: &str,
     format: Option<&str>,
     ctx: &RenderContext<'_>,
-    dialect: PromptDialect,
     resolver: impl FnOnce() -> R,
-) -> Option<String> {
+) -> Option<Evaluated> {
     render_segment(component, format, |f| {
-        render_via_template(&resolver(), ctx, dialect, f)
+        render_via_template(&resolver(), ctx, f).map(|spans| Evaluated(vec![spans]))
     })
 }
 
-/// Render `resolver` with `format`, inheriting `ctx`'s prev colors and palette, and encode.
+/// Render `resolver` with `format`, inheriting `ctx`'s prev colors and palette.
 fn render_via_template(
     resolver: &dyn VariableResolver,
     ctx: &RenderContext<'_>,
-    dialect: PromptDialect,
     format: &str,
-) -> crate::template::Result<String> {
-    render_with_prev_bg(resolver, ctx, ctx.prev_bg.clone(), dialect, format)
+) -> crate::template::Result<Vec<Span>> {
+    render_with_prev_bg(resolver, ctx, ctx.prev_bg.clone(), format)
 }
 
 /// [`render_via_template`] with `prev_bg` overriding `ctx`'s previous background.
@@ -132,21 +157,19 @@ fn render_with_prev_bg(
     resolver: &dyn VariableResolver,
     ctx: &RenderContext<'_>,
     prev_bg: Option<crate::template::Color>,
-    dialect: PromptDialect,
     format: &str,
-) -> crate::template::Result<String> {
+) -> crate::template::Result<Vec<Span>> {
     use crate::template::{EvalContext, render};
 
     let template_ctx = EvalContext::new(resolver)
         .with_prev_colors(ctx.prev_fg.clone(), prev_bg)
         .with_palette(ctx.palette.clone());
-    let spans = render(format, &template_ctx)?;
-    Ok(dialect.encode(&spans))
+    render(format, &template_ctx)
 }
 
 /// Downgrade a template error to no segment (never break the live prompt),
 /// surfacing it via [`crate::debug::warn_fallback`] for `gpy doctor`.
-fn render_or_warn(component: &str, result: crate::template::Result<String>) -> Option<String> {
+fn render_or_warn<T>(component: &str, result: crate::template::Result<T>) -> Option<T> {
     match result {
         Ok(rendered) => Some(rendered),
         Err(error) => {
@@ -158,11 +181,11 @@ fn render_or_warn(component: &str, result: crate::template::Result<String>) -> O
 
 /// No format → `None`; template error → `None` + `warn_fallback`; a
 /// template that rendered, to nothing included → its text.
-fn render_segment(
+fn render_segment<T>(
     component: &str,
     format: Option<&str>,
-    build: impl FnOnce(&str) -> crate::template::Result<String>,
-) -> Option<String> {
+    build: impl FnOnce(&str) -> crate::template::Result<T>,
+) -> Option<T> {
     render_or_warn(component, build(format?))
 }
 
@@ -173,9 +196,8 @@ fn render_segment(
 fn render_languages_via_template(
     languages: &[LanguageInfo],
     ctx: &RenderContext<'_>,
-    dialect: PromptDialect,
     format: &str,
-) -> crate::template::Result<String> {
+) -> crate::template::Result<Evaluated> {
     let (drawn, failure) = drawn_languages(ctx.config, ctx.theme, &ctx.palette, languages);
     if let Some(error) = failure {
         if drawn.is_empty() {
@@ -187,18 +209,17 @@ fn render_languages_via_template(
             &error,
         );
     }
-    render_language_pills(&drawn, ctx, dialect, format)
+    render_language_pills(&drawn, ctx, format)
 }
 
-/// Render each language independently and concatenate.
+/// Render each language independently, one pill each.
 fn render_language_pills(
     selected: &[&LanguageInfo],
     ctx: &RenderContext<'_>,
-    dialect: PromptDialect,
     format: &str,
-) -> crate::template::Result<String> {
+) -> crate::template::Result<Evaluated> {
     let last_index = selected.len().saturating_sub(1);
-    let mut output = String::with_capacity(160);
+    let mut pills = Vec::with_capacity(selected.len());
     // Pill N's `prev_bg` is pill N-1's background (its language color).
     let mut prev_bg = ctx.prev_bg.clone();
     for (index, lang) in selected.iter().enumerate() {
@@ -216,18 +237,17 @@ fn render_language_pills(
             },
         );
         let resolver = LanguageResolver::new(lang, ctx.config, ctx.theme, pill_position);
-        output.push_str(&render_with_prev_bg(
+        pills.push(render_with_prev_bg(
             &resolver,
             ctx,
             prev_bg.clone(),
-            dialect,
             format,
         )?);
         if let Ok(color) = crate::template::parse_color(lang.color.as_str()) {
             prev_bg = Some(color);
         }
     }
-    Ok(output)
+    Ok(Evaluated(pills))
 }
 
 #[cfg(test)]
