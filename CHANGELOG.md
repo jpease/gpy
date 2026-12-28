@@ -124,6 +124,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bash 4 and later: each prompt is about 2 ms faster, because the hook no longer forks to find `gpy` (#365).
 - The agent runs one `git status`, not two, when you save a file in a subdirectory that git does not track yet, and reads the index once per burst of ignored-file events, not once per file a build writes (#365).
 - The agent no longer grows with every project you visit (#371). It kept the compiled `.gitignore` files of repositories no shell is in any more, and, with `language.detection_mode` set to `content` or `hybrid`, matching state from its language scans.
+- Files such as `index.lock` in a git directory not named `.git` (`--separate-git-dir`, a bare `proj.git`) are no longer taken for repositories (#370).
+- A theme from a plugin or a linked file reloads on edits again after its directory was replaced, on Linux (#369). With polling, a theme that failed to load because of its base theme loads once the base is fixed (#372).
+- `gpy uninstall` works when `gpy-agent` is missing and no agent runs (#372).
+- `gpy plugin install` and `gpy plugin remove` work when `~/.config/gpy/plugins` is on another filesystem (#372).
+- `gpy setup` no longer leaves half of its block in a shell startup file when the disk is full (#372).
+- A script segment with required files no longer stays hidden until the next command when the machine is busy (#372).
+- A repository in which git keeps failing no longer runs git on every prompt, and a shell that starts in a directory the agent refuses asks once, not on every prompt (#372).
+- An idle agent no longer wakes every second when the clock is off, a clock without seconds changes on the minute and not up to a second later, and pruning closed shells no longer holds up its other work (#366, #367).
+- Fish: pressing Enter draws only the transient line, not the whole prompt a second time (#368).
 
 ## [0.16.1] - 2026-12-22
 

@@ -181,13 +181,16 @@ fn git_response(request: &OneshotRequest, config: &Config) -> Result<Response> {
 
     // `skip_paths` gates the repository root, like the agent. Resolved from the
     // canonical path (best effort), as with the IPC `SafePath`, so `~/` and
-    // symlinked entries apply here too.
+    // symlinked entries apply here too. An empty list skips no root, so none
+    // is looked for.
     let request_path = Path::new(&request.path);
-    let canonical_request_path =
-        std::fs::canonicalize(request_path).unwrap_or_else(|_| request_path.to_path_buf());
     let git_allowed = config.segment_enabled("git")
-        && crate::git::find_repo_root(&canonical_request_path)
-            .is_none_or(|root| config.git_enabled_for(&root));
+        && (config.git.skip_paths.is_empty() || {
+            let canonical_request_path =
+                std::fs::canonicalize(request_path).unwrap_or_else(|_| request_path.to_path_buf());
+            crate::git::find_repo_root(&canonical_request_path)
+                .is_none_or(|root| config.git_enabled_for(&root))
+        });
     if !git_allowed {
         return Ok(Response::Error {
             message: "Git segment disabled via config".to_owned(),

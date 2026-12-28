@@ -93,6 +93,11 @@ check "exit unregisters" 1 (string match -qr -- '^prompt fish --exit --pid \d+$'
 
 set out (in_shell $fake_path 'fish_prompt --final-rendering' | string collect)
 check "--final-rendering prints the tail" FAKETAIL "$out"
+rm -f $log
+in_shell $fake_path 'fish_prompt; fish_prompt --final-rendering' >/dev/null
+set -l lines (string match -v -- '*--exit*' <$log)
+check "a prompt does not ask for the transient line alone" 1 (string match -q -- '*--final*' $lines[1]; or echo 1)
+check "--final-rendering does" 1 (string match -q -- '* --final' $lines[2]; and echo 1)
 
 # --- finding the binary, and the fallbacks ---
 set out (in_shell $bare_path 'fish_prompt' $tmp/home | string collect)

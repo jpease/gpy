@@ -661,3 +661,96 @@ fn a_linked_theme_follows_its_target() {
     assert!(shows("F"), "the target returned");
     manager.stop_watching();
 }
+
+/// User themes that are links into another directory, with the poll
+/// fallback running: a target outside the active chain is seen only by polling.
+#[cfg(unix)]
+struct PolledThemes {
+    dir: TempDir,
+    _env: EnvGuard,
+}
+
+#[cfg(unix)]
+impl PolledThemes {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("gpy/themes")).unwrap();
+        fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        let mut env = EnvGuard::set_one("XDG_CONFIG_HOME", dir.path());
+        env.set("GPY_THEME_WATCH_POLL_MS", "25");
+        Self { dir, _env: env }
+    }
+
+    fn edit(&self, name: &str, content: &str) {
+        fs::write(
+            self.dir.path().join(format!("elsewhere/{name}.toml")),
+            content,
+        )
+        .unwrap();
+    }
+
+    fn add(&self, name: &str, content: &str) {
+        self.edit(name, content);
+        std::os::unix::fs::symlink(
+            self.dir.path().join(format!("elsewhere/{name}.toml")),
+            self.dir.path().join(format!("gpy/themes/{name}.toml")),
+        )
+        .unwrap();
+    }
+}
+
+/// The requested theme's own file is fine and only its base is broken: the
+/// poll fallback sees the base fixed and ends the stand-in.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn polling_sees_the_broken_base_of_a_requested_theme_fixed() {
+    let themes = PolledThemes::new();
+    themes.add("mine", "extends = \"base\"\n");
+    themes.add("base", "[ui\n");
+    let manager = ThemeManager::standing_in_for("mine", "default").unwrap();
+    manager.start_watching(Duration::from_millis(25)).unwrap();
+
+    themes.edit("base", &icon_theme("F"));
+
+    let fixed = wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+        prompt_symbol(&manager) == "F"
+    });
+    manager.stop_watching();
+    assert!(fixed, "the fixed base must bring the requested theme back");
+}
+
+/// An edit that moves a theme to another base, itself broken, fails to load.
+/// The poll fallback sees that base fixed, whether the theme was active or
+/// another stood in for it.
+#[cfg(unix)]
+#[test]
+#[serial]
+#[serial_test::file_serial(watcher_fsevents_bootstrap)]
+fn polling_sees_a_broken_base_a_failed_edit_moved_to_fixed() {
+    for active in [true, false] {
+        let themes = PolledThemes::new();
+        themes.add("mine", "extends = \"first\"\n");
+        themes.add("second", "[ui\n");
+        let manager = if active {
+            themes.add("first", &icon_theme("A"));
+            ThemeManager::new("mine").unwrap()
+        } else {
+            themes.add("first", "[ui\n");
+            ThemeManager::standing_in_for("mine", "default").unwrap()
+        };
+        manager.start_watching(Duration::from_millis(25)).unwrap();
+
+        themes.edit("mine", "extends = \"second\"\n");
+        // Many ticks, so the edit has failed to load before the next one.
+        std::thread::sleep(Duration::from_millis(500));
+        themes.edit("second", &icon_theme("S"));
+
+        let fixed = wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            prompt_symbol(&manager) == "S"
+        });
+        manager.stop_watching();
+        assert!(fixed, "active={active}: the fixed base must reload");
+    }
+}

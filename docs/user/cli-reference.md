@@ -1002,7 +1002,7 @@ An install is refused when:
 
 `version` and `min_gpy_version` in the manifest must be `MAJOR.MINOR.PATCH`, optionally followed by `-` or `+` and ASCII letters, digits, `.`, `+` and `-`. To load, `plugin.toml`, `segments/` and every `segments/<name>.toml` must be inside the plugin directory, owned by you or root, and not writable by group or others.
 
-With `--force`, the old directory moves to `~/.config/gpy/plugins.bak/<id>.<timestamp>`. Only the newest 3 backups of that plugin are kept. Older ones are deleted for good, and the command prints `Pruned N old backup(s) of <id>`. Other plugins' backups and unknown files are never touched, and a failed cleanup only warns.
+With `--force`, the old directory moves to `~/.config/gpy/plugins.bak/<id>.<timestamp>`, or to `~/.config/gpy/plugins/.bak/` when `plugins` is on another filesystem. Only the newest 3 backups of that plugin are kept. Older ones are deleted for good, and the command prints `Pruned N old backup(s) of <id>`. Other plugins' backups and unknown files are never touched, and a failed cleanup only warns.
 
 On a case-insensitive volume, a `Foo` directory holding plugin `foo` counts as a copy of `foo`.
 
@@ -1014,7 +1014,7 @@ Remove a plugin you installed, and disable its segments.
 gpy plugin remove demo-tools
 ```
 
-The files move to `~/.config/gpy/plugins.bak/<id>.<timestamp>`. As with `gpy plugin install --force`, only the newest 3 backups are kept. A segment that another plugin also provides stays enabled. Plugins that ship with GPY are refused; use `gpy disable` on their segments.
+The files move to `~/.config/gpy/plugins.bak/<id>.<timestamp>` (`plugins/.bak/` when `plugins` is on another filesystem). As with `gpy plugin install --force`, only the newest 3 backups are kept. A segment that another plugin also provides stays enabled. Plugins that ship with GPY are refused; use `gpy disable` on their segments.
 
 #### `gpy plugin validate <id-or-path>`
 

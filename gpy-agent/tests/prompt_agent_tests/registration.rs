@@ -77,6 +77,40 @@ fn refused_workspace_keeps_the_registration() {
     );
 }
 
+/// A shell that starts in a refused directory asks once there, and registers
+/// from the next directory it goes to.
+#[test]
+#[serial]
+fn refused_register_is_not_repeated_in_the_same_directory() {
+    let (shell, a, b) = shell_with_dirs();
+    let refused = serde_json::Value::from(a.to_string_lossy().into_owned());
+    let agent = ScriptedAgent::spawn(shell.socket(), move |request| {
+        if *field(request, "cwd") == refused {
+            Answer::Line(r#"{"error":"path is not allowed"}"#.to_owned())
+        } else {
+            ack()
+        }
+    });
+    shell.prompt(&a, &[]);
+    shell.prompt(&a, &[]);
+    assert_eq!(agent.ops(), [op("register", &a)], "asked once");
+    shell.prompt(&b, &[]);
+    assert_eq!(agent.ops(), [op("register", &a), op("register", &b)]);
+}
+
+/// The transient line Fish asks for on Enter is no prompt of its own: it
+/// asks the agent nothing, so the prompt after it still registers.
+#[test]
+#[serial]
+fn the_final_rendering_leaves_the_agent_alone() {
+    let (shell, a, _) = shell_with_dirs();
+    let agent = ScriptedAgent::spawn(shell.socket(), |_| ack());
+    Shell::run(shell.command(&a).arg("--final"));
+    assert_eq!(agent.ops(), Vec::<(String, String)>::new());
+    shell.prompt(&a, &[]);
+    assert_eq!(agent.ops(), [op("register", &a)]);
+}
+
 /// `git init` where the shell already is: the next prompt tells the agent
 /// the directory again, so it starts watching the repository; the one after
 /// sends nothing. The same when the repository goes away.

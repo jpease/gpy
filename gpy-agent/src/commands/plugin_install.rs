@@ -8,8 +8,10 @@
 //! discovery. Remove moves a user plugin to a backup and takes its segments out
 //! of `ui.enabled_segments`.
 //!
-//! Staging and backups live outside the plugins root because discovery treats
-//! any subdirectory holding `plugin.toml` as a plugin.
+//! `plugins/` may be a symlink or a mount on another filesystem, which no
+//! rename crosses, so a copy is staged inside it. Discovery treats any direct
+//! subdirectory holding `plugin.toml` as a plugin, so staged copies, and the
+//! backups that cannot leave that filesystem, sit one level further down.
 
 use super::backup_stamp::backup_stamp;
 use super::install_target::{Occupant, occupant, same_directory};
@@ -24,6 +26,15 @@ use crate::plugin::{
 };
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
+
+/// Directory of staged copies in the plugins root. No plugin id has a dot.
+const STAGING_DIR: &str = ".staging";
+/// Directory in the plugins root for backups that cannot be renamed into
+/// `<config root>/plugins.bak`.
+const LOCAL_BACKUP_DIR: &str = ".bak";
+
+/// Directories to move or moved, as `(from, to)`.
+type Moves = Vec<(PathBuf, PathBuf)>;
 
 /// What a plugin source tree holds, relative to its root.
 #[derive(Debug, Clone, Copy)]
@@ -67,7 +78,7 @@ pub fn install(source: &Path, force: bool) -> Result<()> {
     let backups = backup_targets(&manifest.id, &plan.to_move)?;
 
     let stage = stage_copy(source, &entries, &manifest.id)?;
-    let displaced = swap_in(&stage, &plan, &backups, &manifest.id, force)?;
+    let (moved, displaced) = swap_in(&stage, &plan, &backups, &manifest.id, force)?;
 
     output::plain(format_args!(
         "Installed plugin {} {} into {}",
@@ -75,7 +86,7 @@ pub fn install(source: &Path, force: bool) -> Result<()> {
         manifest.version,
         plan.target.display()
     ));
-    for (from, backup) in &backups {
+    for (from, backup) in &moved {
         output::plain(format_args!(
             "Moved the previous {} to {}",
             from.display(),
@@ -138,16 +149,15 @@ pub fn remove(id: &str) -> Result<()> {
         .collect();
 
     let moves = backup_targets(&plugin_id, std::slice::from_ref(&root))?;
-    let backup = moves
+    let (_, planned) = moves
         .first()
-        .map(|(_, backup)| backup.clone())
         .ok_or_else(|| Error::invalid("no backup location"))?;
     let config_path = active_config_path()?;
     let original = load_active_config(&config_path)?;
 
     // The directory goes first, so a failure after this point leaves the
     // config untouched and the plugin recoverable from its backup.
-    move_aside(&moves)?;
+    let backup = move_aside(&root, planned)?;
 
     // A plugin this one shadowed or displaced (a bundled copy with the same
     // id, or a plugin that lost a segment name to it) may provide a segment
@@ -224,25 +234,25 @@ fn backup_stamp_of<'a>(name: &'a str, id: &str) -> Option<&'a str> {
     (well_formed && (tail.is_empty() || tail == ".blocking")).then_some(stamp)
 }
 
-/// Delete all but the newest [`BACKUPS_KEPT`] backups of `id` in `plugins.bak`,
-/// ordered by the stamp in the name. Other plugins' backups and unrecognised
-/// entries are left alone. A failure only warns: the command already succeeded.
+/// Delete all but the newest [`BACKUPS_KEPT`] backups of `id` in `plugins.bak`
+/// and [`LOCAL_BACKUP_DIR`] together, by the stamp in the name. Other backups
+/// and unrecognised entries stay. A failure only warns: the command succeeded.
 fn prune_backups(id: &PluginId) {
-    let Ok(root) = config_root() else {
+    let (Ok(root), Ok(plugins)) = (config_root(), user_plugins_dir()) else {
         return;
     };
-    let backup_dir = root.join("plugins.bak");
-    let Ok(read) = std::fs::read_dir(&backup_dir) else {
-        return;
-    };
-    let mut found: Vec<(String, PathBuf)> = read
-        .filter_map(std::result::Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stamp = backup_stamp_of(&name, id.as_str())?.to_owned();
-            Some((stamp, entry.path()))
-        })
-        .collect();
+    let mut found: Vec<(String, PathBuf)> =
+        [root.join("plugins.bak"), plugins.join(LOCAL_BACKUP_DIR)]
+            .into_iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flatten()
+            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let stamp = backup_stamp_of(&name, id.as_str())?.to_owned();
+                Some((stamp, entry.path()))
+            })
+            .collect();
     let mut stamps: Vec<&String> = found.iter().map(|(stamp, _)| stamp).collect();
     stamps.sort_unstable();
     stamps.dedup();
@@ -500,7 +510,7 @@ fn plan_install(id: &PluginId, force: bool) -> Result<Plan> {
 
 /// `plugins.bak/<id>.<stamp>` for each directory in `to_move`; fails before
 /// anything moves when one of those paths is taken.
-fn backup_targets(id: &PluginId, to_move: &[PathBuf]) -> Result<Vec<(PathBuf, PathBuf)>> {
+fn backup_targets(id: &PluginId, to_move: &[PathBuf]) -> Result<Moves> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_secs());
@@ -526,12 +536,11 @@ fn backup_targets(id: &PluginId, to_move: &[PathBuf]) -> Result<Vec<(PathBuf, Pa
     Ok(backups)
 }
 
-/// Copy `source` into `<config root>/plugins.staging/<id>-<pid>` with modes the
-/// trust check accepts. Returns the staging directory.
+/// Copy `source` into `plugins/.staging/<id>-<pid>` with modes the trust check
+/// accepts. Returns the staging directory.
 fn stage_copy(source: &Path, entries: &[TreeEntry], id: &PluginId) -> Result<PathBuf> {
-    let staging_root = config_root()?.join("plugins.staging");
+    let staging_root = user_plugins_dir()?.join(STAGING_DIR);
     ensure_dir_chain(&staging_root)?;
-    ensure_dir_chain(&user_plugins_dir()?)?;
     prune_dead_stages(&staging_root);
 
     let stage = staging_root.join(format!("{id}-{}", std::process::id()));
@@ -632,39 +641,45 @@ pub(super) fn ensure_dir_chain(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Move each `(from, to)` pair, creating the parent of `to`.
-fn move_aside(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
-    for (from, to) in moves {
-        if let Some(parent) = to.parent() {
-            ensure_dir_chain(parent)?;
-        }
-        std::fs::rename(from, to).map_err(|e| {
-            Error::io_context(
-                format_args!("failed to move {} to {}", from.display(), to.display()),
-                &e,
-            )
-        })?;
+/// Move the plugin directory `from` to `to`, or to the same name in
+/// [`LOCAL_BACKUP_DIR`] beside `from` when `to` is on another filesystem.
+/// Returns where it went.
+fn move_aside(from: &Path, to: &Path) -> Result<PathBuf> {
+    if let Some(parent) = to.parent() {
+        ensure_dir_chain(parent)?;
     }
-    Ok(())
+    let Err(e) = std::fs::rename(from, to) else {
+        return Ok(to.to_path_buf());
+    };
+    if e.kind() == std::io::ErrorKind::CrossesDevices
+        && let (Some(plugins), Some(name)) = (from.parent(), to.file_name())
+        && let local = plugins.join(LOCAL_BACKUP_DIR).join(name)
+        && local != to
+    {
+        return move_aside(from, &local);
+    }
+    let what = format_args!("failed to move {} to {}", from.display(), to.display());
+    Err(Error::io_context(what, &e))
 }
 
 /// Back up what `backups` names, rename `stage` to `plan.target`, and check
 /// that the copy loads (see [`verify_installed`]). Any failure puts everything
-/// back. Returns the diagnostics of the plugins the copy displaced.
+/// back. Returns the backups made and the diagnostics of the plugins the copy
+/// displaced.
 fn swap_in(
     stage: &Path,
     plan: &Plan,
     backups: &[(PathBuf, PathBuf)],
     id: &PluginId,
     force: bool,
-) -> Result<Vec<String>> {
+) -> Result<(Moves, Vec<String>)> {
     let target = plan.target.as_path();
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for backup in backups {
-        if let Err(err) = move_aside(std::slice::from_ref(backup)) {
-            return Err(unwind(err, &[stage], &moved));
+    let mut moved = Moves::new();
+    for (from, to) in backups {
+        match move_aside(from, to) {
+            Ok(backup) => moved.push((from.clone(), backup)),
+            Err(err) => return Err(unwind(err, &[stage], &moved)),
         }
-        moved.push(backup.clone());
     }
     if let Err(e) = std::fs::rename(stage, target) {
         let err = Error::io_context(
@@ -677,7 +692,9 @@ fn swap_in(
         );
         return Err(unwind(err, &[stage], &moved));
     }
-    verify_installed(plan, id, force).map_err(|err| unwind(err, &[target], &moved))
+    let displaced =
+        verify_installed(plan, id, force).map_err(|err| unwind(err, &[target], &moved))?;
+    Ok((moved, displaced))
 }
 
 /// The copy at `plan.target` must be discovered as a user plugin, with no

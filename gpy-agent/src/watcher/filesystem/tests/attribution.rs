@@ -627,3 +627,51 @@ fn git_pointer_of_a_watched_inner_worktree_emits_nothing() {
 
     assert!(events.is_empty(), "no event expected, got {events:?}");
 }
+
+/// A `--separate-git-dir` store or a bare common directory has no `.git`
+/// component: its lock files and loose objects are no working tree, so they
+/// raise no event and look up no ignore settings for a made-up repository.
+#[test]
+fn insignificant_files_of_a_named_git_dir_are_no_repository() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let base = std::fs::canonicalize(tmp.path()).expect("canonical temp dir");
+    let (root, store) = (base.join("repo"), base.join("store/proj.git"));
+    std::fs::create_dir_all(&root).expect("repo dir");
+    std::fs::create_dir_all(store.join("objects/ab")).expect("git dir");
+    let looked_up = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let seen = Arc::clone(&looked_up);
+    let registry = configure_registry(
+        WatchRegistry::with_ignore(IgnoreCaches::with_sources(
+            Arc::new(|_: &Path| Some(Vec::new())),
+            Arc::new(move |repo: &Path| {
+                seen.lock().unwrap().push(repo.to_path_buf());
+                Some(super::super::ignore::settings::RepoIgnoreSettings::default())
+            }),
+        )),
+        true,
+        HashSet::from([root.clone()]),
+    );
+    registry.register_external_gitdir(&store, &root);
+
+    for name in ["index.lock", "COMMIT_EDITMSG", "objects/ab/cdef"] {
+        let events = events_for(
+            &registry,
+            EventKind::Create(CreateKind::File),
+            vec![store.join(name)],
+        );
+        assert_eq!(events.len(), 0, "{name}: {events:?}");
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*looked_up.lock().unwrap(), Vec::<PathBuf>::new());
+
+    let head = events_for(
+        &registry,
+        EventKind::Create(CreateKind::File),
+        vec![store.join("HEAD")],
+    );
+    assert_eq!(
+        head.len(),
+        1,
+        "HEAD still refreshes the repository: {head:?}"
+    );
+}

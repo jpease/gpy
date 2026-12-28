@@ -361,6 +361,12 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
         self.detach_pid_except(pid, None);
     }
 
+    /// Hold what arming a repository holds over its tree walk.
+    #[cfg(test)]
+    pub(crate) fn hold_ops_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.ops_lock.lock_or_recover()
+    }
+
     /// Remove `pid` from every repo when none is left client-free; `false`
     /// (nothing changed) otherwise, for the `ops_lock` path.
     fn detach_without_teardown(&self, pid: u32) -> bool {

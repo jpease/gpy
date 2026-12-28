@@ -58,6 +58,25 @@ config false '"directory"'
 set final (in_shell 'fish_prompt --final-rendering' | string collect)
 check "off without the clock: an empty final rendering" "" "$final"
 
+# The transient line drawn alone is the one a whole prompt carries, in every
+# built-in theme and for either exit status.
+set -l gpy $__gpy_root/gpy-agent/target/debug/gpy
+test -n "$CARGO_TARGET_DIR"; and set gpy $CARGO_TARGET_DIR/debug/gpy
+function tail_of
+    string replace -r -- '\A[^\x1f]*\x1f' '' "$argv" | string collect
+end
+set -l themes ($gpy __complete theme | string split -f1 \t)
+check "there are themes to compare" 1 (test (count $themes) -gt 1; and echo 1)
+for theme in $themes
+    printf '%s\n' '[ui]' 'transient_prompt = true' "theme = \"$theme\"" 'enabled_segments = ["directory"]' >$XDG_CONFIG_HOME/gpy/config.toml
+    for code in 0 1
+        set -l whole (tail_of (command $gpy prompt fish --pid $fish_pid --status $code | string collect))
+        set -l alone (command $gpy prompt fish --pid $fish_pid --status $code --final | string collect)
+        check "$theme, status $code: --final prints no prompt" 1 (string match -q -- \x1f'*' "$alone"; and echo 1)
+        check "$theme, status $code: the same transient line" "$whole" (tail_of "$alone" | string collect)
+    end
+end
+
 # --- fish_transient_prompt ---------------------------------------------------
 set -l report 'fish_prompt >/dev/null; set -q fish_transient_prompt; and echo "ftp=$fish_transient_prompt"; or echo ftp=unset'
 

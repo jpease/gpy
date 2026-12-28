@@ -85,6 +85,17 @@ pub(super) fn worktree_git_repo(
     }
     // Attribute first: ignore tokens are scoped relative to the repo root.
     let attribution = verdict.attribution()?;
+    // Below a registered git directory whose path has no `.git` component
+    // (`--separate-git-dir`, a bare `proj.git`), only a watched root is a
+    // working tree; the git files that matter there are routed elsewhere.
+    if attribution.trusted_root().is_none()
+        && verdict
+            .registry()
+            .path_below_registered_gitdir(path)
+            .is_some()
+    {
+        return None;
+    }
     if matches!(repo_evidence, RepoEvidence::GenuineRepoOnly) && !attribution.is_genuine_repo() {
         return None;
     }

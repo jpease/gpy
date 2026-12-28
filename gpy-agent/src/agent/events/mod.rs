@@ -63,6 +63,8 @@ pub struct AgentContext {
     pub announce_gate: Arc<Mutex<()>>,
     /// Which watched repositories each reconcile tick scans.
     pub reconcile_pace: Arc<ReconcilePace>,
+    /// Rung when a reload may change which timers the event loop needs.
+    pub rearm_timers: Arc<tokio::sync::Notify>,
     /// Who the CI poller asks.
     pub(crate) ci_source: Arc<dyn crate::ci::cli::CiSource>,
 }

@@ -235,6 +235,8 @@ pub(super) struct Candidates {
     user: Option<Vec<(String, PathBuf)>>,
     /// In plugin id order, so the last match is the tie winner.
     plugins: Option<Vec<PluginTheme>>,
+    /// Every base file on disk a hop resolved to, kept if the load then fails.
+    pub(super) base_files: Vec<PathBuf>,
 }
 
 impl Candidates {
@@ -244,6 +246,7 @@ impl Candidates {
             user_dir: None,
             user: None,
             plugins: None,
+            base_files: Vec::new(),
         }
     }
 
@@ -254,6 +257,7 @@ impl Candidates {
             user_dir: Some(user_dir),
             user: None,
             plugins: Some(plugins),
+            base_files: Vec::new(),
         }
     }
 

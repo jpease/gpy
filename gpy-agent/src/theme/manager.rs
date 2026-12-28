@@ -667,7 +667,8 @@ impl ThemeManager {
     fn poll_target(&self) -> PollTarget {
         let path_state = Arc::clone(&self.state);
         let target = self.reload_target();
-        let poll_paths = PollPaths::default();
+        let poll_paths = Arc::new(PollPaths::default());
+        let changed_paths = Arc::clone(&poll_paths);
 
         PollTarget {
             path_of: Box::new(move || {
@@ -678,7 +679,10 @@ impl ThemeManager {
                     chain: active.chain.clone(),
                 })
             }),
-            reload: Box::new(move || target.reload_and_apply("poll fallback")),
+            reload: Box::new(move || {
+                changed_paths.forget();
+                target.reload_and_apply("poll fallback");
+            }),
         }
     }
 

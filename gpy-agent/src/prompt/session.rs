@@ -149,6 +149,7 @@ impl Session {
             let reregister = take(&flags.with_extension("reregister"));
             if reregister {
                 session.state.registered = false;
+                session.state.rejected.clear();
                 session.state.workspace.clear();
                 session.state.git_root.clear();
                 // A prompt killed during the render never reaches `finish`,
@@ -338,11 +339,14 @@ fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, git_root: Option<&Path>, stat
         return;
     }
     let root = git_root.map_or_default(Path::to_string_lossy);
+    if state.rejected == pwd {
+        return;
+    }
+    state.rejected.clear();
     if state.registered {
-        if state.rejected == pwd || (state.workspace == pwd && state.git_root == root) {
+        if state.workspace == pwd && state.git_root == root {
             return;
         }
-        state.rejected.clear();
         match link.send(
             &json!({"op": "workspace", "pid": shell.pid, "cwd": pwd}),
             None,
@@ -368,14 +372,16 @@ fn sync(link: &Link, shell: &Shell<'_>, pwd: &str, git_root: Option<&Path>, stat
         "shell": shell.name,
         "shell_version": shell.version,
     });
-    if let Reply::Text(reply) = link.send(&request, None)
-        && reply.contains(r#""status":"ok""#)
-    {
-        state.registered = true;
-        pwd.clone_into(&mut state.workspace);
-        (*root).clone_into(&mut state.git_root);
-        state.rejected.clear();
-        track_shell(shell.pid);
+    match link.send(&request, None) {
+        Reply::Text(reply) if reply.contains(r#""status":"ok""#) => {
+            state.registered = true;
+            pwd.clone_into(&mut state.workspace);
+            (*root).clone_into(&mut state.git_root);
+            track_shell(shell.pid);
+        }
+        // The shell registers from the next directory it goes to.
+        Reply::Refused(_) => pwd.clone_into(&mut state.rejected),
+        _ => {}
     }
 }
 
@@ -435,6 +441,7 @@ fn supervise(link: &Link, config: &Config, state: &mut State) {
     }
     state.restarts = state.restarts.saturating_add(1);
     state.registered = false;
+    state.rejected.clear();
     start_agent();
 }
 

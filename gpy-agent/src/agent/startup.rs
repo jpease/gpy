@@ -128,11 +128,39 @@ fn wait_until_accepting(socket_path: &Path, server_stopped: &AtomicBool) -> bool
     false
 }
 
-/// Creates a clock timer that ticks every second.
-pub(super) fn create_clock_timer() -> tokio::time::Interval {
-    let mut clock_timer = tokio::time::interval(Duration::from_secs(1));
-    clock_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    clock_timer
+/// The current minute, counted from the epoch.
+pub(super) fn current_minute() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / 60
+}
+
+/// How long after `now` the next second starts. A clock without seconds looks
+/// every second too: timers stand still while the machine is suspended, so a
+/// sleep to the next minute would show the old time after it wakes.
+pub(super) fn until_next_second(now: std::time::SystemTime) -> Duration {
+    let since_epoch = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_secs(1).saturating_sub(Duration::from_nanos(since_epoch.subsec_nanos().into()))
+}
+
+/// How long until due CI queries are looked for again, when the last look was
+/// `since_last` ago; at once before the first.
+pub(super) fn until_next_ci_look(since_last: Option<Duration>) -> Duration {
+    since_last.map_or(Duration::ZERO, |since| {
+        crate::ci::poller::POLL_TICK.saturating_sub(since)
+    })
+}
+
+/// Sleep for `wait`; `None` never ends.
+pub(super) async fn sleep_for(wait: Option<Duration>) {
+    match wait {
+        Some(duration) => tokio::time::sleep(duration).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Creates the 60 s pruning and shell re-nudge timer.
@@ -142,14 +170,6 @@ pub(super) fn create_pruning_timer() -> tokio::time::Interval {
     pruning_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     pruning_timer.reset();
     pruning_timer
-}
-
-/// Creates the timer that looks for due CI queries. It ticks with the feature
-/// off too, since a reload can turn it on; such a tick only reads the config.
-pub(super) fn create_ci_timer() -> tokio::time::Interval {
-    let mut ci_timer = tokio::time::interval(crate::ci::poller::POLL_TICK);
-    ci_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    ci_timer
 }
 
 /// Creates the instant-prompt cache sweep timer; the first tick is one
@@ -230,6 +250,16 @@ mod tests {
     use super::*;
     use nix::sys::signal::{Signal, raise};
     use serial_test::serial;
+
+    #[test]
+    fn the_clock_looks_again_when_the_next_second_starts() {
+        for (into_second, wait) in [(0, 1000), (250, 750), (999, 1)] {
+            let now = std::time::UNIX_EPOCH
+                + Duration::from_secs(6059)
+                + Duration::from_millis(into_second);
+            assert_eq!(until_next_second(now), Duration::from_millis(wait));
+        }
+    }
 
     /// The restart nudge must be the only nudge at t=0.
     #[tokio::test]

@@ -17,6 +17,8 @@ function fish_prompt
     if set -q __gpy_duration; and string match -qr '\A[0-9]+\z' -- "$__gpy_duration"
         set -a args --duration-ms $__gpy_duration
     end
+    # The line was submitted: only the transient line is wanted.
+    contains -- --final-rendering $argv; and set -a args --final
     # Under GPY_PROFILE, the clock just before `gpy` is launched (epoch
     # microseconds), so it can time its own startup. Fish has no microsecond
     # clock, so perl supplies it: the stamp lands as perl exits, which counts
