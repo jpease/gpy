@@ -692,9 +692,13 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
 const MISE_NEGATIVE_CACHE_CAPACITY: usize = 1024;
 
 /// `(directory, program, version-file stamp)` for which a completed
-/// `mise exec` failed.
-static MISE_NEGATIVE_CACHE: TtlMap<(PathBuf, String, u64), ()> =
-    TtlMap::new(MISE_NEGATIVE_CACHE_CAPACITY);
+/// `mise exec` failed, for the failure window: what fixes it (`mise trust`,
+/// `mise install`) changes no version file, so only time lets mise be
+/// tried again.
+static MISE_NEGATIVE_CACHE: TtlMap<(PathBuf, String, u64), ()> = TtlMap::with_ttl(
+    MISE_NEGATIVE_CACHE_CAPACITY,
+    crate::language::probe_memo::FAILURE_TTL,
+);
 
 /// The [`MISE_NEGATIVE_CACHE`] key of `program` in `project`.
 fn mise_negative_key(program: &str, project: &VersionPins) -> (PathBuf, String, u64) {
@@ -722,7 +726,7 @@ pub(crate) fn invalidate_version_cache_at(cwd: &Path) {
 }
 
 /// Set the language cache TTL in hours from `language.cache_ttl_hours`
-/// (version, mise, and venv-stash caches).
+/// (version and venv-stash caches).
 pub(crate) fn set_version_cache_ttl(hours: u64) {
     crate::cache::ttl_map::set_shared_cache_ttl(hours);
 }
@@ -779,6 +783,27 @@ mod tests {
 
     fn has_tool_version_config(dir: &Path) -> bool {
         VersionPins::read(dir).anywhere
+    }
+
+    /// A failed `mise exec` holds mise off for the failure window only.
+    /// `mise trust` and `mise install` change no version file, so nothing
+    /// else would let mise be tried again before the version cache expires.
+    #[test]
+    fn a_mise_failure_is_forgotten_after_the_failure_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = VersionPins::read(dir.path());
+        record_mise_negative("node", &project);
+        assert!(
+            mise_known_negative("node", &project),
+            "a failure just recorded holds mise off"
+        );
+
+        MISE_NEGATIVE_CACHE.insert_at(
+            mise_negative_key("node", &project),
+            (),
+            SystemTime::now() - crate::language::probe_memo::FAILURE_TTL - Duration::from_secs(1),
+        );
+        assert!(!mise_known_negative("node", &project));
     }
 
     fn ruby_version_file(dir: &Path) -> Option<String> {
