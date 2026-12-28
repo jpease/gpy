@@ -57,7 +57,7 @@ struct BlockSpan {
 
 /// Append a `gpy-init` block to `rc`, creating it when missing; `false` when
 /// a block is already there. A file this call creates gets [`CREATED_NOTE`].
-/// The block goes out in one write, so a failure cannot leave half of it.
+/// A write that fails partway is undone, so it cannot leave half a block.
 ///
 /// # Errors
 /// Fails, naming `rc`, when the file cannot be created or written; a refused
@@ -68,7 +68,7 @@ pub(super) fn append_block(
     header: &str,
     body: &str,
 ) -> Result<bool> {
-    use std::io::Write;
+    use std::io::Write as _;
 
     if existing.is_some_and(has_start) {
         return Ok(false);
@@ -85,8 +85,7 @@ pub(super) fn append_block(
         if let Some(parent) = rc.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(rc)?;
-        file.write_all(block.as_bytes())
+        append_or_undo(rc, |file| file.write_all(block.as_bytes()))
     };
     write().map_err(|err| {
         if matches!(
@@ -102,6 +101,38 @@ pub(super) fn append_block(
         Error::io_context(format!("updating {}", rc.display()), &err)
     })?;
     Ok(true)
+}
+
+/// Run `write` on `rc` opened for appending, creating it when missing. When
+/// `write` fails, what it appended is cut off again, and a file this call
+/// created is removed: the target when `rc` is a symlink.
+fn append_or_undo(
+    rc: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let missing = matches!(rc.try_exists(), Ok(false));
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(rc)?;
+    let before = file.metadata().map(|meta| meta.len());
+    let Err(err) = write(&mut file) else {
+        return Ok(());
+    };
+    // Without the old length there is no safe place to cut.
+    // Windows cuts through no append handle, and removes no file held open.
+    drop(file);
+    let undone = before.and_then(|len| {
+        fs::OpenOptions::new().write(true).open(rc)?.set_len(len)?;
+        if missing && len == 0 {
+            fs::remove_file(fs::canonicalize(rc)?)?;
+        }
+        Ok(())
+    });
+    Err(match undone {
+        Ok(()) => err,
+        Err(undo) => std::io::Error::new(
+            err.kind(),
+            format!("{err}; part of the block may be left in the file: {undo}"),
+        ),
+    })
 }
 
 /// What an rc file holds of the GPY block.
@@ -426,6 +457,35 @@ mod tests {
         let text = fs::read_to_string(&rc).unwrap();
         assert_eq!(text.matches(BLOCK_START).count(), 1);
         assert!(text.contains("# hdr (gpy-created-file)"), "{text}");
+    }
+
+    /// A disk that fills up mid-write takes part of the block, then fails.
+    fn write_half_then_fail(file: &mut fs::File) -> std::io::Result<()> {
+        use std::io::Write as _;
+        file.write_all(BLOCK_START.as_bytes())?;
+        Err(ErrorKind::StorageFull.into())
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("rc");
+        fs::write(&rc, "export A=1\n").unwrap();
+
+        let err = append_or_undo(&rc, write_half_then_fail).unwrap_err();
+
+        assert_eq!(err.kind(), ErrorKind::StorageFull);
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "export A=1\n");
+    }
+
+    #[test]
+    fn a_write_that_fails_halfway_leaves_no_file_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("rc");
+
+        append_or_undo(&rc, write_half_then_fail).unwrap_err();
+
+        assert!(!rc.exists());
     }
 
     #[test]
