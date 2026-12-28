@@ -94,7 +94,7 @@ pub(crate) fn collect_script_segments(
         let Ok(name) = SegmentName::new(raw_name) else {
             continue;
         };
-        if BuiltinSegment::try_from(name.as_str()).is_ok() || !tokens.insert(name.variable_token())
+        if name.as_str().parse::<BuiltinSegment>().is_ok() || !tokens.insert(name.variable_token())
         {
             continue;
         }

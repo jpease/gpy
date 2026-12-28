@@ -82,7 +82,7 @@ impl SegmentName {
     #[must_use]
     pub fn is_reserved(&self) -> bool {
         let name = self.as_str();
-        super::BuiltinSegment::try_from(name).is_ok()
+        name.parse::<super::BuiltinSegment>().is_ok()
             || super::BuiltinSegment::from_alias(name).is_some()
             || crate::theme::BUILTIN_TABLES.contains(&name)
     }
@@ -427,7 +427,7 @@ impl PluginManifest {
             .iter()
             .find(|segment| segment.is_reserved())
             .map_or(Ok(()), |segment| {
-                let what = if super::BuiltinSegment::try_from(segment.as_str()).is_ok() {
+                let what = if segment.as_str().parse::<super::BuiltinSegment>().is_ok() {
                     "the name of a built-in segment"
                 } else {
                     "a reserved segment name (a built-in's shorthand or a theme table)"

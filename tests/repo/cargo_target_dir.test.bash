@@ -18,7 +18,7 @@ tree="$TMP/tree"
 mkdir -p "$tree/scripts/lib" "$tree/benchmarks" "$tree/.github/workflows" \
     "$tree/gpy-agent/target/release" "$TMP/stub" "$TMP/tools"
 cp "$ROOT/scripts/prompt-footprint.sh" "$ROOT/scripts/build-release-binaries.sh" \
-    "$ROOT/scripts/check-macos-dylibs.sh" "$tree/scripts/"
+    "$ROOT/scripts/check-macos-dylibs.sh" "$ROOT/scripts/check-binary-paths.sh" "$tree/scripts/"
 sed '$d' "$ROOT/scripts/ci-bench.sh" >"$tree/scripts/ci-bench.sh"
 cp "$ROOT/scripts/lib/bench-common.sh" "$tree/scripts/lib/"
 cp "$ROOT/benchmarks/perf-budgets.json" "$tree/benchmarks/"
