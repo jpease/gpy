@@ -151,6 +151,25 @@ fn touch_for_an_unrendered_prev_bg_reports_false() {
     assert!(!cache.touch_git(&repo, Some("green")));
 }
 
+/// A context the cache stopped tracking is not vouched for: its files are
+/// still on disk, but no publish since has kept them up with the status.
+#[test]
+fn touch_for_a_forgotten_prev_bg_reports_false() {
+    let (_dir, cache, repo) = cache_with_repo();
+    write(&cache, &repo, Some("blue")).expect("write blue");
+    for i in 0..MAX_PREV_BG_CONTEXTS_PER_KEY {
+        write(&cache, &repo, Some(&format!("#0000{i:02x}"))).expect("write");
+    }
+    assert_eq!(
+        in_context(&git_files(&cache), "blue").len(),
+        SEGMENT_FILES_PER_CONTEXT,
+        "the forgotten context's files are still there"
+    );
+
+    assert!(!cache.touch_git(&repo, Some("blue")));
+    assert!(!cache.holds_git(&repo, Some("blue")));
+}
+
 #[test]
 fn touch_reports_a_missing_file() {
     let (_dir, cache, repo) = cache_with_repo();

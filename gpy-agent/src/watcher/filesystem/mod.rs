@@ -26,7 +26,7 @@ use backend::{
 };
 pub(crate) use ignore::IgnoreCaches;
 use ignore::settings::SettingsListener;
-use ignore::{EventPathVerdict, path_is_gitignored};
+use ignore::{EventPathVerdict, holds_force_added, path_is_gitignored};
 use notify::Event;
 use notify::event::{EventKind, Flag};
 use poll_rebuild::PollRebuilder;
@@ -218,6 +218,7 @@ impl FileSystemWatcher {
                 if state.poll_active.load(Ordering::Acquire) {
                     track_poll_expansion(event, &state.backend, &state.registry);
                     state.poll_rebuilder.ignore_files_changed(event);
+                    state.poll_rebuilder.index_changed(event);
                     if event.need_rescan() {
                         state.poll_rebuilder.events_dropped(event);
                     }
@@ -398,6 +399,7 @@ impl FileSystemWatcher {
                 ignore::ignore_file_changed(path, registry);
             }
             ignore::settings::git_config_changed(path, registry);
+            registry.ignore().index_changed(path);
             submodule_links::parent_index_changed(path, registry);
         }
 

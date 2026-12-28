@@ -360,7 +360,9 @@ pub(super) fn check_sourceable(path: &Path) -> Result<()> {
 /// of `shell` and collect what an older layout left behind.
 ///
 /// Every tree the source ships is installed; completions are generated for
-/// `shell` and for each other shell whose rc file already has the GPY block.
+/// `shell` and for each other shell whose rc file already has the GPY block
+/// or whose tree holds a generated one: a shell wired where this run cannot
+/// see it (zsh under a `ZDOTDIR` only zsh sets) would lose it with its tree.
 /// A failure on another shell is a warning.
 fn install(
     shell: Shell,
@@ -402,7 +404,7 @@ fn install(
             &root,
             &config_home,
             mode,
-            wired(other),
+            wired(other) || has_generated_completion(&root, other),
             completions,
         ) {
             crate::commands::output::warn(format_args!(
@@ -435,6 +437,23 @@ pub(super) fn is_in_place(source_root: &Path, root: &DataRoot) -> bool {
 /// Where `gpy setup` installs `shell`'s scripts under the data root.
 pub(super) fn shell_dir_for(root: &DataRoot, shell: Shell) -> PathBuf {
     root.0.join(shell.as_str())
+}
+
+/// The completion file `gpy setup` generates into `shell`'s tree, relative
+/// to it. Fish's is merged into its completions directory instead.
+pub(super) const fn generated_completion(shell: Shell) -> Option<&'static str> {
+    match shell {
+        Shell::Zsh => Some("completions/_gpy"),
+        Shell::Bash => Some("completions/gpy.bash"),
+        Shell::Fish => None,
+    }
+}
+
+/// Whether `shell`'s installed tree holds a generated completion, which
+/// reinstalling the tree without one would delete.
+fn has_generated_completion(root: &DataRoot, shell: Shell) -> bool {
+    generated_completion(shell)
+        .is_some_and(|relative| shell_dir_for(root, shell).join(relative).is_file())
 }
 
 /// The rc file `gpy setup` wires for `shell`.

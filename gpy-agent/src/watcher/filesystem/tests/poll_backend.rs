@@ -476,6 +476,34 @@ fn poll_watch_targets_excludes_gitignored_directories() {
     );
 }
 
+/// A gitignored directory holding a force-added file is polled: the file is
+/// tracked, so its edits change `git status`. An ignored directory below it
+/// that holds none stays out.
+#[test]
+fn poll_watch_targets_keep_an_ignored_directory_holding_a_force_added_file() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    std::fs::write(repo.join(".gitignore"), b"dist/\n").expect("write .gitignore");
+    let dist = repo.join("dist");
+    std::fs::create_dir_all(dist.join("assets")).expect("dist dirs");
+    let forced = dist.join("index.js");
+    std::fs::write(&forced, b"x").expect("write force-added file");
+    std::fs::write(dist.join("assets").join("app.js"), b"x").expect("write ignored file");
+    let listed = forced.clone();
+    let registry = test_registry_with_ls_files(true, HashSet::new(), move |_| vec![listed.clone()]);
+
+    let targets = poll_watch_targets(&repo, &registry);
+
+    assert!(
+        targets.contains(&dist),
+        "the directory of a force-added file must be a watch target, got: {targets:?}"
+    );
+    assert!(
+        !targets.contains(&dist.join("assets")),
+        "an ignored directory without one must not be, got: {targets:?}"
+    );
+}
+
 /// A `.gitignore` rule (e.g. `heads/`) never prunes anything under `.git`.
 #[test]
 fn poll_watch_targets_never_prunes_inside_git_dir() {
@@ -527,6 +555,49 @@ fn poll_watch_targets_skip_git_noise_subdirectories() {
                 "{} must not be polled from {}, got: {targets:?}",
                 dir.display(),
                 root.display()
+            );
+        }
+    }
+}
+
+/// A submodule's git directory under `.git/modules` has the same noise
+/// subtrees as `.git` itself, and they are left out the same way. A
+/// submodule may be named after one (`logs`): its git directory is no noise.
+#[test]
+fn poll_watch_targets_skip_the_noise_subdirectories_of_submodule_git_directories() {
+    let registry = test_registry(true, HashSet::new());
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let repo = std::fs::canonicalize(tmp.path()).expect("canonicalize repo");
+    let modules = repo.join(".git").join("modules");
+    let submodules = [
+        modules.join("sub"),
+        modules.join("logs"),
+        modules.join("sub").join("modules").join("inner"),
+    ];
+    for git_dir in &submodules {
+        for kept in ["refs/heads", "info"] {
+            std::fs::create_dir_all(git_dir.join(kept)).expect("kept dir");
+        }
+        for noise in ["objects/ab", "logs/refs", "hooks", "refs/tags"] {
+            std::fs::create_dir_all(git_dir.join(noise)).expect("noise dir");
+        }
+        std::fs::write(git_dir.join("HEAD"), b"ref: refs/heads/main\n").expect("HEAD");
+    }
+
+    let targets = poll_watch_targets(&repo, &registry);
+
+    for git_dir in &submodules {
+        assert!(
+            targets.contains(&git_dir.join("refs").join("heads")),
+            "refs/heads of {} must stay polled, got: {targets:?}",
+            git_dir.display()
+        );
+        for noise in ["objects", "logs", "hooks", "refs/tags"] {
+            let dir = git_dir.join(noise);
+            assert!(
+                !targets.iter().any(|target| target.starts_with(&dir)),
+                "{} must not be polled, got: {targets:?}",
+                dir.display()
             );
         }
     }

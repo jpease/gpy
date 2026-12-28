@@ -219,7 +219,7 @@ impl ScriptPath {
     ///
     /// # Errors
     /// As [`Self::resolve`].
-    pub(super) fn resolve_with(&self, root: &Path, memo: &mut TrustMemo) -> Result<PathBuf> {
+    pub(crate) fn resolve_with(&self, root: &Path, memo: &mut TrustMemo) -> Result<PathBuf> {
         let (canonical_root, checks) = memo.for_root(root)?;
         let target = root.join(&self.0);
         let canonical = target

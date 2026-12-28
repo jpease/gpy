@@ -1,3 +1,4 @@
+use super::incremental::incremental_relative_path;
 use super::refresh::{
     agent_refresh_required, git_refresh_required, language_refresh_required, ui_refresh_required,
 };

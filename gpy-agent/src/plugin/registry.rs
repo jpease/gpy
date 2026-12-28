@@ -476,8 +476,87 @@ fn segment_clash(plugin: &DiscoveredPlugin, accepted: &[DiscoveredPlugin]) -> Op
 /// over bundled, else smaller id).
 #[must_use]
 pub fn discover_plugins() -> PluginDiscovery {
-    let _tally = crate::profiling::Tally::start(crate::profiling::Tallied::PluginDiscovery);
-    discover_plugins_in_roots(&plugin_roots())
+    let discover = || {
+        let _tally = crate::profiling::Tally::start(crate::profiling::Tallied::PluginDiscovery);
+        discover_plugins_in_roots(&plugin_roots())
+    };
+    // Only `gpy prompt` opens a pass, and it is built for Unix alone.
+    #[cfg(unix)]
+    return in_pass(discover);
+    #[cfg(not(unix))]
+    return discover();
+}
+
+/// Where the [`DiscoveryPass`] of a thread stands.
+#[cfg(unix)]
+enum PassState {
+    /// No pass is open: every call discovers.
+    Closed,
+    /// A pass is open and has not discovered yet.
+    Open,
+    /// What the open pass discovered.
+    Discovered(PluginDiscovery),
+}
+
+#[cfg(unix)]
+thread_local! {
+    static PASS: std::cell::RefCell<PassState> = const { std::cell::RefCell::new(PassState::Closed) };
+}
+
+/// While one is held, [`discover_plugins`] on this thread reads every
+/// manifest once and answers again from that. For `gpy prompt`, which draws
+/// one prompt and ends, and asks both for its script segments and for a
+/// theme a plugin provides. Everything longer-lived discovers afresh.
+#[cfg(unix)]
+pub(crate) struct DiscoveryPass {
+    /// Whether this value opened the pass, and so closes it.
+    opened: bool,
+}
+
+#[cfg(unix)]
+impl DiscoveryPass {
+    /// Open a pass on this thread, unless one is open.
+    pub(crate) fn begin() -> Self {
+        let opened = PASS.with(|cell| {
+            let mut state = cell.borrow_mut();
+            let closed = matches!(*state, PassState::Closed);
+            if closed {
+                *state = PassState::Open;
+            }
+            closed
+        });
+        Self { opened }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DiscoveryPass {
+    fn drop(&mut self) {
+        if self.opened {
+            PASS.with(|cell| *cell.borrow_mut() = PassState::Closed);
+        }
+    }
+}
+
+/// `discover()`, or within a [`DiscoveryPass`] what it returned the first
+/// time. No borrow is held while it runs.
+#[cfg(unix)]
+fn in_pass(discover: impl FnOnce() -> PluginDiscovery) -> PluginDiscovery {
+    let known = PASS.with(|cell| match &*cell.borrow() {
+        PassState::Discovered(known) => Some(known.clone()),
+        PassState::Closed | PassState::Open => None,
+    });
+    if let Some(discovered) = known {
+        return discovered;
+    }
+    let discovered = discover();
+    PASS.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if matches!(*state, PassState::Open) {
+            *state = PassState::Discovered(discovered.clone());
+        }
+    });
+    discovered
 }
 
 /// Every directory directly under a plugin root, listed without reading a
@@ -498,6 +577,37 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    /// Within a pass the manifests are read once; outside one, and once it
+    /// has ended, every call reads them.
+    #[cfg(unix)]
+    #[test]
+    fn a_discovery_pass_discovers_once() {
+        let runs = std::cell::Cell::new(0_u32);
+        let discover = || {
+            runs.set(runs.get().saturating_add(1));
+            PluginDiscovery::default()
+        };
+
+        drop(in_pass(discover));
+        drop(in_pass(discover));
+        assert_eq!(runs.get(), 2, "no pass is open");
+
+        let pass = DiscoveryPass::begin();
+        let nested = DiscoveryPass::begin();
+        drop(in_pass(discover));
+        drop(nested);
+        drop(in_pass(discover));
+        assert_eq!(
+            runs.get(),
+            3,
+            "a pass is open, and a nested one ends nothing"
+        );
+
+        drop(pass);
+        drop(in_pass(discover));
+        assert_eq!(runs.get(), 4, "the pass has ended");
+    }
 
     fn valid_manifest(id: &str) -> String {
         format!(

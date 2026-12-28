@@ -58,9 +58,11 @@ struct FlightGuard<'a, K: Eq> {
 
 impl<K: Eq> Drop for FlightGuard<'_, K> {
     fn drop(&mut self) {
+        // By identity: the key may by now name the flight that replaced an
+        // invalidated one.
         self.flights
             .lock_or_recover()
-            .retain(|(key, _)| key != self.key);
+            .retain(|(_, flight)| !Arc::ptr_eq(flight, &self.flight));
         *self.flight.done.lock_or_recover() = true;
         self.flight.finished.notify_all();
     }
@@ -141,9 +143,13 @@ impl<K: Eq + Hash + Clone> ProbeMemo<K> {
     }
 
     /// Become the prober for `key`, or get the probe already running for it.
+    /// A running probe that [`Self::retain`] invalidated stores nothing, so
+    /// it is not one to wait for.
     fn claim<'a>(&'a self, key: &'a K) -> Result<FlightGuard<'a, K>, Arc<Flight>> {
         let mut flights = self.flights.lock_or_recover();
-        if let Some((_, running)) = flights.iter().find(|(running_key, _)| running_key == key) {
+        if let Some((_, running)) = flights.iter().find(|(running_key, running)| {
+            running_key == key && !running.invalidated.load(Ordering::Relaxed)
+        }) {
             return Err(Arc::clone(running));
         }
         let flight = Arc::new(Flight::new());
@@ -279,6 +285,44 @@ mod tests {
             retried,
             Ok(Some("3.0".to_owned())),
             "a stale failure was kept"
+        );
+    }
+
+    /// A lookup made after an invalidation, while the probe it outdated
+    /// still runs, probes for itself instead of waiting for a result that
+    /// will not be kept.
+    #[test]
+    fn a_lookup_after_an_invalidation_probes_for_itself() {
+        use std::sync::mpsc;
+
+        let memo = &ProbeMemo::<u8>::new(8);
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (outdated, fresh) = std::thread::scope(|scope| {
+            let outdated = scope.spawn(move || {
+                memo.lookup_or_probe(&1, ProbePolicy::Spawn, || {
+                    started_tx.send(()).expect("report the start");
+                    release_rx.recv().expect("wait for the release");
+                    Some("1.0".to_owned())
+                })
+            });
+            started_rx.recv().expect("the first probe started");
+            memo.retain(|key| *key != 1);
+            let fresh = memo.lookup_or_probe(&1, ProbePolicy::Spawn, || Some("2.0".to_owned()));
+            release_tx.send(()).expect("release the first probe");
+            (outdated.join().expect("first lookup"), fresh)
+        });
+
+        assert_eq!(fresh, Ok(Some("2.0".to_owned())));
+        assert_eq!(
+            outdated,
+            Ok(Some("1.0".to_owned())),
+            "its caller still gets it"
+        );
+        assert_eq!(
+            memo.lookup_or_probe(&1, ProbePolicy::CachedOnly, || None),
+            Ok(Some("2.0".to_owned())),
+            "the outdated probe replaced the fresh version"
         );
     }
 

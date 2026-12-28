@@ -16,7 +16,7 @@ pub(crate) mod status_resolver;
 pub(crate) mod style_encoder;
 
 pub use color_depth::{ColorDepth, downgrade_sgr};
-pub use directory_resolver::DirectoryEnv;
+pub use directory_resolver::{DirectoryEnv, ResolvedCwd};
 pub use json::JsonFormatter;
 pub use prompt::PromptFormatter;
 pub use style_encoder::{PromptDialect, encode_ansi, encode_bash_prompt, encode_zsh_prompt};

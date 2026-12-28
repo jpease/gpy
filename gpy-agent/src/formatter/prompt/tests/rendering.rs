@@ -12,7 +12,7 @@ fn render_or_warn_takes_warn_and_empty_branch_on_error() {
         delimiter: '[',
         position: 3,
     };
-    let got = render_or_warn("directory segment", Err(error));
+    let got: Option<String> = render_or_warn("directory segment", Err(error));
     assert_eq!(got, None, "an error yields no segment");
 }
 

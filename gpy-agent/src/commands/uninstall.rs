@@ -141,7 +141,7 @@ pub fn run(options: &UninstallOptions) -> Result<ExitCode> {
     }
     restore_fish_prompt(&plan.config_home, &plan.data_root, &mut tally);
     report_fish_loader_backups(&plan.config_home);
-    remove_binaries(&plan.binaries, &mut tally);
+    remove_binaries(&plan.binaries, &plan.config_dir, &mut tally);
     remove_config(&plan.config_dir, options.purge_config, &mut tally);
     if let Some(cache) = &plan.cache {
         tally.remove(cache);
@@ -642,8 +642,12 @@ fn newest_backup(prompt: &Path, own_dir: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
-/// Delete the installers' binaries, or point at whoever owns them.
-fn remove_binaries(binaries: &Binaries, tally: &mut Tally) {
+/// Delete the installers' binaries and share directory, or point at whoever
+/// owns them. A share directory that overlaps `config_dir` (with
+/// `XDG_CONFIG_HOME=~/.local/share` it is the configuration directory) loses
+/// only the release's shell trees: the configuration is [`remove_config`]'s
+/// to keep or purge, and `plugins/` there may be the user's own.
+fn remove_binaries(binaries: &Binaries, config_dir: &Path, tally: &mut Tally) {
     match binaries {
         Binaries::Installer { bin_dir, share_dir } => {
             for name in ["gpy", "gpy-agent"] {
@@ -660,7 +664,13 @@ fn remove_binaries(binaries: &Binaries, tally: &mut Tally) {
                     tally.remove(&entry.path());
                 }
             }
-            tally.remove(share_dir);
+            if roots_overlap(share_dir, config_dir) {
+                for shell in SHELLS {
+                    tally.remove(&share_dir.join(shell.as_str()));
+                }
+            } else {
+                tally.remove(share_dir);
+            }
         }
         Binaries::Foreign {
             cellar,
@@ -700,7 +710,60 @@ fn remove_config(config_dir: &Path, purge: bool, tally: &mut Tally) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{PsView, ps_state};
+    use super::{Binaries, PsView, Tally, ps_state, remove_binaries};
+    use std::fs;
+    use std::path::Path;
+
+    /// With `XDG_CONFIG_HOME=~/.local/share` the installer's share directory
+    /// is the configuration directory. Removing the binaries takes the
+    /// release trees out of it and leaves the configuration, which only
+    /// `--purge-config` removes; a share directory of its own goes whole.
+    #[test]
+    fn a_share_directory_holding_the_configuration_keeps_it() {
+        // An installer layout under a home: a binary, and a share directory
+        // holding the release's Bash tree.
+        let installer_layout = |home: &Path| {
+            let bin_dir = home.join(".local").join("bin");
+            let share_dir = home.join(".local").join("share").join("gpy");
+            fs::create_dir_all(&bin_dir).expect("bin dir");
+            fs::create_dir_all(share_dir.join("bash")).expect("share dir");
+            fs::write(bin_dir.join("gpy"), "").expect("gpy");
+            fs::write(share_dir.join("bash").join("gpy.bash"), "").expect("bash tree");
+            (bin_dir, share_dir)
+        };
+        let home = tempfile::tempdir().expect("tempdir");
+        let (bin_dir, share_dir) = installer_layout(home.path());
+        fs::write(share_dir.join("config.toml"), "[ui]\n").expect("config");
+        fs::create_dir_all(share_dir.join("themes")).expect("themes dir");
+        fs::write(share_dir.join("themes").join("mine.toml"), "").expect("theme");
+        let mut tally = Tally {
+            skipped_rc: Vec::new(),
+            failed: Vec::new(),
+        };
+
+        let shared = Binaries::Installer {
+            bin_dir,
+            share_dir: share_dir.clone(),
+        };
+        remove_binaries(&shared, &share_dir, &mut tally);
+
+        assert!(share_dir.join("config.toml").is_file(), "the config went");
+        assert!(
+            share_dir.join("themes").join("mine.toml").is_file(),
+            "a user theme went"
+        );
+        assert!(!share_dir.join("bash").exists(), "the release tree stayed");
+        assert!(tally.failed.is_empty(), "{:?}", tally.failed);
+
+        let apart = tempfile::tempdir().expect("tempdir");
+        let (apart_bin, apart_share) = installer_layout(apart.path());
+        let own = Binaries::Installer {
+            bin_dir: apart_bin,
+            share_dir: apart_share.clone(),
+        };
+        remove_binaries(&own, &apart.path().join(".config").join("gpy"), &mut tally);
+        assert!(!apart_share.exists(), "a share directory of its own stayed");
+    }
 
     #[test]
     fn ps_output_maps_to_process_state() {

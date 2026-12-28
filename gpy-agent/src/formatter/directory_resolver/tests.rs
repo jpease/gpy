@@ -5,7 +5,7 @@
     clippy::missing_panics_doc
 )]
 
-use super::{DirectoryEnv, DirectoryResolver};
+use super::{DirectoryEnv, DirectoryResolver, ResolvedCwd};
 use crate::config::Config;
 use crate::formatter::{IsFirst, IsLast, SegmentPosition};
 use crate::template::VariableResolver;
@@ -647,7 +647,7 @@ fn truncate_to_repo_anchors_truncated_via_resolver() {
     let config = config_with_truncate_to_repo(crate::config::types::DirectoryDisplay::Truncated);
     let theme = ThemeConfig::default();
     let cwd = deep.to_str().expect("utf8 cwd");
-    let env = DirectoryEnv::probe(cwd, &config.ui.directory);
+    let env = DirectoryEnv::probe(cwd, &config.ui.directory, ResolvedCwd::default());
     let resolver =
         DirectoryResolver::new(cwd, false, &env, &config, &theme, SegmentPosition::MIDDLE);
     // m=5 (R,a,b,c,d) > N=3 -> R/…/c/d
@@ -672,7 +672,7 @@ fn truncate_to_repo_full_shows_whole_in_repo_path() {
     let config = config_with_truncate_to_repo(crate::config::types::DirectoryDisplay::Full);
     let theme = ThemeConfig::default();
     let cwd = deep.to_str().expect("utf8 cwd");
-    let env = DirectoryEnv::probe(cwd, &config.ui.directory);
+    let env = DirectoryEnv::probe(cwd, &config.ui.directory, ResolvedCwd::default());
     let resolver =
         DirectoryResolver::new(cwd, false, &env, &config, &theme, SegmentPosition::MIDDLE);
     assert_eq!(
@@ -692,7 +692,7 @@ fn truncate_to_repo_falls_back_when_not_in_repo() {
     let config = config_with_truncate_to_repo(crate::config::types::DirectoryDisplay::Full);
     let theme = ThemeConfig::default();
     let cwd = nested.to_str().expect("utf8 cwd");
-    let env = DirectoryEnv::probe(cwd, &config.ui.directory);
+    let env = DirectoryEnv::probe(cwd, &config.ui.directory, ResolvedCwd::default());
     let resolver =
         DirectoryResolver::new(cwd, false, &env, &config, &theme, SegmentPosition::MIDDLE);
     // Full + not in repo -> home-contracted absolute path unchanged.
@@ -756,7 +756,7 @@ fn enclosing_anchor_root_canonicalizes_a_symlinked_home() {
     let cwd = home.join("src");
     let link_str = link.to_str().expect("utf8 home");
     assert_eq!(
-        enclosing_anchor_root(cwd.to_str().expect("utf8"), Some(link_str)),
+        enclosing_anchor_root(cwd.to_str().expect("utf8"), Some(link_str), None),
         None
     );
 }

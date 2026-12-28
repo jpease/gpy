@@ -77,3 +77,37 @@ fn trailing_slash_home_is_still_not_an_anchor_root() {
 
     assert_eq!(env.repo, None);
 }
+
+/// A caller that resolved the directory itself gets the anchor a probe
+/// finds, and a repository rooted at `$HOME` is still no anchor.
+#[test]
+fn a_resolved_directory_anchors_as_a_probed_one_does() {
+    use super::ResolvedCwd;
+
+    let tmp = tempdir().expect("temp dir");
+    let root = fs::canonicalize(tmp.path()).expect("canonicalize root");
+    fs::create_dir_all(root.join(".git")).expect("mk .git");
+    let inside = root.join("src").join("deep");
+    fs::create_dir_all(&inside).expect("mk cwd");
+    let mut config = full_config();
+    config.ui.directory.truncate_to_repo = true;
+    let cwd = inside.to_str().expect("utf8 cwd");
+    let resolved = ResolvedCwd {
+        canonical: Some(&inside),
+        worktree_root: Some(&root),
+    };
+
+    let probed = DirectoryEnv::probe_with_home(cwd, &config.ui.directory, None);
+    assert!(probed.repo.is_some(), "the probe finds the repository");
+    assert_eq!(
+        DirectoryEnv::probe_resolved_with_home(cwd, &config.ui.directory, None, resolved),
+        probed
+    );
+
+    let home = root.to_str().expect("utf8 home").to_owned();
+    assert_eq!(
+        DirectoryEnv::probe_resolved_with_home(cwd, &config.ui.directory, Some(home), resolved)
+            .repo,
+        None
+    );
+}

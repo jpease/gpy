@@ -27,8 +27,8 @@ use crate::cache::instant_prompt::LangScope;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
-    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, SegmentPosition,
-    downgrade_sgr,
+    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, ResolvedCwd,
+    SegmentPosition, downgrade_sgr,
 };
 use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
@@ -118,8 +118,8 @@ impl Rendered {
 /// The shell is exiting: unregister it from the agent and remove the files
 /// kept for it.
 pub fn exit(pid: u32) {
-    let config = load_config().unwrap_or_default();
-    session::exit(&Link::new(agent_enabled(&config), pid), pid);
+    let (_config, enabled) = load_config_and_switch(false);
+    session::exit(&Link::new(enabled, pid), pid);
 }
 
 /// Render the prompt for the current directory (`$PWD`). A warning shows on
@@ -131,7 +131,10 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     // The session decides which warnings show; until it does, they are held.
     let _held = crate::debug::hold_stderr();
     let phases = Phases::begin(args.hook_start_us);
-    let config = phases.time("config_load", config_or_default);
+    let (config, enabled) = phases.time("config_load", || load_config_and_switch(true));
+    // The script segments and a theme a plugin provides both ask for the
+    // plugins: one read of the manifests answers both.
+    let _discovery = crate::plugin::DiscoveryPass::begin();
     // Plugin discovery reads every manifest: only when a segment needs it.
     let exports = phases.time("plugins", || {
         if config
@@ -143,7 +146,6 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
             collect_script_segments(&crate::plugin::discover_plugins(), &config)
         }
     });
-    let enabled = agent_enabled(&config);
     let mut session = phases.time("session_open", || {
         session::Session::open(args.pid, &args.instance, enabled)
     });
@@ -164,7 +166,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         ));
         (palette, vars)
     });
-    let (pwd, live) = logical_pwd();
+    let (pwd, live, canonical) = logical_pwd();
     let scripts = if exports.segments.is_empty() {
         None
     } else {
@@ -188,12 +190,9 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
             })
         })
     };
-    let (canonical, git_root) = phases.time("fs_probe", || {
-        // Whatever is at a removed directory's path, the shell is not in it.
-        let canonical = live.then(|| std::fs::canonicalize(&pwd).ok()).flatten();
-        let git_root = canonical.as_deref().and_then(find_git_root);
-        (canonical, git_root)
-    });
+    // Whatever is at a removed directory's path, the shell is not in it:
+    // such a directory has no canonical path.
+    let git_root = phases.time("fs_probe", || canonical.as_deref().and_then(find_git_root));
     let mut render = Render {
         dialect,
         link: Link::new(enabled, args.pid),
@@ -233,31 +232,43 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
     Ok(rendered)
 }
 
-/// The user's config, else the defaults, with a warning.
-fn config_or_default() -> Config {
-    load_config().unwrap_or_else(|e| {
-        crate::debug::warn_fallback("Config loading", "using defaults", &e);
-        Config::default()
-    })
+/// The user's config and whether agent mode is on. A config that fails to
+/// load gives the defaults, with a warning when `warn`, and the switch as
+/// the file itself holds it: the defaults have the agent on, and one invalid
+/// value elsewhere must not turn an agent the user switched off back on.
+fn load_config_and_switch(warn: bool) -> (Config, bool) {
+    match load_config() {
+        Ok(config) => {
+            let enabled = agent_enabled(&config);
+            (config, enabled)
+        }
+        Err(e) => {
+            if warn {
+                crate::debug::warn_fallback("Config loading", "using defaults", &e);
+            }
+            (Config::default(), crate::config::loader::agent_enabled().0)
+        }
+    }
 }
 
-/// `$PWD` when it names the working directory, else the physical one; and
-/// whether the working directory exists. A removed one has no physical
-/// path, so an absolute `$PWD` is taken as given, and `/` stands in for none.
-fn logical_pwd() -> (PathBuf, bool) {
+/// `$PWD` when it names the working directory, else the physical one;
+/// whether the working directory exists; and that directory with symlinks
+/// resolved, when it resolves. A removed one has no physical path, so an
+/// absolute `$PWD` is taken as given, and `/` stands in for none.
+fn logical_pwd() -> (PathBuf, bool, Option<PathBuf>) {
     let pwd = std::env::var_os("PWD")
         .map(PathBuf::from)
         .filter(|pwd| pwd.is_absolute());
     let Ok(physical) = std::env::current_dir() else {
-        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false);
+        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false, None);
     };
+    let canonical = std::fs::canonicalize(&physical).ok();
+    // A `$PWD` spelled as the physical path names it without being resolved.
     let same = |named: &PathBuf| {
-        std::fs::canonicalize(named)
-            .ok()
-            .zip(std::fs::canonicalize(&physical).ok())
-            .is_some_and(|(a, b)| a == b)
+        canonical.is_some()
+            && (*named == physical || std::fs::canonicalize(named).ok() == canonical)
     };
-    (pwd.filter(same).unwrap_or(physical), true)
+    (pwd.filter(same).unwrap_or(physical), true, canonical)
 }
 
 /// A non-empty environment value.
@@ -697,7 +708,17 @@ impl Render<'_> {
         let format = self.dialect.format();
         let position =
             SegmentPosition::new(IsLast::from(place.is_last), IsFirst::from(place.is_first));
-        let directory = DirectoryEnv::for_response(response, format, &self.config.ui.directory);
+        // The ancestors of a symlinked `$PWD` are not those of the directory
+        // it resolves to: the root found there stands only for a plain one.
+        let resolved = ResolvedCwd {
+            canonical: self.canonical.as_deref(),
+            worktree_root: self
+                .git_root
+                .as_deref()
+                .filter(|_| self.canonical.as_deref() == Some(self.pwd.as_path())),
+        };
+        let directory =
+            DirectoryEnv::for_resolved(response, format, &self.config.ui.directory, resolved);
         let ctx = RenderContext::new(self.config, self.theme, position)
             .with_palette(self.palette.clone())
             .with_prev_colors(None, parse_color(prev_bg).ok())

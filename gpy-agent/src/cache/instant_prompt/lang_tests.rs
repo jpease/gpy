@@ -217,7 +217,7 @@ fn per_key_cleanups_cover_every_scope() {
             None,
             |position, color| {
                 let ctx = render_context(&config, &theme, &palette, position, color);
-                render_all_dialects(&response, &ctx)
+                Ok(render_all_dialects(&response, &ctx))
             },
         )
         .expect("write the forgotten scope");

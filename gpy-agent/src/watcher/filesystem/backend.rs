@@ -2,13 +2,14 @@
 
 use super::super::watch_set::{OsOp, WatchMode, WatchSet};
 use super::super::{
-    WatchRegistry, is_git_noise_path, is_git_noise_relative, path_after_last_git_component,
+    WatchRegistry, is_git_noise_path, is_git_noise_relative, is_submodule_git_noise_dir,
+    path_after_last_git_component,
 };
 use super::attribution::{is_directory_create, is_in_git_dir, is_poll_directory_mtime_noise};
 use super::ignore::force_added::prime_force_added;
 use super::meta_poll::MetadataPoller;
 use super::queue::EventSender;
-use super::{FileSystemWatcher, path_is_gitignored};
+use super::{FileSystemWatcher, holds_force_added, path_is_gitignored};
 use crate::sync_ext::MutexExt;
 use crate::{Error, Result};
 use notify::event::{EventKind, RemoveKind};
@@ -658,12 +659,15 @@ pub(super) fn poll_targets_from(
 }
 
 /// Whether `root`'s poll expansion skips `path`: git noise ([`is_git_noise_path`],
-/// or the same subtrees below a `root` that is itself a git directory), or a
+/// or the same subtrees below a `root` that is itself a git directory or
+/// below a submodule's git directory in `.git/modules`), or a
 /// gitignored path outside `.git` (ignore rules never apply inside it). A
 /// registered reload path is never skipped for being ignored: its changes
-/// reload the config or theme whatever git makes of them.
+/// reload the config or theme whatever git makes of them. Neither is an
+/// ignored directory with a force-added file below it, whose edits change
+/// `git status`.
 pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry>) -> bool {
-    if is_git_noise_path(path) {
+    if is_git_noise_path(path) || is_submodule_git_noise_dir(path) {
         return true;
     }
     if routes_to_gitdir(root, registry) && path.strip_prefix(root).is_ok_and(is_git_noise_relative)
@@ -673,6 +677,7 @@ pub(super) fn poll_prunes(root: &Path, path: &Path, registry: &Arc<WatchRegistry
     !is_in_git_dir(path)
         && registry.reload_kind(path).is_none()
         && path_is_gitignored(root, path, registry)
+        && !holds_force_added(root, path, registry)
 }
 
 /// Keep the poll expansion in step with the tree: `PollWatcher` scans one

@@ -467,7 +467,7 @@ fn a_language_write_refused_for_its_epoch_writes_no_presence_marker() {
             Some(&stale),
             |position, color| {
                 let ctx = render_context(&config, &theme, &palette, position, color);
-                render_all_dialects(&response, &ctx)
+                Ok(render_all_dialects(&response, &ctx))
             },
         )
         .expect("refused write");

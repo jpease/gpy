@@ -3,7 +3,7 @@
 
 use super::super::WatchRegistry;
 use super::super::submodule_links::refresh_with_owners;
-use super::{FileFingerprint, Lookup, fingerprint_file};
+use super::{FileFingerprint, Lookup};
 use crate::cache::bounded::{IGNORE_CACHE_CAPACITY, evict_to_capacity};
 use crate::sync_ext::MutexExt;
 use crate::watcher::{GitPaths, PendingCallback, PendingEvent};
@@ -162,7 +162,9 @@ enum ForceAddedRefresh {
 pub(in crate::watcher::filesystem) type ForceAddedCache = Mutex<HashMap<PathBuf, CachedForceAdded>>;
 
 /// Force-added files (`git add -f`) for `repo_root`, cached by index
-/// fingerprint and ignore-rule generation.
+/// fingerprint and ignore-rule generation. The event thread reads that
+/// fingerprint as [`super::IgnoreCaches::index_fingerprint`] keeps it, not from the
+/// file for every ignored path.
 ///
 /// The shared mutex is never held across `git ls-files`. A stale set is served
 /// while one background thread refreshes. Only a [`Lookup::Wait`] caller runs
@@ -185,7 +187,7 @@ fn force_added_set_or_wait(
     lookup: Lookup,
     waiter: Option<Waiter<'_>>,
 ) -> Arc<HashSet<PathBuf>> {
-    let index_signature = fingerprint_file(&registry.ignore().repo_git_paths(repo_root).index);
+    let index_signature = registry.ignore().index_fingerprint(repo_root, lookup);
     let rules_generation = registry.ignore().rules_generation();
     let tick = registry.ignore().next_tick();
 
@@ -245,13 +247,12 @@ fn force_added_set_or_wait(
 /// waiting paths are dropped.
 fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSet<PathBuf>> {
     let ignore = registry.ignore();
-    let index = ignore.repo_git_paths(repo_root).index;
     let mut attempts_left = LISTING_ATTEMPTS;
     let (index_signature, rules_generation, listed, raced) = loop {
-        let index_signature = fingerprint_file(&index);
+        let index_signature = ignore.index_fingerprint(repo_root, Lookup::Wait);
         let rules_generation = ignore.rules_generation();
         let listed = (ignore.ls_files)(repo_root);
-        let raced = fingerprint_file(&index) != index_signature
+        let raced = ignore.index_fingerprint(repo_root, Lookup::Wait) != index_signature
             || ignore.rules_generation() != rules_generation;
         attempts_left = attempts_left.saturating_sub(1);
         if !raced || listed.is_none() || attempts_left == 0 {
@@ -269,6 +270,7 @@ fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSe
     cached.rules_generation = rules_generation;
     let waiting = std::mem::take(&mut cached.waiting);
     let previous = Arc::clone(&cached.files);
+    let relisted = cached.populated;
     let landed = listed.is_some();
     if let Some(files) = listed {
         cached.files = Arc::new(files.into_iter().collect());
@@ -290,6 +292,12 @@ fn refresh_force_added(repo_root: &Path, registry: &WatchRegistry) -> Arc<HashSe
     drop(cache);
     if landed {
         waiting.deliver(repo_root, registry, &previous, &files, raced);
+        // Not for a first listing: an arming walk runs it before it looks.
+        if relisted && *previous != *files {
+            for listener in ignore.listeners() {
+                listener.force_added_changed(repo_root);
+            }
+        }
     }
     files
 }

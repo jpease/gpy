@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use super::bounded::evict_to_capacity;
 
 /// TTL (seconds) from `language.cache_ttl_hours`, governing every [`TtlMap`]
-/// built with [`TtlMap::new`] (the language version, mise and venv caches). A
+/// built with [`TtlMap::new`] (the language version and venv caches). A
 /// cache with another lifetime uses [`TtlMap::with_ttl`].
 static SHARED_CACHE_TTL_SECONDS: AtomicU64 = AtomicU64::new(24 * 60 * 60);
 
