@@ -307,9 +307,14 @@ impl InstantPromptCache {
     }
 
     /// The files of [`Self::touch_git`], each given `mtime` if there is one.
+    /// A `prev_bg` the key's record does not hold has no files to vouch for:
+    /// files left from before the record forgot it missed every publish
+    /// since, so the caller's write renders them again and records it.
     fn visit_git(&self, path: &Path, prev_bg: Option<&str>, mtime: Option<SystemTime>) -> bool {
         let key = path_to_cache_key(&find_project_root(path));
-        let contexts = self.known_contexts(&key, prev_bg);
+        let Some(contexts) = self.contexts_holding(&key, prev_bg) else {
+            return false;
+        };
 
         // Held for the whole call, as in `write_cache_file` and `remove_git`.
         let mut cache = self.last_written.lock_or_recover();
@@ -506,6 +511,26 @@ impl InstantPromptCache {
             }
             contexts.list.clone()
         })
+    }
+
+    /// `key`'s known contexts, as its most recent use, when `prev_bg` is one
+    /// of them; nothing is recorded.
+    fn contexts_holding(&self, key: &str, prev_bg: Option<&str>) -> Option<Vec<Option<String>>> {
+        let mut guard = self.seen_contexts.write_or_recover();
+        let seen = &mut *guard;
+        let contexts = seen.entries.get_mut(key)?;
+        if !contexts
+            .list
+            .iter()
+            .any(|known| known.as_deref() == prev_bg)
+        {
+            return None;
+        }
+        seen.tick = seen.tick.wrapping_add(1);
+        contexts.tick = seen.tick;
+        let known = contexts.list.clone();
+        drop(guard);
+        Some(known)
     }
 
     /// Run `update` on `key`'s record, created if missing, as its most recent
