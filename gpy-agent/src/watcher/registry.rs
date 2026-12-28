@@ -129,6 +129,7 @@ impl WatchRegistry {
             guard.remove(root);
             worktree_guard.remove(root);
             self.submodule_links.forget_root(root);
+            self.ignore.forget_root(root);
         }
     }
 

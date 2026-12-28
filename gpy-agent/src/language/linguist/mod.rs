@@ -74,7 +74,11 @@ impl Language {
     /// and the file's leading `contents`: a shebang overrides the path, a
     /// single candidate wins, then content heuristics narrow the field, and
     /// the highest priority breaks any remaining tie (the last of equals).
-    pub(crate) fn pick(path_candidates: &[Self], contents: &[u8]) -> Option<Self> {
+    pub(crate) fn pick(
+        path_candidates: &[Self],
+        contents: &[u8],
+        heuristics: &Heuristics,
+    ) -> Option<Self> {
         let by_shebang = from_shebang(contents);
         let languages = if by_shebang.is_empty() {
             path_candidates
@@ -93,7 +97,7 @@ impl Language {
         let by_heuristics: Vec<Self> = languages
             .iter()
             .copied()
-            .filter(|language| matches_heuristics(*language, &text))
+            .filter(|language| heuristics.matches(*language, &text))
             .collect();
         match by_heuristics.as_slice() {
             [] => highest_priority(languages),
@@ -197,23 +201,38 @@ fn is_separator(byte: u8) -> bool {
     std::path::is_separator(char::from(byte))
 }
 
-/// Whether any of `language`'s heuristics matches `text`; false for a
-/// language without heuristics.
-fn matches_heuristics(language: Language, text: &str) -> bool {
-    static HEURISTICS: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
-        table::HEURISTICS
+/// The compiled content heuristics, for one scan.
+///
+/// A regex keeps its match caches, tens of KB each, for up to nine threads,
+/// and every scan walks on new threads. A clone shares the compiled program
+/// but not the caches, so they go when the scan ends.
+pub(crate) struct Heuristics(Vec<(Language, Regex)>);
+
+impl Heuristics {
+    /// Heuristics with no match caches yet; compiled once per process.
+    pub(crate) fn for_scan() -> Self {
+        /// Only cloned, never matched with: its caches would stay.
+        static COMPILED: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
+            table::HEURISTICS
+                .iter()
+                .filter_map(|(language, patterns)| {
+                    Regex::new_many(patterns)
+                        .ok()
+                        .map(|regex| (*language, regex))
+                })
+                .collect()
+        });
+        Self(COMPILED.clone())
+    }
+
+    /// Whether any of `language`'s heuristics matches `text`; false for a
+    /// language without heuristics.
+    fn matches(&self, language: Language, text: &str) -> bool {
+        self.0
             .iter()
-            .filter_map(|(language, patterns)| {
-                Regex::new_many(patterns)
-                    .ok()
-                    .map(|regex| (*language, regex))
-            })
-            .collect()
-    });
-    HEURISTICS
-        .iter()
-        .find(|(candidate, _)| *candidate == language)
-        .is_some_and(|(_, regex)| regex.is_match(text))
+            .find(|(candidate, _)| *candidate == language)
+            .is_some_and(|(_, regex)| regex.is_match(text))
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +241,10 @@ mod tests {
 
     fn names(languages: &[Language]) -> Vec<&'static str> {
         languages.iter().map(|language| language.name()).collect()
+    }
+
+    fn picked(candidates: &[Language], contents: &[u8]) -> Option<&'static str> {
+        Language::pick(candidates, contents, &Heuristics::for_scan()).map(Language::name)
     }
 
     #[test]
@@ -329,8 +352,7 @@ mod tests {
     fn pick_prefers_shebang_then_heuristics_then_priority() {
         let header = Language::from_path(Path::new("x.h"));
         assert_eq!(names(&header), ["C", "C++", "Objective-C"]);
-        let pick =
-            |contents: &str| Language::pick(&header, contents.as_bytes()).map(Language::name);
+        let pick = |contents: &str| picked(&header, contents.as_bytes());
         assert_eq!(pick("#include <vector>\n"), Some("C++"));
         assert_eq!(pick("int x;\n"), Some("C"), "priority 75 breaks the tie");
         assert_eq!(pick("#!/usr/bin/env python3\n"), Some("Python"));
@@ -348,15 +370,15 @@ mod tests {
             ("x.h", "/**\n @class Foo\n */\nint x;\n", "C"),
         ] {
             let candidates = Language::from_path(Path::new(file));
-            let picked = Language::pick(&candidates, contents.as_bytes()).map(Language::name);
-            assert_eq!(picked, Some(language), "{file}: {contents:?}");
+            let name = picked(&candidates, contents.as_bytes());
+            assert_eq!(name, Some(language), "{file}: {contents:?}");
         }
     }
 
     #[test]
     fn heuristics_read_content_that_is_not_utf8() {
         let header = Language::from_path(Path::new("x.h"));
-        let pick = |contents: &[u8]| Language::pick(&header, contents).map(Language::name);
+        let pick = |contents: &[u8]| picked(&header, contents);
         assert_eq!(
             pick(b"// \xa9 2026\n#include <vector>\n"),
             Some("C++"),

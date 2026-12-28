@@ -2,8 +2,8 @@
 //! its path is ambiguous (up to 50 KB) or unmatched (a shebang-sized prefix).
 
 use crate::Result;
-use crate::language::filters;
-use crate::language::linguist::{self, Language};
+use crate::language::filters::Exclusions;
+use crate::language::linguist::{self, Heuristics, Language};
 use crate::language::project_root::MARKER_SCAN_LIMIT;
 use std::path::Path;
 
@@ -159,12 +159,13 @@ impl Detector {
     /// If an ambiguous path's fallback content read fails.
     pub fn detect_file(path: &Path) -> Result<Option<DetectedLanguage>> {
         let directory = path.parent().unwrap_or(path);
-        let detected = detect_language(path, directory).map_err(|error| {
-            crate::Error::language(format!(
-                "language detection failed for {}: {error}",
-                path.display()
-            ))
-        })?;
+        let detected =
+            detect_language(path, directory, &Heuristics::for_scan()).map_err(|error| {
+                crate::Error::language(format!(
+                    "language detection failed for {}: {error}",
+                    path.display()
+                ))
+            })?;
         let Some(language) = detected else {
             return Ok(None);
         };
@@ -343,14 +344,17 @@ fn walk_directory(
     let visited = AtomicUsize::new(0);
     let over_budget = AtomicBool::new(false);
     let root = path.to_path_buf();
+    let exclusions = Exclusions::for_scan();
+    let heuristics = Heuristics::for_scan();
     ignore::WalkBuilder::new(path)
         .threads(walk_threads())
-        .filter_entry(move |entry| !filters::is_excluded(&root, entry))
+        .filter_entry(move |entry| !exclusions.exclude(&root, entry))
         .build_parallel()
         .run(|| {
             let thread_sender = sender.clone();
             let visited_files = &visited;
             let budget_spent = &over_budget;
+            let scan_heuristics = &heuristics;
             Box::new(move |result| {
                 let Ok(entry) = result else {
                     return ignore::WalkState::Continue;
@@ -362,7 +366,7 @@ fn walk_directory(
                     budget_spent.store(true, Ordering::Relaxed);
                     return ignore::WalkState::Quit;
                 }
-                if let Ok(Some(language)) = detect_language(entry.path(), path) {
+                if let Ok(Some(language)) = detect_language(entry.path(), path, scan_heuristics) {
                     let bytes = if include_file_sizes {
                         entry.metadata().map_or(0_u64, |metadata| metadata.len())
                     } else {
@@ -399,7 +403,11 @@ fn walk_directory(
 ///
 /// # Errors
 /// If the fallback read fails.
-fn detect_language(path: &Path, root: &Path) -> std::io::Result<Option<Language>> {
+fn detect_language(
+    path: &Path,
+    root: &Path,
+    heuristics: &Heuristics,
+) -> std::io::Result<Option<Language>> {
     let stripped = strip_suffix_extensions(path);
     let probe = stripped.as_deref().unwrap_or(path);
 
@@ -414,7 +422,7 @@ fn detect_language(path: &Path, root: &Path) -> std::io::Result<Option<Language>
         READ_LIMIT
     };
     let contents = crate::fs_util::read_regular_file_capped(path, read_limit)?;
-    Ok(Language::pick(&candidates, &contents))
+    Ok(Language::pick(&candidates, &contents, heuristics))
 }
 
 /// Strips trailing [`STRIPPED_SUFFIX_EXTENSIONS`]; `None` if none present.
