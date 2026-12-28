@@ -390,6 +390,15 @@ impl IgnoreCaches {
         self.rules_changed();
     }
 
+    /// Drop the compiled ignore files of a repository no longer watched: a
+    /// compiled file takes up to hundreds of KB. A lookup below a nested
+    /// repository that is still watched compiles its files again.
+    pub(in crate::watcher) fn forget_root(&self, repo_root: &Path) {
+        self.ignore_files
+            .lock_or_recover()
+            .retain(|(_, root, _), _| !root.starts_with(repo_root));
+    }
+
     /// Ignore files with a cached compilation.
     #[cfg(test)]
     fn cached_ignore_files(&self) -> Vec<PathBuf> {
@@ -759,6 +768,27 @@ mod tests {
             }
             assert!(!path_is_gitignored(&repo, &hot_file, &registry));
         }
+    }
+
+    #[test]
+    fn unwatching_a_repository_drops_its_compiled_ignore_files() {
+        let registry = registry_with_global(Some(PathBuf::from("/gpy-global-excludes")));
+        let (left, kept) = (PathBuf::from("/gpy-left"), PathBuf::from("/gpy-left-kept"));
+        for repo in [&left, &kept] {
+            assert!(!path_is_gitignored(repo, &repo.join("src/a.rs"), &registry));
+        }
+        let cached_before = registry.ignore().cached_ignore_files().len();
+
+        registry.remove_roots([left.as_path()]);
+
+        let cached = registry.ignore().cached_ignore_files();
+        assert!(cached.contains(&kept.join("src/.gitignore")), "{cached:?}");
+        assert!(!cached.iter().any(|file| file.starts_with(&left)));
+        assert_eq!(
+            cached.len().saturating_mul(2),
+            cached_before,
+            "the global excludes file compiled for the left repository goes too"
+        );
     }
 
     /// `/dist` in a nested `.gitignore` is anchored to that directory.
