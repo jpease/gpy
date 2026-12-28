@@ -10,7 +10,8 @@
 
 use super::output;
 use super::setup::{
-    DataRoot, Environment, VERSION_STAMP, check_sourceable, is_in_place, shell_dir_for,
+    DataRoot, Environment, VERSION_STAMP, check_sourceable, generated_completion, is_in_place,
+    shell_dir_for,
 };
 use crate::shell::Shell;
 use crate::{Error, Result};
@@ -627,8 +628,10 @@ pub(super) fn install_files(
                     generated,
                 )?);
             }
-            Shell::Zsh => staged_completion = Some(("completions/_gpy", generated)),
-            Shell::Bash => staged_completion = Some(("completions/gpy.bash", generated)),
+            Shell::Zsh | Shell::Bash => {
+                staged_completion =
+                    generated_completion(shell).map(|relative| (relative, generated));
+            }
         }
     }
 

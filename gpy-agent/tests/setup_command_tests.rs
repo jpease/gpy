@@ -48,6 +48,46 @@ fn bash_setup_wires_bashrc_and_a_login_loader() {
     assert!(profile.contains(". \"$HOME/.bashrc\""), "{profile}");
 }
 
+/// A shell wired where a later run cannot see it (zsh under a `ZDOTDIR` that
+/// only zsh sets) keeps the completion its own setup generated: the later
+/// run reinstalls its tree, and the generated file with it.
+#[test]
+fn setup_for_one_shell_keeps_the_completion_generated_for_another() {
+    let home = TempDir::new().unwrap();
+    let zdotdir = home.path().join("zdot");
+    fs::create_dir_all(&zdotdir).unwrap();
+    let mut zsh_setup = Command::new(env!("CARGO_BIN_EXE_gpy"));
+    zsh_setup
+        .arg("setup")
+        .args(["--non-interactive", "--from"])
+        .arg(repo_root())
+        .args(["--shell", "zsh"])
+        .current_dir(home.path())
+        .env_clear()
+        .env("HOME", home.path())
+        .env("ZDOTDIR", &zdotdir)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GPY_NERD_FONT", "0");
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        zsh_setup.env("LLVM_PROFILE_FILE", profile);
+    }
+    assert_ok(&zsh_setup.output().unwrap());
+    let generated = home.path().join(".local/share/gpy/zsh/completions/_gpy");
+    assert!(generated.is_file(), "zsh setup generates its completion");
+    assert_eq!(block_count(&zdotdir.join(".zshrc")), 1);
+
+    assert_ok(&setup(home.path(), &["--shell", "bash"]));
+
+    assert!(
+        !home.path().join(".zshrc").exists(),
+        "the bash run was meant not to see zsh wired"
+    );
+    assert!(
+        generated.is_file(),
+        "the zsh completion went with the bash setup"
+    );
+}
+
 /// A `.bashrc` that counts its runs, then stops (as most do) in a
 /// non-interactive shell, before GPY's block.
 const COUNTING_BASHRC: &str = "GPY_TEST_BASHRC_RUNS=$((${GPY_TEST_BASHRC_RUNS:-0} + 1))\ncase $- in *i*) ;; *) return ;; esac\n";
