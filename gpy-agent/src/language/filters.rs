@@ -178,10 +178,42 @@ const DOCUMENTATION_GLOBS: &[&str] = &[
     "!**/[Ss]amples/**",
 ];
 
-/// The exclusion globs, compiled once per process: compiling them costs more
-/// than walking a small repository. Every glob starts with `**/`, so the set
-/// has no root of its own and is matched against root-relative paths.
-static EXCLUSIONS: LazyLock<Override> = LazyLock::new(build_exclusions);
+/// The compiled exclusion globs, for one scan.
+///
+/// A glob set keeps its match caches, hundreds of KB here, for up to nine
+/// threads, and every scan walks on new threads. A clone shares the compiled
+/// program but not the caches, so they go when the scan ends.
+pub(super) struct Exclusions(Override);
+
+impl Exclusions {
+    /// Exclusions with no match caches yet. The globs are compiled once per
+    /// process: compiling them costs more than walking a small repository.
+    /// Every glob starts with `**/`, so the set has no root of its own and is
+    /// matched against root-relative paths.
+    pub(super) fn for_scan() -> Self {
+        /// Only cloned, never matched with: its caches would stay.
+        static COMPILED: LazyLock<Override> = LazyLock::new(build_exclusions);
+        Self(COMPILED.clone())
+    }
+
+    /// Whether the walk rooted at `root` skips `entry`. The match is on the
+    /// path below `root`, so a project that itself lives under a directory
+    /// named `vendor` or `docs` is still scanned.
+    pub(super) fn exclude(&self, root: &Path, entry: &ignore::DirEntry) -> bool {
+        let is_dir = entry
+            .file_type()
+            .is_some_and(|file_type| file_type.is_dir());
+        entry
+            .path()
+            .strip_prefix(root)
+            .is_ok_and(|relative| self.match_path(relative, is_dir))
+    }
+
+    /// Whether the globs match `relative`, a path below the walk root.
+    fn match_path(&self, relative: &Path, is_dir: bool) -> bool {
+        self.0.matched(relative, is_dir).is_ignore()
+    }
+}
 
 /// Builds the exclusion [`Override`]. Globs are validated by tests; failure
 /// arms degrade to an unfiltered walk rather than abort the daemon.
@@ -193,24 +225,6 @@ fn build_exclusions() -> Override {
         }
     }
     builder.build().unwrap_or_else(|_| Override::empty())
-}
-
-/// Whether the walk rooted at `root` skips `entry`. The match is on the path
-/// below `root`, so a project that itself lives under a directory named
-/// `vendor` or `docs` is still scanned.
-pub(super) fn is_excluded(root: &Path, entry: &ignore::DirEntry) -> bool {
-    let is_dir = entry
-        .file_type()
-        .is_some_and(|file_type| file_type.is_dir());
-    entry
-        .path()
-        .strip_prefix(root)
-        .is_ok_and(|relative| excludes(relative, is_dir))
-}
-
-/// Whether the exclusion globs match `relative`, a path below the walk root.
-fn excludes(relative: &Path, is_dir: bool) -> bool {
-    EXCLUSIONS.matched(relative, is_dir).is_ignore()
 }
 
 #[cfg(test)]
@@ -237,7 +251,7 @@ mod tests {
             "docs/guide.md",
         ] {
             assert!(
-                excludes(Path::new(path), false),
+                Exclusions::for_scan().match_path(Path::new(path), false),
                 "{path} should be excluded"
             );
         }
@@ -247,7 +261,7 @@ mod tests {
     fn ordinary_source_paths_are_not_ignored() {
         for path in ["src/main.rs", "lib/app.py", "cmd/server/main.go"] {
             assert!(
-                !excludes(Path::new(path), false),
+                !Exclusions::for_scan().match_path(Path::new(path), false),
                 "{path} should not be excluded"
             );
         }
