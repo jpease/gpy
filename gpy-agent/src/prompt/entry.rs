@@ -6,7 +6,8 @@ use super::pill::Place;
 use crate::cache::InstantPromptCache;
 use crate::cache::instant_prompt::{LANG_MARKER_EMPTY, LangScope};
 use crate::env_config::{GIT_INSTANT_CACHE_TTL_SECONDS, LANGUAGE_CACHE_TTL_SECONDS};
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 /// The cache variant at `place` (`git`, `git_first`, `git_last`,
 /// `git_first_last`), as the agent's `position_suffix` names its files.
@@ -49,8 +50,6 @@ impl Presence {
 /// the empty file of an older agent included, is "present". Its mtime is
 /// the answer's age.
 pub(super) fn language_presence(key: &Path, scope: &LangScope, dialect: Dialect) -> Presence {
-    use std::io::Read as _;
-
     let Some(marker) =
         InstantPromptCache::lang_marker_for_dir(key, scope, dialect.prompt_dialect())
             .ok()
@@ -122,17 +121,20 @@ pub(super) fn read_entry(
         dialect,
     )
     .ok()?;
-    let (path, variant) = if !exact.is_file() && !prev_bg.is_empty() {
-        (
-            InstantPromptCache::scoped_file_for_dir(key, suffix, None, scope, dialect).ok()?,
-            true,
-        )
-    } else {
-        (exact, false)
+    // One open per candidate: the handle gives the age and the text.
+    let open = |path: PathBuf| {
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+        Some((file, metadata))
     };
-    let metadata = std::fs::metadata(&path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)?;
+    let ((mut file, metadata), variant) = match open(exact) {
+        Some(opened) => (opened, false),
+        None if prev_bg.is_empty() => return None,
+        None => (
+            open(InstantPromptCache::scoped_file_for_dir(key, suffix, None, scope, dialect).ok()?)?,
+            true,
+        ),
+    };
     let ttl = if base == "git" {
         GIT_INSTANT_CACHE_TTL_SECONDS.count()
     } else {
@@ -141,7 +143,8 @@ pub(super) fn read_entry(
     let stale = metadata
         .modified()
         .is_ok_and(|modified| is_stale(modified, ttl));
-    let text = std::fs::read_to_string(&path).ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
     Some(Entry {
         text: text.trim_end_matches('\n').to_owned(),
         stale,

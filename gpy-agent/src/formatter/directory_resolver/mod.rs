@@ -35,6 +35,18 @@ struct RepoAnchor {
     root: PathBuf,
 }
 
+/// What a caller that resolved `cwd` itself knows, so the probe need not
+/// find it again.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResolvedCwd<'a> {
+    /// `cwd` with symlinks resolved.
+    pub canonical: Option<&'a Path>,
+    /// The nearest directory at or above `cwd` that holds a `.git`,
+    /// canonical. Only from a caller whose `cwd` is itself canonical: the
+    /// ancestors of a symlinked path are other directories.
+    pub worktree_root: Option<&'a Path>,
+}
+
 /// Nothing probed: no home contraction, no repository anchoring.
 static UNPROBED: DirectoryEnv = DirectoryEnv {
     home: None,
@@ -46,9 +58,21 @@ impl DirectoryEnv {
     /// drawn as prompt text, [`Self::unprobed`] otherwise.
     #[must_use]
     pub fn for_response(response: &Response, format: Format, settings: &DirectorySettings) -> Self {
+        Self::for_resolved(response, format, settings, ResolvedCwd::default())
+    }
+
+    /// [`Self::for_response`] with what the caller has `resolved` about the
+    /// directory already.
+    #[must_use]
+    pub fn for_resolved(
+        response: &Response,
+        format: Format,
+        settings: &DirectorySettings,
+        resolved: ResolvedCwd<'_>,
+    ) -> Self {
         match response {
             Response::Directory { cwd, .. } if !Format::is_json(format) => {
-                Self::probe(cwd, settings)
+                Self::probe(cwd, settings, resolved)
             }
             _ => UNPROBED.clone(),
         }
@@ -61,23 +85,39 @@ impl DirectoryEnv {
     }
 
     /// Read the home directory and, when `settings` anchor at the repository
-    /// root, canonicalize `cwd` and find the repository enclosing it. A home
-    /// that is not UTF-8 cannot prefix `cwd`, which is, so it counts as none.
-    fn probe(cwd: &str, settings: &DirectorySettings) -> Self {
+    /// root, canonicalize `cwd` and find the repository enclosing it, unless
+    /// `resolved` has them. A home that is not UTF-8 cannot prefix `cwd`,
+    /// which is, so it counts as none.
+    fn probe(cwd: &str, settings: &DirectorySettings, resolved: ResolvedCwd<'_>) -> Self {
         let home =
             crate::paths::home_path().and_then(|path| path.into_os_string().into_string().ok());
-        Self::probe_with_home(cwd, settings, home)
+        Self::probe_resolved_with_home(cwd, settings, home, resolved)
+    }
+
+    /// [`Self::probe`] with `home` in place of the ambient home, nothing
+    /// resolved beforehand.
+    #[cfg(test)]
+    fn probe_with_home(cwd: &str, settings: &DirectorySettings, raw_home: Option<String>) -> Self {
+        Self::probe_resolved_with_home(cwd, settings, raw_home, ResolvedCwd::default())
     }
 
     /// [`Self::probe`] with `home` in place of the ambient home.
-    fn probe_with_home(cwd: &str, settings: &DirectorySettings, raw_home: Option<String>) -> Self {
+    fn probe_resolved_with_home(
+        cwd: &str,
+        settings: &DirectorySettings,
+        raw_home: Option<String>,
+        resolved: ResolvedCwd<'_>,
+    ) -> Self {
         let home = raw_home.map(|path| normalize_cwd(&path));
         let anchors = settings.truncate_to_repo && anchors_to_repo(settings.display);
         let repo = anchors
-            .then(|| enclosing_anchor_root(cwd, home.as_deref()))
+            .then(|| enclosing_anchor_root(cwd, home.as_deref(), resolved.worktree_root))
             .flatten()
             .map(|root| RepoAnchor {
-                canonical_cwd: std::fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd)),
+                canonical_cwd: resolved.canonical.map_or_else(
+                    || std::fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd)),
+                    Path::to_path_buf,
+                ),
                 root,
             });
         Self { home, repo }
@@ -199,10 +239,18 @@ fn normalize_cwd(cwd: &str) -> String {
     }
 }
 
-/// Enclosing git repo root for `cwd`, minus a root that is `$HOME`. Canonicalizes
-/// `home` only when a root was found.
-fn enclosing_anchor_root(cwd: &str, home: Option<&str>) -> Option<PathBuf> {
-    let found_root = crate::git::find_repo_root(Path::new(cwd));
+/// Enclosing git repo root for `cwd` (`known_root` when the caller found it),
+/// minus a root that is `$HOME`. Canonicalizes `home` only when a root was
+/// found.
+fn enclosing_anchor_root(
+    cwd: &str,
+    home: Option<&str>,
+    known_root: Option<&Path>,
+) -> Option<PathBuf> {
+    let found_root = known_root.map_or_else(
+        || crate::git::find_repo_root(Path::new(cwd)),
+        |root| Some(root.to_path_buf()),
+    );
     let canonical_home = found_root
         .as_ref()
         .and(home)

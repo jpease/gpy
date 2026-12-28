@@ -27,8 +27,8 @@ use crate::cache::instant_prompt::LangScope;
 use crate::config::{Config, loader::load_config};
 use crate::env_config::{AGENT_ENABLED, SHOW_STATUS};
 use crate::formatter::{
-    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, SegmentPosition,
-    downgrade_sgr,
+    ColorDepth, DirectoryEnv, IsFirst, IsLast, PromptFormatter, RenderContext, ResolvedCwd,
+    SegmentPosition, downgrade_sgr,
 };
 use crate::ipc::Response;
 use crate::template::{Palette, parse_color};
@@ -163,7 +163,7 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
         ));
         (palette, vars)
     });
-    let (pwd, live) = logical_pwd();
+    let (pwd, live, canonical) = logical_pwd();
     let scripts = if exports.segments.is_empty() {
         None
     } else {
@@ -187,12 +187,9 @@ pub fn render(dialect: Dialect, args: PromptArgs, shell_version: &str) -> Result
             })
         })
     };
-    let (canonical, git_root) = phases.time("fs_probe", || {
-        // Whatever is at a removed directory's path, the shell is not in it.
-        let canonical = live.then(|| std::fs::canonicalize(&pwd).ok()).flatten();
-        let git_root = canonical.as_deref().and_then(find_git_root);
-        (canonical, git_root)
-    });
+    // Whatever is at a removed directory's path, the shell is not in it:
+    // such a directory has no canonical path.
+    let git_root = phases.time("fs_probe", || canonical.as_deref().and_then(find_git_root));
     let mut render = Render {
         dialect,
         link: Link::new(enabled, args.pid),
@@ -251,23 +248,24 @@ fn load_config_and_switch(warn: bool) -> (Config, bool) {
     }
 }
 
-/// `$PWD` when it names the working directory, else the physical one; and
-/// whether the working directory exists. A removed one has no physical
-/// path, so an absolute `$PWD` is taken as given, and `/` stands in for none.
-fn logical_pwd() -> (PathBuf, bool) {
+/// `$PWD` when it names the working directory, else the physical one;
+/// whether the working directory exists; and that directory with symlinks
+/// resolved, when it resolves. A removed one has no physical path, so an
+/// absolute `$PWD` is taken as given, and `/` stands in for none.
+fn logical_pwd() -> (PathBuf, bool, Option<PathBuf>) {
     let pwd = std::env::var_os("PWD")
         .map(PathBuf::from)
         .filter(|pwd| pwd.is_absolute());
     let Ok(physical) = std::env::current_dir() else {
-        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false);
+        return (pwd.unwrap_or_else(|| PathBuf::from("/")), false, None);
     };
+    let canonical = std::fs::canonicalize(&physical).ok();
+    // A `$PWD` spelled as the physical path names it without being resolved.
     let same = |named: &PathBuf| {
-        std::fs::canonicalize(named)
-            .ok()
-            .zip(std::fs::canonicalize(&physical).ok())
-            .is_some_and(|(a, b)| a == b)
+        canonical.is_some()
+            && (*named == physical || std::fs::canonicalize(named).ok() == canonical)
     };
-    (pwd.filter(same).unwrap_or(physical), true)
+    (pwd.filter(same).unwrap_or(physical), true, canonical)
 }
 
 /// A non-empty environment value.
@@ -707,7 +705,17 @@ impl Render<'_> {
         let format = self.dialect.format();
         let position =
             SegmentPosition::new(IsLast::from(place.is_last), IsFirst::from(place.is_first));
-        let directory = DirectoryEnv::for_response(response, format, &self.config.ui.directory);
+        // The ancestors of a symlinked `$PWD` are not those of the directory
+        // it resolves to: the root found there stands only for a plain one.
+        let resolved = ResolvedCwd {
+            canonical: self.canonical.as_deref(),
+            worktree_root: self
+                .git_root
+                .as_deref()
+                .filter(|_| self.canonical.as_deref() == Some(self.pwd.as_path())),
+        };
+        let directory =
+            DirectoryEnv::for_resolved(response, format, &self.config.ui.directory, resolved);
         let ctx = RenderContext::new(self.config, self.theme, position)
             .with_palette(self.palette.clone())
             .with_prev_colors(None, parse_color(prev_bg).ok())
