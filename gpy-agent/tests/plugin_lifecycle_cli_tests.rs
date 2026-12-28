@@ -1,5 +1,4 @@
-//! `gpy plugin install` and `gpy plugin remove`: copying a plugin into the
-//! user plugins directory with trusted modes, and removing it with a backup.
+//! `gpy plugin install` (a copy with trusted modes) and `remove` (with a backup).
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -12,6 +11,8 @@ mod common;
 use common::cli_harness::CliTestEnv;
 use std::path::PathBuf;
 
+#[path = "plugin_lifecycle/cross_device.rs"]
+mod cross_device;
 #[path = "plugin_lifecycle/remove_race.rs"]
 mod remove_race;
 #[path = "plugin_lifecycle/validate.rs"]
