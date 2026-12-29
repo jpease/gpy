@@ -27,6 +27,7 @@ pub struct InitOptions {
 ///
 /// Returns an error if the config path cannot be resolved, an existing config
 /// is invalid, or the config cannot be written.
+#[optimize(size)]
 pub fn run(options: InitOptions) -> Result<()> {
     let path = active_config_path()?;
 

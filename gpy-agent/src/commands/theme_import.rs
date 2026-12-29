@@ -55,6 +55,7 @@ pub fn derive_name(path: &Path, explicit: Option<&str>) -> String {
 ///
 /// # Errors
 /// Returns an error on unreadable/unparseable source, name clashes, or write failure.
+#[optimize(size)]
 pub fn run(opts: &ImportOptions<'_>) -> Result<()> {
     let source_path = opts.path;
     if !source_path.is_file() {

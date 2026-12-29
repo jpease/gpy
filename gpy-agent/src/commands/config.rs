@@ -123,6 +123,7 @@ pub fn get(key: &str) -> Result<()> {
 ///
 /// # Errors
 /// Returns an error if the key or value is invalid or the config cannot be loaded.
+#[optimize(size)]
 pub fn set(key: &str, value: &str) -> Result<()> {
     let path = active_config_path()?;
     let original = load_active_config(&path)?;
@@ -215,6 +216,7 @@ pub fn open() -> Result<()> {
 /// List all available configuration keys, then the `language.icons.<lang>`
 /// family and the `plugin.<segment>.<key>` overrides the installed script
 /// segments accept.
+#[optimize(size)]
 pub fn list(filter: Option<&str>) {
     use crate::config::metadata::{CONFIG_KEYS, LANGUAGE_ICONS_DESCRIPTION, LANGUAGE_ICONS_PREFIX};
 

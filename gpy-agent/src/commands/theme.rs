@@ -21,6 +21,7 @@ use std::path::Path;
 ///
 /// # Errors
 /// Returns an error if the active config cannot be read, parsed, or validated.
+#[optimize(size)]
 pub fn list() -> Result<()> {
     let config = read_config()?;
     print_discovered_noted(
@@ -308,6 +309,7 @@ fn validate_theme_file(path: &Path) -> std::result::Result<(), Failure> {
 /// `unset` warnings of an on-disk theme file and
 /// [`theme_warnings`](crate::theme::warnings::theme_warnings) for every theme,
 /// embedded builtins included.
+#[optimize(size)]
 fn validate_templates(
     loaded: &LoadedTheme,
     palette: &crate::template::Palette,

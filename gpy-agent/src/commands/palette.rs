@@ -16,6 +16,7 @@ use std::path::Path;
 ///
 /// # Errors
 /// Returns an error if the active config cannot be read, parsed, or validated.
+#[optimize(size)]
 pub fn list() -> Result<()> {
     let config = read_config()?;
     print_discovered(
@@ -218,6 +219,7 @@ fn warn_aliased_keys(palette: &crate::palette::PaletteConfig) {
 ///
 /// # Errors
 /// Returns an error on read/parse/write failure, or without `force` on name clashes.
+#[optimize(size)]
 pub fn import(file: &Path, name_override: Option<&str>, force: bool) -> Result<()> {
     let input = std::fs::read_to_string(file)
         .map_err(|e| Error::io_context("failed to read scheme file", &e))?;
