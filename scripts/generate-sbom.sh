@@ -28,7 +28,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MANIFEST="$REPO_ROOT/gpy-agent/Cargo.toml"
+CRATE_DIR="$REPO_ROOT/gpy-agent"
+MANIFEST="$CRATE_DIR/Cargo.toml"
 
 OUTPUT=""
 VERSION=""
@@ -64,7 +65,9 @@ else
     TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 fi
 
-metadata="$(cargo metadata --locked --format-version 1 --manifest-path "$MANIFEST")" ||
+# rustup picks the toolchain pin (rust-toolchain.toml) by working directory, not
+# by --manifest-path, and an older default cargo cannot read this manifest.
+metadata="$(cd "$CRATE_DIR" && cargo metadata --locked --format-version 1)" ||
     die "cargo metadata failed (is Cargo.lock in sync with Cargo.toml?)"
 
 sbom="$(jq -S \

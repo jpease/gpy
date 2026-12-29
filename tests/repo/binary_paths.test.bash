@@ -19,7 +19,7 @@ verdict() { "$CHECK" "$@" >/dev/null 2>&1; echo $?; }
 printf 'x\0/cargo/registry/25cd/regex/src/lib.rs\0/rustc/ab/library/core\0' >"$T/clean"
 check "trimmed paths pass" 0 "$(verdict "$T/clean")"
 n=0
-for path in /Users/runner/.cargo/registry/a.rs /home/me/src/a.rs 'C:\Users\me\.cargo\a.rs'; do
+for path in /Users/alice/.cargo/registry/a.rs /home/me/src/a.rs 'C:\Users\me\.cargo\a.rs'; do
     n=$((n + 1))
     printf 'x\0%s\0y' "$path" >"$T/bad$n"
     check "$path is rejected" 1 "$(verdict "$T/bad$n")"
