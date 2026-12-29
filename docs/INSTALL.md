@@ -356,7 +356,7 @@ gpy doctor
 
 ### Prerequisites
 
-- **Rust**: 1.100 or later
+- **Rust**: 1.101 or later
 - **Git**: 2.34 or later. Older git is untested and may let a repository's
   promisor remote run a program, because it can ignore `GIT_NO_LAZY_FETCH`.
   Ubuntu 20.04 runs the release binaries, but its stock git (2.25.1) is below

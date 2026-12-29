@@ -107,6 +107,11 @@ build_target() {
                 ;;
         esac
 
+        if ! ../scripts/check-binary-paths.sh "$agent_path" "$cli_path"; then
+            error "the binaries name this machine's home directory; not staging $target"
+            return 1
+        fi
+
         for name in "$output_name" "$cli_name"; do
             if [ "$name" = "$output_name" ]; then
                 path="$agent_path"

@@ -10,7 +10,7 @@ macro_rules! builtin_segments {
     ($($(#[$doc:meta])* $variant:ident => $name:literal,)+) => {
         /// A built-in prompt segment name, distinct from plugin [`super::SegmentName`]s.
         ///
-        /// Parse at the input boundary via [`BuiltinSegment::try_from`]; never compare bare strings.
+        /// Parse at the input boundary with [`str::parse`]; never compare bare strings.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum BuiltinSegment {
             $($(#[$doc])* $variant,)+
@@ -29,11 +29,11 @@ macro_rules! builtin_segments {
             }
         }
 
-        impl TryFrom<&str> for BuiltinSegment {
-            type Error = NotBuiltin;
+        impl std::str::FromStr for BuiltinSegment {
+            type Err = NotBuiltin;
 
-            fn try_from(value: &str) -> std::result::Result<Self, Self::Error> {
-                match value {
+            fn from_str(name: &str) -> std::result::Result<Self, Self::Err> {
+                match name {
                     $($name => Ok(Self::$variant),)+
                     _ => Err(NotBuiltin),
                 }
@@ -90,8 +90,8 @@ mod tests {
     #[test]
     fn names_round_trip_over_the_canonical_order() {
         for &segment in BUILTIN_ORDER {
-            assert_eq!(BuiltinSegment::try_from(segment.as_str()), Ok(segment));
+            assert_eq!(segment.as_str().parse(), Ok(segment));
         }
-        assert_eq!(BuiltinSegment::try_from("nope"), Err(NotBuiltin));
+        assert_eq!("nope".parse::<BuiltinSegment>(), Err(NotBuiltin));
     }
 }

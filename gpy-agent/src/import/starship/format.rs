@@ -63,7 +63,7 @@ pub fn tokens(format: &str) -> Vec<Token<'_>> {
                 let next_index = format
                     .get(index..)
                     .and_then(|rest| rest.chars().next())
-                    .map_or_else(|| bytes_len, |ch| index.saturating_add(ch.len_utf8()));
+                    .map_or(bytes_len, |ch| index.saturating_add(ch.len_utf8()));
                 index = next_index;
             }
         }

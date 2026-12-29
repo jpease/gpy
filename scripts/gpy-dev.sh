@@ -109,10 +109,11 @@ if [ -n "$bin_dir" ]; then
     share="$repo"
     [ -d "$bin_dir/../share/gpy/fish" ] && share="$(cd "$bin_dir/../share/gpy" && pwd)"
 else
+    # Built from inside the crate, so rustup applies its toolchain pin.
     if [ "$profile" = release ]; then
-        env -u CARGO_TARGET_DIR cargo build --manifest-path "$src/gpy-agent/Cargo.toml" --release
+        (cd "$src/gpy-agent" && env -u CARGO_TARGET_DIR cargo build --release)
     else
-        env -u CARGO_TARGET_DIR cargo build --manifest-path "$src/gpy-agent/Cargo.toml"
+        (cd "$src/gpy-agent" && env -u CARGO_TARGET_DIR cargo build)
     fi
     bin="$src/gpy-agent/target/$profile"
     share="$src"

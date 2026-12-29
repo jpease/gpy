@@ -58,7 +58,7 @@ pub fn list() -> Result<()> {
     let rows: Vec<[String; 4]> = available
         .iter()
         .map(|segment| {
-            let owner = if BuiltinSegment::try_from(segment.as_str()).is_ok() {
+            let owner = if segment.as_str().parse::<BuiltinSegment>().is_ok() {
                 PluginSource::FirstParty.scope().to_owned()
             } else {
                 plugin_owners.get(segment).cloned().unwrap_or_default()
@@ -129,7 +129,7 @@ fn insert_enabled_segment(list: &mut Vec<String>, segment: &str) {
     if list.iter().any(|s| s == segment) {
         return;
     }
-    if let Ok(builtin) = BuiltinSegment::try_from(segment)
+    if let Ok(builtin) = segment.parse::<BuiltinSegment>()
         && let Some(at) = BUILTIN_ORDER
             .iter()
             .skip_while(|candidate| **candidate != builtin)
@@ -180,7 +180,7 @@ fn available_segments_with_plugin_dirs(plugin_dirs: &[std::path::PathBuf]) -> Ve
         }
         for segment in plugin.manifest.provided_segments {
             let segment_name = segment.to_string();
-            if BuiltinSegment::try_from(segment_name.as_str()).is_err() {
+            if segment_name.as_str().parse::<BuiltinSegment>().is_err() {
                 let _ = plugin_segments.insert(segment_name);
             }
         }
@@ -192,7 +192,7 @@ fn available_segments_with_plugin_dirs(plugin_dirs: &[std::path::PathBuf]) -> Ve
 
 /// Verify that a segment exists in built-ins or discovered plugins.
 fn ensure_segment_known(segment: &str, enabling: bool) -> Result<()> {
-    if BuiltinSegment::try_from(segment).is_ok() {
+    if segment.parse::<BuiltinSegment>().is_ok() {
         return Ok(());
     }
 

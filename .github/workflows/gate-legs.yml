@@ -85,6 +85,12 @@ jobs:
         if: runner.os == 'macOS'
         run: ./scripts/check-macos-dylibs.sh gpy-agent/target/release-dist/gpy
 
+      # A path of the building machine names its user.
+      - name: Check the binaries hold no home directory path
+        env:
+          PROFILE: ${{ runner.os == 'macOS' && 'release-dist' || 'release' }}
+        run: ./scripts/check-binary-paths.sh "gpy-agent/target/$PROFILE/gpy" "gpy-agent/target/$PROFILE/gpy-agent"
+
   shell:
     name: Shell gate (${{ matrix.os }}, ${{ matrix.parts }})
     runs-on: ${{ matrix.os }}
