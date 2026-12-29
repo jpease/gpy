@@ -433,6 +433,7 @@ printf '%s\n' "{segment}"
 /// List all discovered plugins and diagnostics: a table of name, version,
 /// origin, state and segments, or with `verbose` a block per plugin with its
 /// API version, entry type, root and script segments.
+#[optimize(size)]
 pub fn list(verbose: bool) {
     let discovery = discover_plugins();
     let user_root = user_plugins_dir();

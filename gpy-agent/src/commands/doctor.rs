@@ -34,6 +34,7 @@ const SLOW_PATTERN_HINTS: &[(&str, &str)] = &[
 ///
 /// # Errors
 /// Returns an error if any critical health check fails.
+#[optimize(size)]
 pub fn run(verbose: bool) -> Result<()> {
     output::heading("GPY Doctor - System Health Report");
     output::collect_warnings();
@@ -540,6 +541,7 @@ fn print_plugin_performance_hint(
 
 /// Run a script segment once with the runner's rules and complete the open
 /// check with the time it took.
+#[optimize(size)]
 fn print_script_trial(
     segment: &str,
     plugin: &crate::plugin::DiscoveredPlugin,

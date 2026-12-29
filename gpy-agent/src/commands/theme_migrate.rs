@@ -24,6 +24,7 @@ use std::path::Path;
 /// # Errors
 /// Returns an error when there is no user theme file `name`, the theme or the
 /// config cannot be parsed or written, or the migrated theme still fails validation.
+#[optimize(size)]
 pub fn migrate(name: &str) -> Result<()> {
     validate_config_name("theme", name)?;
     let path = user_copy::user_copy_path(name)?;

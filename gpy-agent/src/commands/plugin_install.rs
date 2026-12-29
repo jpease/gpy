@@ -71,6 +71,7 @@ struct Plan {
 /// already installed (or shadows a bundled one) without `force`, the copy
 /// takes a segment over from another plugin without `force`, or the copy does
 /// not load; a failed install leaves the plugins directory as it was.
+#[optimize(size)]
 pub fn install(source: &Path, force: bool) -> Result<()> {
     let entries = collect_tree(source)?;
     let manifest = check_source(source)?;

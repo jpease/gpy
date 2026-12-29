@@ -22,6 +22,7 @@ use std::path::Path;
 /// # Errors
 /// Returns an error when `name` is neither a builtin theme nor a user overlay,
 /// or the file cannot be read or loaded.
+#[optimize(size)]
 pub fn diff(name: &str) -> Result<()> {
     let overlay = check_target(name, "diff")?;
     let Some(path) = existing_user_file(name) else {

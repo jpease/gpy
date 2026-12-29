@@ -93,6 +93,7 @@ impl Tally {
 /// # Errors
 /// Fails without a home directory, when stdin is not a terminal and `--yes`
 /// was not given, or when an rc file cannot be rewritten.
+#[optimize(size)]
 pub fn run(options: &UninstallOptions) -> Result<ExitCode> {
     if cfg!(not(unix)) {
         return Err(Error::invalid(

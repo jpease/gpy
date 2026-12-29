@@ -70,6 +70,7 @@ impl ImportArtifacts {
 ///
 /// # Errors
 /// Returns [`ImportError::Preset`] if the embedded preset fails to parse.
+#[optimize(size)]
 pub fn build(model: &StarshipConfig, name: &str) -> Result<ImportArtifacts> {
     let mut warnings = Warnings::new();
     let preset = load_preset()?;
@@ -192,6 +193,7 @@ fn without_disabled(
 /// Overlay configured `directory`, git and `cmd_duration` modules onto `segments`.
 ///
 /// Only Starship-controlled keys are replaced; colors and icons keep preset values.
+#[optimize(size)]
 fn overlay_preset_modules(
     segments: &mut SegmentThemes,
     model: &StarshipConfig,
