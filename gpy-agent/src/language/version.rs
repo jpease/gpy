@@ -3,6 +3,7 @@
 use crate::cache::bounded::VERSION_CACHE_CAPACITY;
 use crate::cache::ttl_map::TtlMap;
 use crate::language::ancestors::{MAX_ANCESTOR_DEPTH, bounded_ancestors, home_dir};
+use crate::language::probe_env::ProbeEnv;
 use crate::language::probe_memo::ProbeMemo;
 use crate::process::{BoundedChild, spawn_bounded};
 use crate::{Error, Result};
@@ -74,69 +75,106 @@ fn execute_version_command_until<P: VersionSource + ?Sized>(
         return Ok(None);
     }
 
-    // Skip mise when it previously failed here. A mise that times out or
-    // cannot be spawned falls through to the direct command, and is not
-    // recorded as a negative: only a completed, failed `mise exec` is.
+    // mise is asked only for the environment it would run the tool in, and
+    // refuses when the user has not trusted a config that needs it. A mise
+    // that times out or cannot be spawned falls through to the direct command,
+    // and is not recorded as a negative: only a completed, failed one is.
     if let Some(project) = pins.filter(|project| project.anywhere)
         && !mise_known_negative(program, project)
     {
-        match execute_mise_version_command(program, args, &project.cwd, deadline) {
-            Ok(Some(output)) if output.status.success() => {
-                return Ok(parse_version_output(detector, &output));
-            }
-            Ok(Some(_failed)) => record_mise_negative(program, project),
-            Ok(None) | Err(_) => {}
+        match ask_mise(project, deadline) {
+            Ok(MiseAnswer::Env(env)) => match run_probe(&env, program, args, cwd, deadline) {
+                Ok(Some(output)) if output.status.success() => {
+                    return Ok(parse_version_output(detector, &output));
+                }
+                Ok(Some(_failed)) => record_mise_negative(program, project),
+                Ok(None) | Err(_) => {}
+            },
+            Ok(MiseAnswer::Refused) => record_mise_negative(program, project),
+            Ok(MiseAnswer::Missing) | Err(_) => {}
         }
     }
 
-    let candidates = std::iter::once(*program).chain(detector.fallback_programs().iter().copied());
-    let mut last_not_found = None;
-    for candidate in candidates {
-        check_deadline(candidate, deadline)?;
-        let child = match spawn_direct_version_command(candidate, args, cwd) {
-            Ok(child) => child,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                last_not_found = Some((candidate, e));
-                continue;
-            }
-            Err(e) => {
-                return Err(Error::language(format!(
-                    "Failed to execute {candidate}: {e}"
-                )));
-            }
+    let inherited = ProbeEnv::inherited();
+    for candidate in std::iter::once(*program).chain(detector.fallback_programs().iter().copied()) {
+        let Some(output) = run_probe(&inherited, candidate, args, cwd, deadline)? else {
+            continue;
         };
-
-        let output = wait_with_timeout(child, candidate, deadline)?;
         if !output.status.success() {
             return Ok(None);
         }
         return Ok(parse_version_output(detector, &output));
     }
 
-    Err(last_not_found.map_or_else(
-        || Error::language(format!("Failed to execute {program}")),
-        |(candidate, e)| Error::language(format!("Failed to execute {candidate}: {e}")),
-    ))
+    Err(Error::language(format!(
+        "Failed to execute {program}: not found"
+    )))
 }
 
-/// Spawn a version command directly; returns the raw error so callers can
-/// detect `NotFound`.
+/// Run `program` as `env` finds it, in `cwd`; `None` when it is not there.
 ///
 /// # Errors
-/// If the program cannot be started.
-fn spawn_direct_version_command(
+/// If it cannot be started, or does not finish in time.
+fn run_probe(
+    env: &ProbeEnv,
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
-) -> std::io::Result<BoundedChild> {
-    let mut command = Command::new(program);
+    deadline: Option<Instant>,
+) -> Result<Option<Output>> {
+    check_deadline(program, deadline)?;
+    let Some(mut command) = env.command(program) else {
+        return Ok(None);
+    };
     command.args(args);
     if let Some(path) = cwd {
         command.current_dir(path);
     }
     suppress_toolchain_auto_install(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    spawn_bounded(&mut command)
+    let child = match spawn_bounded(&mut command) {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::language(format!("Failed to execute {program}: {e}")));
+        }
+    };
+    wait_with_timeout(child, program, deadline).map(Some)
+}
+
+/// What mise says about a project.
+enum MiseAnswer {
+    /// The environment to probe in.
+    Env(ProbeEnv),
+    /// It gave none, as for a config the user has not trusted.
+    Refused,
+    /// mise is not installed.
+    Missing,
+}
+
+/// Ask mise for the environment of the tools `project` selects. This runs
+/// nothing the project names, and changes no trust.
+///
+/// # Errors
+/// If mise is installed but cannot be run, or `deadline` passed.
+fn ask_mise(project: &VersionPins, deadline: Option<Instant>) -> Result<MiseAnswer> {
+    let inherited = ProbeEnv::inherited();
+    let Some(output) = run_probe(
+        &inherited,
+        "mise",
+        &["env", "--json"],
+        Some(&project.cwd),
+        deadline,
+    )?
+    else {
+        return Ok(MiseAnswer::Missing);
+    };
+    let env = output
+        .status
+        .success()
+        .then(|| ProbeEnv::from_mise(&output.stdout, project.root.as_deref()))
+        .flatten();
+    Ok(env.map_or(MiseAnswer::Refused, MiseAnswer::Env))
 }
 
 /// Stop a version probe from installing a toolchain the repo asks for.
@@ -179,34 +217,6 @@ pub(crate) fn detect_python_binary_version(
         return None;
     }
     parse_version_output(&PythonDetector, &output)
-}
-
-/// Execute a version command through mise for project-local tool versions;
-/// `None` when mise is not installed.
-///
-/// # Errors
-/// If mise is installed but the command cannot be spawned, or `deadline` passed.
-fn execute_mise_version_command(
-    program: &str,
-    args: &[&str],
-    path: &Path,
-    deadline: Option<Instant>,
-) -> Result<Option<Output>> {
-    check_deadline("mise", deadline)?;
-    let mut command = Command::new("mise");
-    command.args(["exec", "--", program]);
-    command.args(args);
-    command.current_dir(path);
-    suppress_toolchain_auto_install(&mut command);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-
-    let child = match spawn_bounded(&mut command) {
-        Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::language(format!("Failed to execute mise: {e}"))),
-    };
-
-    wait_with_timeout(child, "mise", deadline).map(Some)
 }
 
 /// Hard timeout for version subprocesses, so a hung shim (network mise, stale
@@ -329,6 +339,9 @@ pub struct VersionPins {
     anywhere: bool,
     /// One does from below `$HOME`, not only the global one in it.
     below_home: bool,
+    /// The outermost directory holding a version file, `$HOME` aside: what
+    /// lies inside is repository content, which a probe never runs.
+    root: Option<PathBuf>,
     /// Hash of the path, modification time and length of every version file.
     stamp: u64,
 }
@@ -349,15 +362,21 @@ impl VersionPins {
         };
         let mut anywhere = false;
         let mut below_home = false;
+        let mut root = None;
         for ancestor in bounded_ancestors(&dir, home.as_deref(), MAX_ANCESTOR_DEPTH) {
+            let mut pinned = false;
             for relative in TOOL_VERSION_CONFIG_FILES {
                 if hash_file(ancestor.join(relative)) {
                     anywhere = true;
+                    pinned = true;
                     below_home |= home.as_deref() != Some(ancestor);
                 }
             }
             for name in VERSION_PIN_FILES {
-                hash_file(ancestor.join(name));
+                pinned |= hash_file(ancestor.join(name));
+            }
+            if pinned && home.as_deref() != Some(ancestor) {
+                root = Some(ancestor.to_path_buf());
             }
         }
         Self {
@@ -366,6 +385,7 @@ impl VersionPins {
             dir,
             anywhere,
             below_home,
+            root,
         }
     }
 
@@ -377,7 +397,7 @@ impl VersionPins {
 
 /// Read the project's `.ruby-version` pin when no mise/tool-versions config
 /// governs it. mise often ignores idiomatic version files for ruby, so
-/// `mise exec -- ruby --version` would report the global Ruby.
+/// mise would report the global Ruby.
 pub(crate) fn resolve_ruby_version_file(pins: &VersionPins) -> Option<String> {
     // A global `~/.tool-versions` does not pin this project's ruby, and is
     // exactly the case the idiomatic-file workaround exists for.
@@ -688,11 +708,11 @@ fn canonical_dir_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Maximum entries tracked by the negative-mise cache.
+/// Maximum entries tracked by the negative mise cache.
 const MISE_NEGATIVE_CACHE_CAPACITY: usize = 1024;
 
-/// `(directory, program, version-file stamp)` for which a completed
-/// `mise exec` failed, for the failure window: what fixes it (`mise trust`,
+/// `(directory, program, version-file stamp)` for which mise refused, or the
+/// probe in its environment failed, for the failure window: what fixes it (`mise trust`,
 /// `mise install`) changes no version file, so only time lets mise be
 /// tried again.
 static MISE_NEGATIVE_CACHE: TtlMap<(PathBuf, String, u64), ()> = TtlMap::with_ttl(
@@ -705,14 +725,14 @@ fn mise_negative_key(program: &str, project: &VersionPins) -> (PathBuf, String, 
     (project.dir.clone(), program.to_owned(), project.stamp)
 }
 
-/// Whether `mise exec` recently failed for `program` in `project`.
+/// Whether mise recently failed for `program` in `project`.
 fn mise_known_negative(program: &str, project: &VersionPins) -> bool {
     MISE_NEGATIVE_CACHE
         .get(&mise_negative_key(program, project))
         .is_some()
 }
 
-/// Record that `mise exec` definitively failed for `program` in `project`.
+/// Record that mise definitively failed for `program` in `project`.
 fn record_mise_negative(program: &str, project: &VersionPins) {
     MISE_NEGATIVE_CACHE.insert(mise_negative_key(program, project), ());
 }
@@ -785,7 +805,7 @@ mod tests {
         VersionPins::read(dir).anywhere
     }
 
-    /// A failed `mise exec` holds mise off for the failure window only.
+    /// A failed mise holds it off for the failure window only.
     /// `mise trust` and `mise install` change no version file, so nothing
     /// else would let mise be tried again before the version cache expires.
     #[test]

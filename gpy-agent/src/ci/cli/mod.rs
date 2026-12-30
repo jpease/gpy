@@ -19,7 +19,7 @@ use crate::config::GitSettings;
 use crate::config::ci_hosts::{CiHost, CiProvider, HostName, provider_of};
 use crate::debug_log;
 use crate::git::native::remotes;
-use crate::process::{WaitError, spawn_bounded, wait_with_timeout_and_grace};
+use crate::process::{WaitError, find_program, spawn_bounded, wait_with_timeout_and_grace};
 use crate::sync_ext::MutexExt;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -131,10 +131,7 @@ impl CliSource {
 
     /// The program `name` on the absolute `PATH` entries.
     fn locate(&self, name: &str) -> Option<PathBuf> {
-        self.path
-            .iter()
-            .map(|dir| dir.join(name))
-            .find(|candidate| is_executable(candidate))
+        find_program(&self.path, name)
     }
 
     /// `program` with no terminal, no repository and nothing extra to say.
@@ -331,20 +328,6 @@ impl CiSource for CliSource {
         let urls = remotes::urls_to_ask(claim.root(), claim.branch(), timeout)
             .map_err(|_error| QueryError::Remotes)?;
         first_state(&urls, |url| self.ask(url, claim.commit(), &git.ci_hosts))
-    }
-}
-
-/// Whether `path` is a file this user could run.
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
     }
 }
 

@@ -8,6 +8,16 @@ use std::time::{Duration, Instant};
 /// The remote a fork's changes go to, by convention.
 const FORK_BASE: &str = "upstream";
 
+/// The branch checked out in `repo_root`; `None` when `HEAD` is detached or git
+/// cannot say by `deadline`.
+pub(crate) fn checked_out_branch(repo_root: &Path, deadline: Instant) -> Option<String> {
+    let args = ["symbolic-ref", "--quiet", "HEAD"];
+    let head = NativeGitBackend::run_git_optional(repo_root, &args, deadline)?;
+    head.trim_end()
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
+}
+
 /// URLs of the remotes to ask about the commit checked out in `repo_root`, in
 /// order: the remote `branch` tracks, then one named `upstream` when that is
 /// another. A branch that tracks none (or a detached `HEAD`) uses git's own

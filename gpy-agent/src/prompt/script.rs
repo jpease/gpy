@@ -4,8 +4,7 @@
 //! [`RUNNER`], runs the trigger scan and the scripts in one Bash child.
 //!
 //! The declared `env` and `require_env` names are read from this process's
-//! environment, so only exported variables reach a script; the in-shell path
-//! also forwards unexported ones.
+//! environment, so only exported variables reach a script.
 
 use super::dialect::Dialect;
 use super::link::{is_recent, now_secs};

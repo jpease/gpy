@@ -96,6 +96,14 @@ pub(super) fn recording_watcher(
     }
 }
 
+/// Make `dir` pass as a git directory kept outside its worktree.
+pub(super) fn init_git_dir(dir: &Path) {
+    for name in ["objects", "refs"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 /// A temp dir holding a bare `.git` directory.
 fn temp_repo() -> TempDir {
     let temp_dir = TempDir::new().unwrap();

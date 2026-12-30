@@ -93,9 +93,9 @@ release leaves standard support on 2027-05-31. Stock git as of 2026-12-25:
 | Windows | any | git is not included | n/a |
 
 `just test-old-git` (needs Docker; not run in CI) runs the untracked-cache guard
-tests and the promisor-remote lazy-fetch test on Ubuntu 22.04's git and on the
-newest stable release, built from source. No other test is run against a chosen
-git version.
+tests, the promisor-remote lazy-fetch test and the repository filter-driver
+tests on Ubuntu 22.04's git and on the newest stable release, built from source.
+No other test is run against a chosen git version.
 
 ## Coverage
 

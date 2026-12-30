@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{HeldWatches, RecordingTarget, TempDir, plain_watcher, unwatch_log};
+use super::{HeldWatches, RecordingTarget, TempDir, init_git_dir, plain_watcher, unwatch_log};
 
 // Randomized register/unregister/update sequences checked against a model
 // derived from the fixture alone, never from the watcher's state.
@@ -47,6 +47,8 @@ fn build_fixture() -> Fixture {
     mk("main/src");
     let libs = mk("main/libs");
     let sub_admin = mk("main/.git/modules/sub");
+    init_git_dir(&common);
+    init_git_dir(&sub_admin);
     let sub = mk("main/libs/sub");
     std::fs::write(
         sub.join(".git"),
@@ -60,6 +62,7 @@ fn build_fixture() -> Fixture {
     for name in ["wt", "wt2"] {
         let admin = mk(&format!("main/.git/worktrees/{name}"));
         std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let root = mk(name);
         mk(&format!("{name}/src"));
         std::fs::write(root.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();

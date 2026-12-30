@@ -324,6 +324,7 @@ impl EndpointHandle {
         ownership_timer.reset();
 
         let mut rejections = RejectionLog::new();
+        let mut foreign_peers = RejectionLog::new();
         loop {
             tokio::select! {
                 result = listener.accept() => {
@@ -346,6 +347,15 @@ impl EndpointHandle {
                         }
                     };
                     debug_log!("server", "Connection accepted");
+
+                    // Before the rate limiter: another user's connections
+                    // must not use up its budget.
+                    if let Err(e) = crate::ipc::peer::verify(&stream) {
+                        if let Some(count) = foreign_peers.record(Instant::now()) {
+                            warn_log!("server", "Rejected {count} connections: {e}");
+                        }
+                        continue; // Implicit drop
+                    }
 
                     if !self.rate_limiter.allow_connection() {
                         if let Some(count) = rejections.record(Instant::now()) {
@@ -763,6 +773,44 @@ mod socket_ownership_tests {
             .await
             .expect("shutdown must end the loop");
         assert_matches!(outcome, Ok(Ok(())), "{outcome:?}");
+    }
+
+    /// What the agent on `socket_path` sends back for one ping.
+    async fn ping_reply(socket_path: &Path) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = tokio::net::UnixStream::connect(socket_path)
+            .await
+            .expect("connect");
+        // The agent may close before or while these run.
+        let _ = stream.write_all(b"{\"op\":\"ping\"}\n").await;
+        let _ = stream.shutdown().await;
+        let mut reply = String::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stream.read_to_string(&mut reply),
+        )
+        .await
+        .expect("the agent answers or closes");
+        reply
+    }
+
+    #[tokio::test]
+    async fn only_a_peer_of_the_agents_user_is_served() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let socket_path = tmp.path().join("gpy.sock");
+        let (task, shutdown) = spawn_started_handle(&socket_path).await;
+
+        assert!(
+            ping_reply(&socket_path).await.contains("ok"),
+            "our own user"
+        );
+        let other = crate::ipc::peer::OtherUser::pretend();
+        assert_eq!(ping_reply(&socket_path).await, "", "another user");
+        drop(other);
+
+        shutdown.send(()).expect("send shutdown");
+        task.await.expect("join").expect("accept loop");
     }
 
     // A never-bound handle must never unlink a file at its socket path.

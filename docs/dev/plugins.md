@@ -54,6 +54,10 @@ Implementation: `gpy-agent/src/plugin/manifest.rs`. JSON schema:
 [`gpy-agent/schemas/plugin-manifest.json`](../../gpy-agent/schemas/plugin-manifest.json),
 generated from the Rust types (a test fails when they drift).
 
+An unknown key in any table of `plugin.toml` is an error that names the key, so
+a misspelled key does not pass `gpy plugin validate` and the plugin does not
+load.
+
 ## What Is Stable in v1
 
 The plugin contract is versioned by `api_version`, separately from GPY's own

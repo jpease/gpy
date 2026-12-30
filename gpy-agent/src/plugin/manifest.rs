@@ -327,6 +327,7 @@ impl fmt::Display for GpyVersion {
 /// Constraints for plugin compatibility
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CompatibilityConstraints {
     /// Minimum required GPY version
     pub min_gpy_version: Option<GpyVersion>,
@@ -335,6 +336,7 @@ pub struct CompatibilityConstraints {
 /// Root structure of a plugin manifest (plugin.toml)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct PluginManifest {
     /// Canonical plugin identifier
     pub id: PluginId,
@@ -634,6 +636,28 @@ mod tests {
         assert_rejected(
             PluginManifest::parse(&toml.replace("\"file\"", "\"builtin\"")),
             "unknown variant `builtin`",
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_by_name_in_every_table() {
+        let manifest = r#"
+            id = "demo"
+            name = "Demo"
+            version = "1.0.0"
+            api_version = "v1"
+            entry_type = "script"
+            provided_segments = ["demo"]
+        "#;
+        assert_rejected(
+            PluginManifest::parse(&format!("{manifest}bogus_key = 1\n")),
+            "unknown field `bogus_key`",
+        );
+        assert_rejected(
+            PluginManifest::parse(&format!(
+                "{manifest}[compatibility_constraints]\nmin_gpy_versoin = \"1.0.0\"\n"
+            )),
+            "unknown field `min_gpy_versoin`",
         );
     }
 

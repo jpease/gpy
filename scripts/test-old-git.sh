@@ -5,7 +5,8 @@
 # newest stable release, in an Ubuntu 22.04 container:
 #
 #   - the untracked-cache guard (git::native::untracked_guard_tests);
-#   - the promisor-remote lazy-fetch test (GIT_NO_LAZY_FETCH).
+#   - the promisor-remote lazy-fetch test (GIT_NO_LAZY_FETCH);
+#   - the repository filter-driver tests (GIT_CONFIG_COUNT).
 #
 # The floor is the oldest git shipped by an OS release still in free vendor
 # support: 2.34, Ubuntu 22.04's own package (docs/dev/testing.md). The newest
@@ -94,10 +95,11 @@ fi
 
 guard=git::native::untracked_guard_tests
 lazy=git::native::repo_config_tests::agent_git_commands_never_lazy_fetch_from_a_promisor_remote
+filters=git::native::filter_tests
 
 # A renamed test would make the filter match nothing and pass.
-listed="$(cargo test --locked --lib -- --list "$guard" "$lazy")"
-for name in "$guard::" "$lazy: test"; do
+listed="$(cargo test --locked --lib -- --list "$guard" "$lazy" "$filters")"
+for name in "$guard::" "$lazy: test" "$filters::"; do
     if ! grep -qF -- "$name" <<<"$listed"; then
         echo "test-old-git: no test matches $name" >&2
         exit 1
@@ -108,7 +110,7 @@ status=0
 for path in "$PATH" "$prefix/bin:$PATH"; do
     version="$(PATH="$path" git --version)"
     echo "test-old-git: testing with $version"
-    if ! PATH="$path" cargo test --locked --lib -- "$guard" "$lazy"; then
+    if ! PATH="$path" cargo test --locked --lib -- "$guard" "$lazy" "$filters"; then
         echo "test-old-git: FAILED with $version" >&2
         status=1
     fi

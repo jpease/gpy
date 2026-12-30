@@ -2,6 +2,7 @@
 
 use super::doctor_agent::check_answering_agent;
 use super::doctor_bundled::{is_uninstalled_bundled, uninstalled_bundled_remediation};
+use super::doctor_ci::check_ci_hosts;
 use super::doctor_integration::{check_path_agent, check_shell_integrations};
 use super::doctor_themes::check_theme_overrides;
 use super::doctor_tuning::{print_agent_tuning, print_prompt_environment};
@@ -51,6 +52,9 @@ pub fn run(verbose: bool) -> Result<()> {
         loaded_config.as_ref().ok().map(|cfg| cfg.ui.theme.as_str()),
         verbose,
     );
+    if let Ok(cfg) = &loaded_config {
+        check_ci_hosts(cfg);
+    }
     output::blank();
 
     print_agent_tuning(verbose);
@@ -62,7 +66,7 @@ pub fn run(verbose: bool) -> Result<()> {
     all_ok &= check_plugins(&discovery);
     output::blank();
 
-    check_plugin_performance(&loaded_config, &discovery);
+    all_ok &= check_plugin_performance(&loaded_config, &discovery);
     output::blank();
 
     all_ok &= check_binaries();
@@ -425,17 +429,18 @@ fn is_ancestor_refusal(diag: &crate::plugin::PluginDiagnostic) -> bool {
     diag.message.contains("ancestor directory")
 }
 
+/// Time each enabled script segment; `false` when one failed its trial run.
 fn check_plugin_performance(
     loaded_config: &Result<config::Config>,
     discovery: &crate::plugin::PluginDiscovery,
-) {
+) -> bool {
     output::section("Plugin performance");
 
     let cfg = match loaded_config {
         Ok(cfg) => cfg,
         Err(err) => {
             output::detail(format_args!("Skipped: config unavailable ({err})."));
-            return;
+            return true;
         }
     };
 
@@ -443,12 +448,14 @@ fn check_plugin_performance(
 
     if enabled_plugin_segments.is_empty() {
         output::detail("No enabled plugin segments to time.");
-        return;
+        return true;
     }
 
+    let mut all_ran = true;
     for (segment, plugin) in enabled_plugin_segments {
-        print_plugin_performance_hint(segment, plugin, cfg);
+        all_ran &= print_plugin_performance_hint(segment, plugin, cfg);
     }
+    all_ran
 }
 
 fn enabled_plugin_segments<'a>(
@@ -509,7 +516,7 @@ fn print_plugin_performance_hint(
     segment: &str,
     plugin: &crate::plugin::DiscoveredPlugin,
     cfg: &config::Config,
-) {
+) -> bool {
     if plugin.manifest.id.as_str() == segment {
         output::step(segment);
     } else {
@@ -519,7 +526,7 @@ fn print_plugin_performance_hint(
         Ok(path) => path,
         Err(reason) => {
             output::warn(format_args!("cannot inspect the script ({reason})"));
-            return;
+            return true;
         }
     };
     match std::fs::read_to_string(&segment_path) {
@@ -536,51 +543,48 @@ fn print_plugin_performance_hint(
         }
         Err(error) => output::finding(format_args!("cannot inspect the script ({error})")),
     }
-    print_script_trial(segment, plugin, &segment_path, cfg);
+    print_script_trial(segment, plugin, &segment_path, cfg)
 }
 
 /// Run a script segment once with the runner's rules and complete the open
-/// check with the time it took.
+/// check with the time it took. `false` when the check failed.
 #[optimize(size)]
 fn print_script_trial(
     segment: &str,
     plugin: &crate::plugin::DiscoveredPlugin,
     script: &std::path::Path,
     cfg: &config::Config,
-) {
+) -> bool {
     use super::script_run::{EMPTY_OUTPUT, Outcome, run_trial};
     use crate::plugin::SegmentName;
 
-    let complete = |status: Status, message: String| match status {
-        Status::Ok => output::ok(message),
-        Status::Warn => output::warn(message),
-        Status::Fail => output::fail(message),
-        Status::Info => output::plain(message),
+    let complete = |status: Status, message: String| {
+        match status {
+            Status::Ok => output::ok(message),
+            Status::Warn => output::warn(message),
+            Status::Fail => output::fail(message),
+            Status::Info => output::plain(message),
+        }
+        !matches!(status, Status::Fail)
     };
     let Some(root) = plugin.root.as_deref() else {
-        return;
+        return true;
     };
     let Ok(name) = SegmentName::new(segment) else {
-        return;
+        return true;
     };
     let Some(manifest) = plugin.script_segments.get(&name) else {
-        return;
+        return true;
     };
     let resolved = match config::plugin_segments::resolve(&name, manifest, cfg.plugin.get(&name)) {
         Ok(resolved) => resolved,
-        Err(error) => {
-            complete(Status::Fail, error.to_string());
-            return;
-        }
+        Err(error) => return complete(Status::Fail, error.to_string()),
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
     let timeout_ms = resolved.timeout_ms.get();
     let trial = match run_trial(script, root, manifest, &resolved, &cwd, cfg.ui.show_icons) {
         Ok(trial) => trial,
-        Err(error) => {
-            complete(Status::Fail, format!("cannot run ({error})"));
-            return;
-        }
+        Err(error) => return complete(Status::Fail, format!("cannot run ({error})")),
     };
     let millis = trial.elapsed.as_millis();
     let (status, message) = match &trial.outcome {
@@ -612,7 +616,7 @@ fn print_script_trial(
     {
         output::detail("hint: more than half of timeout_ms; speed the script up or lower its cost");
     }
-    complete(status, message);
+    complete(status, message)
 }
 
 /// Reasons the command words of `content` suggest a slow prompt segment.

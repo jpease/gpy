@@ -165,12 +165,15 @@ The mechanism is described in the
   `gpy-watch-probe-<pid>-<nanos>/` inside that repository's git directory.
 - **Repository-selected code.** Every agent `git` command runs with `-c
   core.fsmonitor=false`, so a repository's `core.fsmonitor` command is never
-  run by the agent. Language version probes do execute the toolchain shim the
-  repository selects (`rustup`, `mise`, `go`), with `RUSTUP_AUTO_INSTALL=0`,
+  run by the agent. Language version probes never run a program the repository
+  ships, and never make mise trust its config. They do execute the toolchain
+  the repository selects (`rustup`, mise, `go`), with `RUSTUP_AUTO_INSTALL=0`,
   `GOPROXY=off`, `GONOPROXY=none`, `MISE_AUTO_INSTALL=0`,
   `MISE_EXEC_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0` set so a
   repository cannot trigger a download. A `go.mod` or `go.work` can make the
-  probe run another Go toolchain that is already on the machine.
+  probe run another Go toolchain that is already on the machine. The agent's
+  `git` commands run none of the repository's filter drivers, hooks or
+  `gpg.program` either.
 - **What else GPY writes.** `gpy setup` adds a block to `config.fish`,
   `.zshrc` or `.bashrc` (and may edit your Bash login file so that it loads
   `.bashrc`), links Fish's `fish_prompt` (moving an existing one aside), writes

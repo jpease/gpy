@@ -90,7 +90,7 @@ pub(super) fn announce_start_when_accepting(
     }
     if let Some(default) = default_socket
         && !same_file(default, socket_path)
-        && std::os::unix::net::UnixStream::connect(default).is_ok()
+        && crate::ipc::peer::connect(default).is_ok()
     {
         debug_log!(
             "agent",
@@ -120,7 +120,7 @@ fn wait_until_accepting(socket_path: &Path, server_stopped: &AtomicBool) -> bool
         if server_stopped.load(Ordering::Acquire) {
             return false;
         }
-        if std::os::unix::net::UnixStream::connect(socket_path).is_ok() {
+        if crate::ipc::peer::connect(socket_path).is_ok() {
             return true;
         }
         std::thread::sleep(ANNOUNCE_CONNECT_POLL);

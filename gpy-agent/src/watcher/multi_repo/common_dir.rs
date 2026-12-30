@@ -2,7 +2,7 @@
 
 use super::{ArmedWatches, MultiRepoWatcher, WatchTarget, unwatch_logged};
 use crate::debug_log;
-use crate::git::resolve_common_dir;
+use crate::git::watchable_common_dir;
 use crate::sync_ext::MutexExt;
 use crate::watcher::watch_set::WatchMode;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,8 @@ pub(super) fn acquire_common_dir_watches<T: WatchTarget>(
     git_root: &Path,
     git_dir: &Path,
 ) {
-    let Some(common_dir) = resolve_common_dir(git_dir) else {
+    // Checked again here: a re-arm can reach this long after discovery.
+    let Ok(Some(common_dir)) = watchable_common_dir(git_root, git_dir) else {
         return;
     };
 
@@ -43,6 +44,7 @@ pub(super) fn acquire_common_dir_watches<T: WatchTarget>(
 /// Never recursive over `<common>`: the poll backend would stat-walk
 /// `objects/**`. Already-covered paths are skipped. Optional subdirectories
 /// absent at registration are picked up when the common watch is re-armed.
+/// Symlinked subdirectories are skipped: the watch would follow them anywhere.
 fn arm_common_dir(w: &mut impl WatchTarget, common_dir: &Path) -> ArmedWatches {
     let mut armed = Vec::new();
 
@@ -69,7 +71,9 @@ fn arm_common_dir(w: &mut impl WatchTarget, common_dir: &Path) -> ArmedWatches {
         ("info", WatchMode::Shallow),
     ] {
         let directory = common_dir.join(name);
-        if !directory.is_dir() || w.covers(&directory) {
+        if !std::fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir())
+            || w.covers(&directory)
+        {
             continue;
         }
         let result = match mode {
@@ -185,5 +189,17 @@ mod tests {
         assert!(!target.covers(&common.join("refs")));
         target.watch(&common).unwrap();
         assert_eq!(arm_common_dir(target, &common), Vec::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_common_subdirectory_is_not_watched() {
+        let temp = tempfile::tempdir().unwrap();
+        let common = std::fs::canonicalize(temp.path()).unwrap();
+        std::os::unix::fs::symlink("/", common.join("refs")).unwrap();
+        let watcher = recording_watcher(test_registry(true), no_fault());
+        let mut guard = watcher.watcher.lock().unwrap();
+        let armed = arm_common_dir(guard.as_mut().unwrap(), &common);
+        assert_eq!(armed, vec![(common.clone(), WatchMode::Shallow)]);
     }
 }

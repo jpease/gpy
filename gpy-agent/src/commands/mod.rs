@@ -20,6 +20,7 @@ pub mod debug_paths;
 pub mod doctor;
 mod doctor_agent;
 mod doctor_bundled;
+mod doctor_ci;
 mod doctor_integration;
 mod doctor_themes;
 mod doctor_tuning;

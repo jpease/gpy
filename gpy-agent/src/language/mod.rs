@@ -9,6 +9,7 @@ mod filters;
 mod linguist;
 /// Language metadata (aliases, icons, default colors).
 pub mod metadata;
+mod probe_env;
 mod probe_memo;
 mod project_root;
 mod rustup_guard;

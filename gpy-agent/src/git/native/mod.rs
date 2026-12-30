@@ -1,11 +1,10 @@
 //! Native git subprocess backend built on `git status --porcelain=v2 --branch -z`.
 //!
-//! Shelling out lets git use its own optimizations (untracked cache). Every
-//! command runs with `core.fsmonitor` off, so a repository's own config cannot
-//! make a prompt run its fsmonitor hook. That does not reach every command a
-//! repository can configure: a repository-local `filter.<driver>.clean` or
-//! `filter.<driver>.process` still runs when `git status` compares the content
-//! of a file `.gitattributes` assigns to it, and is not detected here.
+//! Shelling out lets git use its own optimizations (untracked cache). A
+//! repository's own config must not make a prompt run a program: every command
+//! runs with `core.fsmonitor`, hooks and signature checks off, and any command
+//! that may read worktree content has the repository's filter drivers disabled
+//! (see `filters`).
 
 use super::{
     CompleteStatus, PathspecScan, RebaseProgress, RepositoryState, RepositoryStatus,
@@ -20,7 +19,9 @@ use crate::profiling::Timer;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(test)]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ pub mod parser;
 use parser::{BranchHead, V2ParseState};
 
 mod environment;
+mod filters;
 #[cfg(any(target_os = "macos", test))]
 mod locale;
 mod program;
@@ -622,6 +624,9 @@ fn run_git_quiet_env_until<S: AsRef<OsStr>>(
 
 /// [`run_git_quiet_env_until`] returning stdout as git wrote it.
 ///
+/// Unless the subcommand never converts worktree content, the repository's
+/// filter drivers are disabled for it.
+///
 /// # Errors
 ///
 /// Same as [`run_git_until`].
@@ -631,6 +636,23 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     envs: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Vec<u8>> {
+    let overrides = filters::overrides_for(repo_path, args, deadline)?;
+    spawn_git(repo_path, args, envs, &overrides, deadline)
+}
+
+/// Run git as [`run_git_quiet_bytes_until`] does, with `overrides` added to
+/// its environment and no filter lookup of its own.
+///
+/// # Errors
+///
+/// Same as [`run_git_until`].
+fn spawn_git<S: AsRef<OsStr>>(
+    repo_path: &Path,
+    args: &[S],
+    envs: &[(&str, &str)],
+    overrides: &[(String, OsString)],
+    deadline: Instant,
+) -> Result<Vec<u8>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(Error::git(
@@ -638,7 +660,8 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
         ));
     }
 
-    let mut command = Command::new(program::git());
+    let mut command = program::command()
+        .ok_or_else(|| Error::git("no git in an absolute PATH entry".to_owned()))?;
     for var in REPO_LOCAL_GIT_ENV {
         command.env_remove(var);
     }
@@ -647,7 +670,9 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
     #[cfg(target_os = "macos")]
     command.envs(locale::fallback(|name| std::env::var_os(name)));
     // A repository-local `core.fsmonitor` names a command that `status`,
-    // `ls-files` and `update-index` would run; `-c` outranks every config scope.
+    // `ls-files` and `update-index` would run; an index write runs the
+    // `post-index-change` hook; `log.showSignature` makes `stash list` run the
+    // configured `gpg.program`. `-c` outranks every config scope.
     // A promisor remote's `uploadpack` or transport helper would run on a lazy
     // fetch of a missing object, so reading one must fail instead (Starship
     // GHSA-pm3v-fg6w-qmc6). Git honors the variable from 2.45 and in the
@@ -656,7 +681,10 @@ fn run_git_quiet_bytes_until<S: AsRef<OsStr>>(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .envs(envs.iter().copied())
+        .envs(overrides.iter().map(|(name, value)| (name, value)))
         .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(["-c", "log.showSignature=false"])
         .arg("-C")
         .arg(repo_path)
         .args(args)
@@ -719,6 +747,9 @@ mod tests;
 
 #[cfg(test)]
 mod branch_head_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod filter_tests;
 #[cfg(test)]
 mod pathspec_tests;
 #[cfg(test)]
