@@ -122,7 +122,12 @@ fn a_result_is_drawn_and_a_new_commit_takes_it_away() {
     assert!(!setup.drawn().contains('✓'));
     let first = setup.claim();
     setup.land(first, CiState::Passed);
-    assert!(setup.drawn().contains('✓'), "{:?}", setup.drawn());
+    // The space lets a terminal draw a wide icon glyph at full size.
+    assert!(
+        visible(&setup.drawn()).contains("✓ "),
+        "{:?}",
+        setup.drawn()
+    );
 
     setup.scanned(&commit('b'));
     let late = setup.claim();
@@ -199,6 +204,18 @@ fn a_remote_ref_event_asks_again_though_the_scan_is_unchanged() {
     );
     // Without the event the next query is 10 s away.
     asked(2);
+}
+
+/// `drawn` without its `ESC [ … m` colour sequences.
+fn visible(drawn: &str) -> String {
+    drawn
+        .split('\u{1b}')
+        .enumerate()
+        .map(|(index, part)| match index {
+            0 => part,
+            _ => part.split_once('m').map_or("", |(_, text)| text),
+        })
+        .collect()
 }
 
 /// Runs `during_scan` while git scans, then reports what git reports.
