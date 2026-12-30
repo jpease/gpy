@@ -23,8 +23,6 @@ GPY has no per-directory config: a `.gpy.toml` in the current directory is not r
 
 ## Worked Example
 
-The values here are illustrative; the comments say why you might change them.
-
 ```toml
 # ~/.config/gpy/config.toml
 
@@ -58,8 +56,8 @@ cache_ttl_hours = 6          # Refresh version info more often
 enabled_languages = ["rust", "python", "node"]  # Only show these; an empty list shows all
 display = "text"             # Print names instead of icons
 filter = "primary"           # Show only the dominant language
-detection_mode = "markers"   # Show a language only when project markers exist
-confidence_threshold = 0.3   # Hide low-confidence results (content and hybrid modes)
+detection_mode = "hybrid"    # Scan file contents, but require a project marker file
+confidence_threshold = 0.3   # Hide low-confidence results
 
 [ui]
 show_icons = true
@@ -105,7 +103,7 @@ Restarts an agent that crashed or stopped answering. Bash, Zsh and Fish all beha
 
 | Key | Type | Default | Range | Effect |
 |---|---|---|---|---|
-| `enabled` | bool | `true` | — | Restarts a crashed agent. With `false` it stays down until you run `gpy restart`. |
+| `enabled` | bool | `true` | — | Restarts a crashed agent. With `false`, only a new shell or `gpy start` brings it back. |
 | `check_interval_seconds` | integer | `30` | `5`–`3600` | Shortest time between two health checks in one shell. |
 | `max_restart_attempts` | integer | `5` | `1`–`100` | Consecutive restarts one shell tries before it leaves the agent down. |
 
@@ -177,11 +175,9 @@ The agent reads the count from the stash reflog file without running git. Only a
 
 In a repository where `core.untrackedCache` is unset, the agent adds git's untracked cache to the index, and git keeps it from then on. GPY never writes your git config and respects a value you set. Prompts rendered without the agent (`gpy-agent oneshot`) and the `gpy` CLI do not add the cache.
 
-To opt out, run `git config --global core.untrackedCache keep`, which leaves git's default behavior and stops GPY adding the cache. Setting it to `false` also removes an existing cache.
+To stop GPY adding the cache, run `git config --global core.untrackedCache keep`. Setting it to `false` also removes an existing cache.
 
-Git validates the cache by whole-second directory times. A directory that changes twice in one second can leave a stale listing, in your own `git status` too: a deleted untracked file still shown, or a new one missed. The agent checks for this once per index write by comparing the untracked files with an uncached walk.
-
-On a mismatch it shows the correct result and has git discard the stale cache, with one `git update-index` that rewrites the index. It skips that repair while a rebase, merge, cherry-pick or revert is in progress or `index.lock` exists.
+The cache can go stale when a directory changes twice in one second, in your own `git status` too. The agent checks for this once per index write. On a mismatch it shows the correct result and rewrites the index with `git update-index`, except during a rebase, merge, cherry-pick or revert, or while `index.lock` exists.
 
 #### CI status
 
@@ -216,19 +212,19 @@ Each key accepts any string without control characters, including several charac
 
 | Key | Default | With `icon_set = "nerd_font"` | Meaning |
 |---|---|---|---|
-| `ahead` | `"↑"` | `"↑"` | Commits ahead of upstream. Overrides the `icon_set` default when set. |
-| `behind` | `"↓"` | `"↓"` | Commits behind upstream. Overrides the `icon_set` default when set. |
-| `staged` | `"✚"` | `"✚"` | Staged changes present. Overrides the `icon_set` default when set. |
-| `unstaged` | `"✱"` | `"✱"` | Unstaged changes present. Overrides the `icon_set` default when set. |
-| `untracked` | `"?"` | `"?"` | Untracked files present. Overrides the `icon_set` default when set. |
-| `conflicts` | `"✖"` | `"✖"` | Merge conflicts present. Overrides the `icon_set` default when set. |
-| `stash` | `"≡"` | `""` | Stash entries present. Overrides the `icon_set` default when set. |
-| `detached` | `"➦"` | `""` | Detached HEAD state. Overrides the `icon_set` default when set. |
-| `in_progress` | `"↻"` | `""` | Rebase/merge/cherry-pick in progress. Overrides the `icon_set` default when set. |
-| `ci_passed` | `"✓"` | `""` | CI passed. Overrides the `icon_set` default when set. |
-| `ci_warnings` | `"!"` | `""` | CI finished, but something needs a look. Overrides the `icon_set` default when set. |
-| `ci_failed` | `"✗"` | `""` | CI failed. Overrides the `icon_set` default when set. |
-| `ci_running` | `"●"` | `""` | CI queued or in progress. Overrides the `icon_set` default when set. |
+| `ahead` | `"↑"` | `"↑"` | Commits ahead of upstream. |
+| `behind` | `"↓"` | `"↓"` | Commits behind upstream. |
+| `staged` | `"✚"` | `"✚"` | Staged changes present. |
+| `unstaged` | `"✱"` | `"✱"` | Unstaged changes present. |
+| `untracked` | `"?"` | `"?"` | Untracked files present. |
+| `conflicts` | `"✖"` | `"✖"` | Merge conflicts present. |
+| `stash` | `"≡"` | `""` | Stash entries present. |
+| `detached` | `"➦"` | `""` | Detached HEAD state. |
+| `in_progress` | `"↻"` | `""` | Rebase/merge/cherry-pick in progress. |
+| `ci_passed` | `"✓"` | `""` | CI passed. |
+| `ci_warnings` | `"!"` | `""` | CI finished, but something needs a look. |
+| `ci_failed` | `"✗"` | `""` | CI failed. |
+| `ci_running` | `"●"` | `""` | CI queued or in progress. |
 
 #### Icon precedence
 
@@ -435,9 +431,15 @@ If an old theme still sets `show_always`, `trim_at`, `format` or `user_format` f
 
 ## Applying Changes
 
-The running agent picks up edits to `config.toml`, the active palette and the active theme without a restart. An edit made while the agent is stopped takes effect when it next starts, and shells that stayed open then reload the theme on their own.
+The running agent picks up edits to `config.toml`, the active palette and the active theme without a restart, and each prompt reads `config.toml`. An edit made while the agent is stopped takes effect when it next starts, and shells that stayed open then reload the theme on their own.
 
-If you save an invalid `config.toml`, the agent keeps the last good configuration. If you delete the active file, the next file in the [File Location](#file-location) order applies, or the built-in defaults.
+If an edited `config.toml`, palette or theme is invalid, the agent keeps the last good one. Switching `ui.palette` to a palette that fails to load is rejected. With no earlier palette, at startup or in `gpy-agent oneshot`, the built-in `default` palette is used.
+
+If you delete the active config file, the next one in the [File Location](#file-location) order applies, or the built-in defaults. Fixing a broken file higher in that order also takes effect without a restart.
+
+Symlinks to the config directory, `config.toml`, palettes and themes are followed, also after you repoint them. If a link names a file that does not exist yet, the last good palette or theme stays until the next change in the config directory.
+
+A theme name is looked up in your themes directory, then in plugins, then in the built-in themes. For a theme with `extends`, the agent also watches the themes it extends. A newly installed plugin that provides such a base takes over at the next theme reload, `gpy theme use` or agent restart.
 
 Use the CLI to inspect or edit values:
 
@@ -450,27 +452,3 @@ gpy config open          # Open config.toml in $VISUAL or $EDITOR
 ```
 
 Commands that change the config (`config set`, `theme use`, `palette use`, `enable`/`disable`, `theme import --apply-layout`) edit only the keys they set. They keep your comments, key order, unknown keys, unset defaults and line endings. A command that changes no value does not write the file. A symlinked `config.toml` stays a symlink and its target is updated. See the [CLI Reference](cli-reference.md#configuration-management).
-
-### Config file and links
-
-Every reload looks up the config file again, so the agent also follows a file you fix after it failed to load or create at a higher-priority location.
-
-The agent watches the whole config directory (`~/.config/gpy`, or `$XDG_CONFIG_HOME/gpy`), also when `$GPY_CONFIG_PATH` names a file elsewhere. `git.watch_worktree` and git ignore rules do not affect this. You can move that directory into a dotfiles repository and link it back, point the link at another tree, or replace the directory with a copy.
-
-A symlinked `config.toml`, active palette or theme file is followed to its target, also after you point the link at another file. If a link names a file that does not exist yet, the last good palette or theme stays until the next change in the config directory.
-
-### Palettes that fail to load
-
-Every config reload also reads the active palette file again. A palette that cannot be read, does not parse or fails validation (for example a color reference cycle) keeps the last good palette and logs a warning. Switching `ui.palette` to such a palette rejects the reload and keeps the previous configuration.
-
-When there is no earlier palette, at startup or in `gpy-agent oneshot`, the built-in `default` palette is used.
-
-### Themes with the same name, and overlays
-
-A theme name is looked up in your themes directory first, then in plugins, then in the built-in themes. Creating `~/.config/gpy/themes/<name>.toml` for the active theme replaces a plugin or built-in theme of that name, and deleting it falls back again, both without a restart.
-
-For an overlay (a theme file with `extends`), the agent watches the overlay and every theme file it extends, plugin themes included. A built-in base changes only with a new GPY version.
-
-If you install a plugin that provides an overlay's base, it takes over at the next theme reload, `gpy theme use` or agent restart. With [`GPY_THEME_WATCH_POLL_MS`](environment-variables.md#agent-tuning-and-diagnostics) set, the next poll picks it up.
-
-A new Fish shell that loaded the old theme at startup reloads it as soon as it registers with the agent.

@@ -153,14 +153,15 @@ These commands do what `gpy uninstall` does, with the same guards:
 ```bash
 gpy-agent stop
 rm -f ~/.local/bin/gpy-agent ~/.local/bin/gpy ~/.local/bin/gpy-agent.backup.* ~/.local/bin/gpy.backup.*
-rm -rf ~/.config/fish/conf.d/gpy_init.fish ~/.config/fish/completions/gpy.fish ~/.config/fish/completions/gpy-dynamic.fish
+fish_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fish"
+rm -rf "$fish_dir/conf.d/gpy_init.fish" "$fish_dir/completions/gpy.fish" "$fish_dir/completions/gpy-dynamic.fish"
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/gpy"   # shell files, completions and bundled plugins
 # rm -rf ~/.config/gpy  # your config, themes, palettes and plugins are kept unless you delete them
-rm -rf ~/.cache/gpy "${XDG_RUNTIME_DIR:-$HOME/.cache}/gpy"          # cache; socket, shells/
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/gpy" "${XDG_RUNTIME_DIR:-$HOME/.cache}/gpy"          # cache; socket, shells/
 # Remove the "# >>> gpy-init >>>" ... "# <<< gpy-init <<<" block from
 # ~/.config/fish/config.fish, ${ZDOTDIR:-~}/.zshrc, ~/.zshrc, ~/.bashrc, ~/.bash_profile, ~/.bash_login, and ~/.profile
 # Fish prompt: remove it only if it is GPY's own symlink (what `gpy uninstall` does)
-f=~/.config/fish/functions/fish_prompt.fish
+f="$fish_dir/functions/fish_prompt.fish"
 [ -L "$f" ] && [ "$(readlink "$f")" = "${XDG_DATA_HOME:-$HOME/.local/share}/gpy/fish/functions/fish_prompt.fish" ] && rm -f "$f"
 # A regular-file copy of GPY's prompt from an old release: `gpy uninstall` detects it; otherwise read the file before deleting it
 # Restore the newest backup only when nothing is left at $f:
@@ -404,8 +405,7 @@ Make sure `~/.local/bin` is on your `PATH` (see
 
 ## Supported Platforms and Shells
 
-See [Compatibility](user/compatibility.md) for operating systems, terminals, shell
-versions, and what differs between Fish, Zsh and Bash.
+See [Compatibility](user/compatibility.md).
 
 ## Platform-Specific Notes
 
@@ -442,7 +442,8 @@ there:
 - Start the agent with `GPY_WATCH_FORCE_POLL=1 gpy restart` to poll for changes at
   once, or skip git there with `git.skip_paths = ["/mnt/c"]`.
 - Changes made from the Windows side may appear only at the next prompt, or at the
-  agent's rescan every 45 seconds. How GPY detects this is in
+  agent's next rescan, up to 4.5 minutes later (`GPY_RECONCILE_INTERVAL_SECS`
+  fixes the interval). How GPY detects this is in
   [Live updates](dev/live-updates.md#when-the-system-reports-no-events).
 
 Keep `$HOME`, `XDG_RUNTIME_DIR` and `XDG_CACHE_HOME` on the Linux filesystem too;

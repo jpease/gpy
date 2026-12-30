@@ -53,7 +53,7 @@ set -gx GPY_WATCH_FORCE_POLL 1  # Fish: ~/.config/fish/config.fish
 
 ## Show seconds in the clock
 
-In a theme of your own (`gpy theme new mytheme`):
+In a theme of your own (`gpy theme new mytheme`, then `gpy theme use mytheme`):
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml

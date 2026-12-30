@@ -11,7 +11,7 @@ These rules apply to every `GPY_*` variable:
 - A variable that needs a positive integer ignores `0`.
 - Where a config key does the same thing, the environment variable wins, then `config.toml`, then the built-in default.
 
-`gpy doctor` lists each variable that is set, with its effective value and where it came from: the agent's under "Agent tuning", the prompt's under "Prompt environment". It only counts variables at their default; `gpy doctor --verbose` lists them all.
+`gpy doctor` lists each variable that is set, with its effective value and where it came from: the agent's under "Agent tuning", the prompt's under "Prompt environment". Variables at their default are only counted; `gpy doctor --verbose` lists them all.
 
 ## Locations
 
@@ -163,16 +163,8 @@ Without this variable the prompt uses 24-bit color, except when `TERM_PROGRAM=Ap
 
 ## Prompt freshness
 
-The shell, the agent and a periodic rescan each decide how old a segment can be.
+A prompt shows a git segment the agent confirmed within the last 5 seconds (`GPY_GIT_INSTANT_CACHE_TTL_SECONDS`) and refreshes an older one in the background. The language segment uses 30 seconds (`GPY_LANGUAGE_CACHE_TTL_SECONDS`).
 
-The shell shows a git segment the agent confirmed within the last 5 seconds (`GPY_GIT_INSTANT_CACHE_TTL_SECONDS`) at once. An older one is refreshed in the background. The language segment uses 30 seconds (`GPY_LANGUAGE_CACHE_TTL_SECONDS`). An entry dated in the future, which happens when the system clock steps back, counts as stale.
+Where nothing is watched (every directory outside git, or `agent.live_updates = false`, or a failed watcher), only a prompt can find a change. The first prompt after that time still shows the old segment and starts a new check, and a later prompt shows the change.
 
-The agent reuses its git status for 30 seconds from its last full scan, and never recomputes it within 150 ms of its previous update of any kind. If the repository was unwatched when it was scanned (no live watch, `agent.live_updates = false`, or the watcher failed to start), the status is reused for up to 2 seconds. A detected change ends that reuse at once. Reusing a status does not make the shell's copy any newer: its 5 seconds run from the scan. You cannot change these three values.
-
-In an unwatched repository only a prompt can find a change. The first prompt drawn 5 seconds or more after the last scan still shows the old git segment and starts a new scan, and the first prompt after that scan shows the change. Prompts drawn sooner can miss a change made just after a scan.
-
-The language segment works the same way where nothing is watched, which includes every directory outside git: its 30 seconds run from the last detection. The first prompt after that still shows the old languages and starts a new detection. The result repaints the prompt when it is ready, or shows at the next prompt with `agent.live_updates = false`.
-
-The agent also rescans watched repositories to catch events the watcher missed. It rescans every 45 seconds until a rescan finds nothing new. Then, while the working tree is watched and nothing is reported, it waits 90 seconds, 3 minutes, and 4.5 minutes from there on. A reported change, or a rescan that finds one, returns it to 45 seconds.
-
-Setting `GPY_RECONCILE_INTERVAL_SECS` rescans every watched repository at that interval, with no slowing down. A prompt still refreshes its own git segment as described above, whatever this interval is.
+The agent also rescans watched repositories, to catch events the watcher missed. A quiet repository is rescanned less often, from every 45 seconds down to every 4.5 minutes. Setting `GPY_RECONCILE_INTERVAL_SECS` keeps every watched repository at that interval.

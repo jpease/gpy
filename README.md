@@ -87,7 +87,8 @@ or Bash, or its Kubernetes, AWS or Docker modules. GPY has none of these built i
 
 ## Speed
 
-Median time to draw a whole prompt in Zsh on an M4 Max:
+Median time to draw a whole prompt in Zsh on an M4 Max, with the language
+segment off:
 
 | Repository | GPY 0.17 | Starship 1.28 |
 |---|---:|---:|

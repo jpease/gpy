@@ -2,11 +2,12 @@
 
 GPY needs Bash 4.4 or later. Bash shows the same segments as Fish and Zsh, drawn
 by the same `gpy prompt` command and about as fast ([measurements](performance-vs-starship.md#whole-prompt-per-shell)).
-Three things differ:
+Four things differ:
 
 - An idle prompt does not update by itself.
 - There is no transient prompt.
 - Command duration depends on the Bash version.
+- The clock shows when the prompt was drawn.
 
 [Compatibility](compatibility.md#shell-feature-matrix) has all shells side by side.
 

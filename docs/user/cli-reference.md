@@ -24,7 +24,7 @@ gpy theme list               # List available themes
 gpy theme use <name>         # Switch to a theme
 gpy theme show               # Show current theme
 gpy theme new <name> [--from <base>] [--full]  # Create a theme that extends <base> (default: default)
-gpy theme save [name] [--full]  # Save the active theme as a theme file that extends it
+gpy theme save [name] [--full] [--yes]  # Save the active theme as a theme file that extends it
 gpy theme validate [name-or-path]  # Validate active theme, name, or file path
 gpy theme diff <name>        # Compare your copy of a builtin theme with the builtin
 gpy theme reset <name>       # Move your copy of a builtin theme to .bak
@@ -67,7 +67,7 @@ gpy completions <shell>      # Generate shell completions
 
 ## Commands
 
-Unless a command says otherwise, it exits `0` on success, `1` on failure (one line starting with `Error:` on stderr) and `2` on a usage error. See [Exit Codes](#exit-codes).
+Each command uses the [common exit codes](#exit-codes) unless it says otherwise.
 
 Checks mark each result with a colored ✓, ✗ or !. They print `ok:`, `FAIL:` or `warn:` instead when output is not a terminal, `NO_COLOR` is set, `TERM=dumb`, or `ui.show_icons = false`. Other commands print plain text.
 
@@ -186,7 +186,7 @@ The agent is disabled by `agent.enabled = false` or by `GPY_AGENT_ENABLED`, whic
 - The socket's directory is not a real directory you own. A symlink or another user's directory is refused, so a socket directly in `/tmp` does not work.
 - You chose the socket path and its directory is writable by your group or others. Run `chmod 700` on it or pick a private directory. GPY's default runtime directory is set to `0700` and used.
 
-The agent runs in `/` and closes the descriptors it was started with, so it never keeps a directory, volume, lock or pipe of the starting shell busy. A relative `--socket` (a `gpy-agent start` flag) resolves against the directory you started it from. [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` and `GPY_DEBUG_LOG` [must be absolute](environment-variables.md#absolute-paths-only).
+A relative `--socket` (a `gpy-agent start` flag) resolves against the directory you started it from. [`GPY_AGENT_SOCKET_PATH`](environment-variables.md#gpy_agent_socket_path), `GPY_CONFIG_PATH` and `GPY_DEBUG_LOG` [must be absolute](environment-variables.md#absolute-paths-only).
 
 #### `gpy stop`
 
@@ -236,7 +236,7 @@ gpy status
 ```
 state: running
 pid: 41235
-version: 0.9.0
+version: 0.17.0
 protocol: 2
 socket: /run/user/1000/gpy/gpy.sock
 config: /home/user/.config/gpy/config.toml
@@ -325,9 +325,9 @@ gpy theme import ~/.config/starship.toml --name my-prompt --apply-layout
 | `--name <name>` | Name of the palette and theme. Defaults to the file name without its extension. |
 | `--apply-layout` | Also write the derived `enabled_segments` to your config. A source without a `format` gives an order only when it disables a module GPY draws by default. |
 | `--stdout` | Print both files and write nothing. Cannot be combined with `--apply-layout`. |
-| `--force` | Overwrite files of the same name, or shadow a builtin or plugin theme or palette. |
+| `--force` | Overwrite files of the same name, or shadow a builtin or plugin theme, or a builtin palette. |
 
-Without `--force`, both cases are refused, including a name that differs from a builtin or plugin one only in case.
+Without `--force`, both cases are refused, including a name that differs from one of those only in case.
 
 #### `gpy theme show`
 
@@ -373,7 +373,7 @@ The new file is loaded before it is written. If it would not load (an unknown ba
 
 Names may use only ASCII letters, digits and `.` `_` `+` `@` `-`, and may not start with `.`. The same rule applies to `gpy theme save`, `gpy theme import --name` and `gpy palette import --name`.
 
-A new name may not differ only in case from a builtin or plugin theme or palette (`Default`, `Nord`), because on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` always refuse such a theme name; the two importers accept it with `--force`. The exact name is allowed, for example `gpy theme new starship --from starship` to customize a builtin under its own name.
+A new theme name may not differ only in case from a builtin or plugin theme (`Default`), because on a case-insensitive filesystem, such as the macOS default, that file would replace it. `theme new` and `theme save` refuse such a name. `theme import` also refuses a builtin palette name in another case (`Nord`), and accepts either with `--force`. The exact name is allowed, for example `gpy theme new starship --from starship` to customize a builtin under its own name.
 
 #### `gpy theme save [name] [--full] [--yes]`
 
@@ -512,10 +512,11 @@ gpy theme rebase mine --onto default --write
 ```
 Rebasing /home/user/.config/gpy/themes/starship.toml onto starship (builtin)
    Kept, as different from the base: segments.clock.time_format
-   Dropped as equal to the base: 212 keys
+   Dropped as equal to the base: 85 keys
 
 extends = "starship"
 
+# ...comments from the base theme are kept
 [segments.clock]
 time_format = "24"
 
@@ -564,7 +565,7 @@ Available Palettes:
    starship [builtin]
 ```
 
-`*` marks the active palette. The brackets show where it comes from: `[builtin]`, `[user]` or `[plugin:<id>]`.
+`*` marks the active palette. The brackets show where it comes from: `[builtin]` or `[user]`.
 
 #### `gpy palette use <name>`
 
@@ -631,9 +632,9 @@ Imported palette 'gruvbox-hard' → /home/user/.config/gpy/palettes/gruvbox-hard
 | Flag | Effect |
 |---|---|
 | `--name <name>` | Palette name. Defaults to a name derived from the scheme. |
-| `--force` | Overwrite a palette of the same name, or shadow a builtin or plugin palette. |
+| `--force` | Overwrite a palette of the same name, or shadow a builtin palette. |
 
-Without `--force`, the import fails if the file exists or the name belongs to a builtin or plugin palette, ignoring case.
+Without `--force`, the import fails if the file exists or the name belongs to a builtin palette, ignoring case.
 
 The default name is the scheme's `slug`, else its `name` or `scheme` field, else `imported`. It is lowercased, accented Latin letters become ASCII (`Rosé Pine` becomes `rose-pine`), and every other run of characters outside ASCII letters and digits becomes one `-`. If nothing is left, pass `--name`. An unsafe `--name`, such as one with a path separator, is an error.
 
@@ -657,23 +658,7 @@ Enabled clock segment
 
 A built-in segment goes back to its default position: before the next built-in that is listed, else at the end. A plugin segment is added at the end.
 
-**Valid Segments:**
-- `git` - Git repository status
-- `lang` / `language` - Programming language detection
-- `clock` - Current time
-- `duration` - Command execution time
-- `directory` - Current working directory
-- `status` - Whether the previous command succeeded (✔/✖)
-- `username` - Current user name; a bundled script plugin
-- `hostname` - Machine hostname; a bundled script plugin
-
-Segments of your own plugins work too.
-
-The theme colors `status` with `segments.status.ok_*` and `fail_*`, and lays it out with `segments.status.format`.
-
-`username` appears only as root, under sudo or over SSH. Set `plugin.username.show_always` to `true` to show it always. As root it uses the theme's `root_bg_color`, `root_text_color` and `root_icon` (like Starship's `style_root`); otherwise it uses `bg_color` and `text_color`.
-
-`hostname` appears only over SSH. Set `plugin.hostname.show_always` to `true` to show it always. The name is cut at `plugin.hostname.trim_at`. `ssh_icon` in `[segments.hostname]` (Starship's `ssh_symbol`) shows only in SSH sessions.
+Run `gpy segments` for the names; `lang` is accepted for `language`. `username` and `hostname` are bundled plugins that show only in some sessions; see [Bundled `hostname` and `username`](configuration-reference.md#bundled-hostname-and-username).
 
 #### `gpy disable <segment>`
 
@@ -876,7 +861,7 @@ Only these fail the run:
 - `gpy-agent` cannot be run
 - a shell's rc file holds an incomplete GPY block, or sources a file that does not exist
 
-Everything else is a warning and leaves the exit code at `0`: outdated shell scripts, unknown config keys, a broken theme override that is not active, plugin performance findings. The summary counts the warnings, lists each once and shows the command that clears it where there is one. `✓ All checks passed.` means there were none.
+Everything else is a warning and leaves the exit code at `0`: outdated shell scripts, unknown config keys, a broken theme override that is not active, plugin performance findings. A script segment killed at `timeout_ms` prints `✗` but does not fail the run or appear in the summary. The summary counts the warnings, lists each once and shows the command that clears it where there is one. `✓ All checks passed.` means there were none.
 
 **Agent.** With no agent running, the check reads `! Not running` with a hint to run `gpy start` or just use your prompt. A socket file nothing listens on reads the same, and an overloaded agent reads `! Running but too busy to answer`. All three are warnings. When the agent answers, its version and one git query are checked too.
 
@@ -1029,7 +1014,7 @@ gpy plugin validate ./demo-tools
    Path: ~/.config/gpy/plugins/demo-tools
    Entry: script
    Segments: demo_status
-   Requires: gpy 0.14.0 or later
+   Requires: gpy 0.17.0 or later
    Segment: demo_status
       Description: Describe what this segment shows
       Command: bin/demo_status.sh
@@ -1112,10 +1097,6 @@ The segments are `git`, `lang`, `directory`, `duration`, `character` and `exit-s
 
 A flag that does not belong to the segment is a usage error. A failure prints one `Error:` line on stderr and exits `1`.
 
-## Shell commands
-
-The shell integrations add no commands of their own. Every prompt reads `config.toml`, so an edit shows at the next prompt without a reload. To debug a prompt in any shell, use `gpy doctor`, `gpy debug prompt` and `gpy debug paths`.
-
 ## Exit Codes
 
 These apply to every `gpy` and `gpy-agent` command:
@@ -1125,26 +1106,6 @@ These apply to every `gpy` and `gpy-agent` command:
 | `0` | Success |
 | `1` | Failure: one line starting with `Error:` on stderr |
 | `2` | Usage error: an unknown command, a missing argument or a value that is not allowed |
-
-These commands use further codes, or give the common ones a narrower meaning:
-
-| Command | Code | Meaning |
-|---|---|---|
-| `status` | `0` | The agent answered, or is running but overloaded |
-| `status` | `3` | Not running: no socket, or nothing listens on it |
-| `status` | `4` | The agent never replies, or the status could not be determined. `status` never exits `1`. |
-| `start`, `restart` | `0` | An agent is running afterwards, even an overloaded or newer one that was left in place |
-| `start`, `restart` | `6` | The agent is disabled by `agent.enabled = false` or `GPY_AGENT_ENABLED` |
-| `stop` | `0` | The agent it found has stopped, or none was running |
-| `stop` | `1` | The agent it found did not stop |
-| `gpy-agent config reload` | `0` | Applied, or no agent running |
-| `gpy-agent config reload` | `1` | Rejected, or the agent did not answer |
-| `gpy doctor` | `0` | No check failed; there may be warnings |
-| `gpy doctor` | `1` | A check failed |
-| `gpy setup` | `5` | Everything is installed, but an incomplete GPY block in the rc file keeps the shell from loading GPY |
-| `gpy uninstall` | `1` | Not confirmed, the agent could not be stopped, or a path or rc file could not be handled |
-
-`status`, `start`, `restart` and `stop` behave the same under `gpy` and `gpy-agent`. Commands with codes of their own list them in `--help`.
 
 Output piped into a reader that stops early (`gpy segments | head -1`) ends quietly with `0`.
 

@@ -71,105 +71,73 @@ The full detail is in [the security model](docs/dev/security-model.md).
 - Downloaded release artifacts are trusted only after verification (see
   [Release Integrity and Supply Chain](#release-integrity-and-supply-chain)).
 
-**Prompt data is escaped for the shell that draws it.** Bash and Zsh paste the
-agent's prompt output into `PS1`/`PROMPT`, and both shells expand prompt
-strings on every draw. Directory names, git branch names, language and
-virtualenv names, hostnames, usernames and theme literals are untrusted text —
-a cloned repository or an unpacked archive chooses them — so the agent escapes
-every character the shell would expand in them (`\`, `$` and backticks for
-Bash; those plus `%` for Zsh) through the `bash-prompt` and `zsh-prompt` output
-formats. The instant-prompt
-cache keeps a separate file per format. The integrations pin the prompt options
-that escaping relies on: `shopt -s promptvars` in Bash, and `prompt_subst` and
-`prompt_percent` in Zsh. Zsh also doubles each data `!` when the user has
-`prompt_bang` on, so the option keeps its meaning in the user's own prompt
-strings. The clock's live-time token
-(`\D{…}`/`%D{…}`) is the only agent text left for the shell to expand. Fish
-prints its prompt literally and receives the unescaped `ansi` format. In every
-format the agent also strips terminal control characters (ESC, BEL and the other
-C0/C1 controls) from resolved values and from theme template text, so neither
-can emit escape sequences (script segment output is sanitized by the shells;
-see [Script Segment Trust Model](#script-segment-trust-model) for its gaps);
-theme template text keeps only newline, and
-`gpy theme validate` rejects themes whose templates contain any other control
-character. A lone non-UTF-8 byte `0x80`–`0x9F` is not stripped, and text a script writes to
-`/dev/tty` is not sanitized.
+**Prompt data is escaped for the shell that draws it.** Bash and Zsh expand
+prompt strings on every draw, and directory names, git branch names, language and
+virtualenv names, hostnames, usernames and theme literals are untrusted text,
+since a cloned repository or an unpacked archive chooses them. The agent escapes
+every character the shell would expand in them (`\`, `$` and backticks for Bash;
+those plus `%` for Zsh, and `!` when `prompt_bang` is on). The integrations turn on
+the prompt options this relies on (`promptvars` in Bash, `prompt_subst` and
+`prompt_percent` in Zsh). The clock's time token (`\D{…}`/`%D{…}`) is the only
+agent text left for the shell to expand. Fish prints its prompt literally.
+
+The agent also strips terminal control characters (ESC, BEL and the other C0/C1
+controls) from resolved values and theme template text; template text keeps only
+newline, and `gpy theme validate` rejects templates with any other control
+character. A lone non-UTF-8 byte `0x80`–`0x9F` is not stripped. Script segment
+output is sanitized by the shells; see
+[Script Segment Trust Model](#script-segment-trust-model).
 
 ## Script Segment Trust Model
 
-A plugin with
-`entry_type = "script"` ships one POSIX `sh` script per segment. Bash, Zsh and
-Fish execute it (they never source it) as you, once per command that passes
-the segment's triggers, in every directory you enter, including untrusted ones
-(a cloned repository, an unpacked archive) whose names and files reach the
-script when it declares the `pwd` input. Its `require_command`, if any, runs
-the same way. Installing a script plugin means trusting it like a shell
-startup file, in all three shells. GPY does not protect you from the script;
-it protects the shell and the terminal from the script's output and from the
-manifest's names. The design record is
-[ADR-0011 Addendum: Script Segment Security](docs/dev/adr/adr-0011-addendum-script-segment-security.md).
+A plugin with `entry_type = "script"` ships one POSIX `sh` script per segment.
+Bash, Zsh and Fish execute it (they never source it) as you, once per command
+that passes the segment's triggers, in every directory you enter, including
+untrusted ones. A script that declares the `pwd` input receives their names and
+files. Its `require_command`, if any, runs the same way. **Install a script
+plugin only if you would trust it as a shell startup file.** GPY does not protect
+you from the script; it protects the shell and the terminal from the script's
+output and from the manifest's names.
 
-The script must resolve to a file inside the plugin root and be owned by you
-or root. It must not be writable by other users, and the same applies to its
-directories and to the plugin root's ancestors (ACLs included on macOS; the
-exact ancestor rules are in the
-[design record](docs/dev/security-model.md#script-segment-mechanism)). A run
-gets the script's `timeout_ms` (at most 500 ms), and its process group is killed
-when the deadline passes or the script exits. With Bash 3.2 (stock macOS; Fish
-and Zsh use a Bash child, and `/bin/bash` is 3.2 when no Bash 4 is installed),
-Ctrl-C during a slow script returns to the prompt only when the script's timeout
-expires, and the group is still killed. The plugin-author view is in
-[plugins.md](docs/dev/plugins.md#trust).
+*Which script runs.* It must resolve to a file inside the plugin root, owned by
+you or root. It, its directories and the plugin root's ancestors must not be
+writable by other users (ACLs included on macOS). A run gets the script's
+`timeout_ms` (at most 500 ms), and its process group is killed when the deadline
+passes or the script exits. With Bash 3.2 (stock macOS, when no Bash 4 or later
+is installed), Ctrl-C during a slow script returns to the prompt only when that
+timeout expires.
 
-*What the script gets.* A clean environment, not the shell's: `PATH` without
-empty, `.` or other relative entries, `HOME`, `USER`, `LOGNAME`, `LANG`,
-`LC_*`, `TERM`, `TZ` and `TMPDIR` (each only when set), the names the manifest
-declares in `env` (when exported in your shell), and the `GPY_*`
-inputs and `GPY_OPT_*` settings the runner sets itself. Credentials, tokens,
-`SSH_AUTH_SOCK` and exported shell functions are absent unless declared. The
-interpreter starts as `sh -c PROLOGUE SCRIPT` from an empty environment; the
-prologue reads the values on descriptor 3 and exports them, so declared
-values are never arguments of any process and `ps` does not show them to
-other users. For a segment that declares `pwd` the runner keeps its inherited
-working directory instead of taking it as an argument, so the directory name
-is not in argv either. This keeps
-credentials out of scripts by default; it is not a confidentiality boundary,
-since a script running as you can still read your files. stdin is
-`/dev/null`, stderr is discarded, and the working directory is the plugin root
-(or `$PWD` when `pwd` is declared).
+*What the script gets.* A clean environment: `PATH` without empty, `.` or other
+relative entries, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TERM`, `TZ` and
+`TMPDIR` (each only when set), the names the manifest declares in `env` (when
+exported in your shell), and the `GPY_*` inputs and `GPY_OPT_*` settings GPY sets.
+Credentials, tokens, `SSH_AUTH_SOCK` and exported shell functions are absent
+unless declared, and declared values do not appear in `ps`. This is not a
+confidentiality boundary: a script running as you can still read your files.
+stdin is `/dev/null`, stderr is discarded, and the working directory is the
+plugin root (or `$PWD` when `pwd` is declared).
 
-*What reaches the prompt.* Output is sanitized once, at the runner, before
-`gpy prompt` stores it; raw output is never stored. More than 4096 bytes hides
-the segment. C0 controls and DEL are stripped without depending on the locale
-(also under `LC_ALL=C`); output that still holds a UTF-8-encoded C1 control
-(U+0080 to U+009F) hides the segment. The remaining text is escaped for the
-drawing shell (`\`, `$` and backticks in Bash; those plus `%` in Zsh; Fish
-prints it with `printf '%s'` and needs no escape). Manifest
-names (segment tokens, `env` and `require_env` names) are checked against
-`^[A-Za-z_][A-Za-z0-9_]*$`-style patterns before any indirection, so a name
-such as `a[$(cmd)]` never executes; `require_files`, `require_folders` and
-`require_extensions` names with glob characters are matched literally.
-
-*State.* The cache and the once-per-command guard live in one file per shell,
-`<runtime root>/refresh-throttle/<pid>.scripts` (owner-only, `0600`, in an
-owner-only `0700` directory), inside the user-private
-runtime directory (never `/tmp`), removed when the shell exits, and by the
-first prompt of a new shell at the same PID (`exec`, a recycled PID) or of
-any shell once its owner is gone. Entries are
-keyed by the segment's fixed key plus the current values of its declared
-inputs and `env` names, and expire after `ttl_secs`. A non-zero exit, a
-failed `require_command` or C1 output is cached as hidden; a timeout,
-over-cap output or Ctrl-C is not cached, and a failed trigger drops the
-entry. A repaint (Fish SIGURG, Zsh `reset-prompt`) reuses the cached text;
-the script runs at most once per command.
+*What reaches the prompt.* Output is sanitized once, before it is stored. More
+than 4096 bytes hides the segment. C0 controls and DEL are stripped in any locale,
+and output that still holds a UTF-8-encoded C1 control (U+0080 to U+009F) hides
+the segment. The rest is escaped for the drawing shell. Manifest names (segment
+tokens, `env` and `require_env`) are restricted to identifier characters, so a
+name such as `a[$(cmd)]` never executes, and glob characters in `require_files`,
+`require_folders` and `require_extensions` are matched literally. Cached output is
+kept in an owner-only file in GPY's runtime directory, never `/tmp`.
 
 *Known gaps.* A process that leaves the group (`setsid`, a daemonizing double
-fork) escapes the kill. In a container whose PID 1 does not reap, timed-out
-runs can leave zombies; run containers with `--init`. Text a script writes to
-`/dev/tty` bypasses the sanitizer. A lone non-UTF-8 byte `0x80`–`0x9F` is kept
-by the shells. Unicode format characters (bidi controls, zero-width marks) are
-not controls and pass. A script run in `$PWD` may run repository-local tools
-(`git` hooks, `core.fsmonitor`) and they may write to the repository.
+fork) escapes the kill. In a container whose PID 1 does not reap, timed-out runs
+can leave zombies; run containers with `--init`. Text a script writes to
+`/dev/tty` bypasses the sanitizer. A lone non-UTF-8 byte `0x80`–`0x9F` is kept.
+Unicode format characters (bidi controls, zero-width marks) pass. A script run in
+`$PWD` may run repository-local tools (`git` hooks, `core.fsmonitor`), and they
+may write to the repository.
+
+The mechanism is described in the
+[security model](docs/dev/security-model.md#script-segment-mechanism) and the
+[plugin guide](docs/dev/plugins.md#trust), and the decisions in
+[ADR-0011 Addendum: Script Segment Security](docs/dev/adr/adr-0011-addendum-script-segment-security.md).
 
 ## Not Covered by This Design
 
@@ -203,12 +171,14 @@ not controls and pass. A script run in `$PWD` may run repository-local tools
   `MISE_EXEC_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0` set so a
   repository cannot trigger a download. A `go.mod` or `go.work` can make the
   probe run another Go toolchain that is already on the machine.
-- **GPY writes to its own paths only**: the instant-prompt
-  cache under `~/.cache/gpy/`, its runtime directory, and `config.toml` plus
-  theme and palette files under `~/.config/gpy/` (touched by `gpy theme`,
-  `gpy palette`, `gpy plugin` and config edits). A debug log is appended to only
-  when debug logging is switched on.
-- **Path sanitization**: paths are validated before access.
+- **What else GPY writes.** `gpy setup` adds a block to `config.fish`,
+  `.zshrc` or `.bashrc` (and may edit your Bash login file so that it loads
+  `.bashrc`), links Fish's `fish_prompt` (moving an existing one aside), writes
+  shell completions, and installs the shell files and bundled plugins under
+  `~/.local/share/gpy`. The install script puts the binaries in `~/.local/bin`.
+  In use, GPY writes its instant-prompt cache and logs under `~/.cache/gpy/`, its
+  runtime directory, and `config.toml`, theme, palette and plugin files under
+  `~/.config/gpy/`. A trace log goes where `GPY_DEBUG_LOG` points, when set.
 - **No elevated privileges**: the agent runs as the invoking user and never
   asks for more.
 
@@ -219,15 +189,14 @@ not controls and pass. A script run in `$PWD` may run repository-local tools
 | Artifact | Purpose |
 |----------|---------|
 | `install-oneline.sh` | The one-line installer, with the release tag built in. Published as an asset of each release, never fetched from a branch |
-| `gpy-shell-files.tar.gz` | The Fish, Zsh and Bash scripts the installer puts in your config directory |
+| `gpy-shell-files.tar.gz` | The Fish, Zsh and Bash scripts and bundled plugins that go in your data directory (`~/.local/share/gpy`) |
 | `<asset>.sha256` | SHA-256 digest beside each binary, archive and script |
 | `SHA256SUMS` | Aggregate manifest covering every downloadable file |
 | `gpy-sbom.cdx.json` | CycloneDX SBOM of the Rust dependency graph the binaries were built from |
 | Build attestation | Sigstore-backed provenance tying each binary, archive, script and the SBOM to its workflow run and commit (the `.sha256` files and `SHA256SUMS` are not attested) |
 
 Checksums and the SBOM are generated by `scripts/package-release.sh` and
-`scripts/generate-sbom.sh`, both exercised by the local quality gate rather
-than only on a tag push. The release fails if any published file lacks a
+`scripts/generate-sbom.sh`. The release fails if any published file lacks a
 matching digest.
 
 ### What the installers enforce
@@ -310,15 +279,13 @@ The practical consequences:
 
 - **macOS**: Gatekeeper would kill an unsigned binary extracted from a
   downloaded archive, so the installers remove the `com.apple.quarantine`
-  attribute — but only after the binary's checksum has been verified. Nothing
-  unverified ever has a barrier lowered for it.
+  attribute, but only after the binary's checksum has been verified.
 - **Windows**: SmartScreen may warn on first run.
 - **All platforms**: checksums plus build attestation are the integrity
   guarantee. They establish that a binary came from this repository's CI
   unaltered; they do not establish a signed real-world identity behind it.
 
-This is a resourcing decision, and it will be revisited if the project takes on
-funding or an organizational owner.
+Signing may come if the project gets funding or an organizational owner.
 
 ### SBOM scope
 
@@ -328,14 +295,6 @@ Dev-dependencies (test harnesses, benchmark crates) are excluded because they
 are not linked into a shipped binary. The document does not cover the Fish,
 Bash, and Zsh integration scripts, which have no third-party dependencies; they
 ship checksummed in `gpy-shell-files.tar.gz`.
-## Best Practices
-
-1. **Keep GPY updated** — install security updates promptly.
-2. **Install from the release assets**, and let the installer do the checksum
-   verification. If you install by hand, verify the download yourself first.
-3. **Guard `gpy-agent` the way you guard your shell startup files.** Whatever
-   can overwrite the binary on your `PATH` can run code in every shell you
-   open.
 
 ## Security Audits
 

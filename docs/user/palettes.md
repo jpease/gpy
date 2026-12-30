@@ -69,8 +69,8 @@ base16 schemes stop at `base0F` and have no bright colors. The importer fills th
 To write your own palette, save a TOML file in `~/.config/gpy/palettes/`. The file name without `.toml` is the palette's name:
 
 ```toml
-name = "nord"
-description = "Nord — an arctic, north-bluish color palette"
+name = "mine"
+description = "Based on Nord"
 [colors]
 black         = "#2e3440"
 bright_black  = "#4c566a"
