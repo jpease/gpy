@@ -1,7 +1,7 @@
 # Releasing GPY
 
 How to cut a GPY release, and what the automated gate checks so you do not have
-to. The first release was v0.1.0 (2026-10-10).
+to.
 
 Distribution is GitHub Releases, the one-line installer, and the
 `jpease/homebrew-tap` Homebrew tap: see
@@ -18,6 +18,9 @@ tag they came from.
 - `CHANGELOG.md` — a `## [X.Y.Z]` heading. `scripts/release-notes.sh` builds the
   GitHub release body from that section and fails if it is empty.
 
+`gpy-agent/Cargo.lock` records the version too; commit it with the bump, since
+the gate builds with `--locked`.
+
 `tests/repo/release_version_consistency.test.bash` checks that the two agree,
 that the newest CHANGELOG heading has its `[X.Y.Z]: ...` link reference, and
 that `SECURITY.md` names exactly one supported series, `X.Y.x`.
@@ -31,13 +34,12 @@ Everything below runs on `main`, with a clean tree.
    breaking changes. See
    [gpy-agent/SCHEMA_EVOLUTION.md](../../gpy-agent/SCHEMA_EVOLUTION.md).
 
-2. **Bump the two version-bearing files** listed above to the same `X.Y.Z`.
+2. **Bump the two version-bearing files** listed above to the same `X.Y.Z`, and
+   let a build update `gpy-agent/Cargo.lock`.
 
 3. **Close the CHANGELOG section.** Rename `## [Unreleased]` work into a
    `## [X.Y.Z] - YYYY-MM-DD` heading and **replace `YYYY-MM-DD` with the real
-   release date** in ISO form. The placeholder is deliberate — it is greppable,
-   and a date left unset is a visible defect rather than a plausible-looking
-   wrong date. Leave an empty `## [Unreleased]` heading above it for the next
+   release date** in ISO form. Leave an empty `## [Unreleased]` heading above it for the next
    cycle, and add a `[X.Y.Z]: https://github.com/jpease/gpy/releases/tag/vX.Y.Z`
    link reference at the bottom.
    Each bullet says what changed for the user in at most 400 bytes; link the
@@ -98,31 +100,26 @@ Everything below runs on `main`, with a clean tree.
 
 9. **Watch the run.** `validate` → (`gate-legs`, `windows-gate`,
    `fresh-install`, `perf`) → `release-gate` → `build` (five targets) →
-   `package` → `smoke` → `create-release`. `validate` first runs
-   `scripts/release-gate-proven.sh`. When the PR that produced the tagged
-   commit (found through the squash merge's `merge_commit_sha`) passed
-   `gate-result` on its head commit, and that head commit has the same git tree
-   as the tagged commit, `gate-legs`, `windows-gate` and `fresh-install` are
-   skipped as already proven. The log says which path ran (`Release gate:
-   SKIPPED` or `FULL GATE`) and why. Any doubt (no merged PR, a different
-   tree, a missing or failed `gate-result`, a documentation-only run that
-   skipped jobs, an API error) runs those three
-   jobs, the same reusable workflows the PR gate calls (Rust and shell legs on
-   Linux and macOS, the Windows leg) plus the clean-container fresh install.
-   Only `new-allows` is not repeated: it diffs a PR against its base, and a
-   tagged commit has no such diff. `perf` runs `just bench-ci` (the
-   micro-benchmark and end-to-end budgets) on every release, proven or not,
-   because the PR gate runs the end-to-end benchmark only as an integrity check
-   (`ci-bench.sh --integrity`, no budgets). `release-gate` fails the run
-   unless `validate` and `perf` succeeded and each gate job succeeded or was
-   skipped as proven; `build` needs it. Tag format, version consistency, the
-   on-main check, build, packaging and smoke runs never skip. A dry run
-   (`workflow_dispatch`) uses the same proof. Runs for one version queue
-   (a `concurrency` group), and a published release's tag is created at the
-   commit that was built (`target_commitish`).
+   `package` → `smoke` → `create-release`.
+   - `validate` runs `scripts/release-gate-proven.sh`. `gate-legs`,
+     `windows-gate` and `fresh-install` are skipped as proven when the PR that
+     produced the tagged commit (found through the squash merge's
+     `merge_commit_sha`) passed `gate-result` on a head commit with the same git
+     tree. The log says `Release gate: SKIPPED` or `FULL GATE`, and why.
+   - Any doubt (no merged PR, a different tree, a missing or failed
+     `gate-result`, a documentation-only run that skipped jobs, an API error)
+     runs those three jobs, the reusable workflows the PR gate calls.
+     `new-allows` is not repeated: it diffs a PR against its base.
+   - `perf` runs `just bench-ci` on every release, because the PR gate only
+     checks the integrity of the end-to-end benchmark, without budgets.
+   - `release-gate` fails the run unless `validate` and `perf` succeeded and each
+     gate job succeeded or was proven; `build` needs it.
+   - Tag format, version consistency, the on-main check, build, packaging and
+     smoke runs never skip. A dry run uses the same proof. Runs for one version
+     queue, and the published tag is created at the built commit.
 
-10. **Verify the published release.** The assets are asserted by
-    `scripts/package-release.sh` after the fact, but check by hand once:
+10. **Verify the published release.** `scripts/package-release.sh` checks the
+    assets, but check by hand once:
 
     ```sh
     gh release view vX.Y.Z
@@ -163,6 +160,15 @@ Everything below runs on `main`, with a clean tree.
     install a prebuilt bottle; without one, Homebrew builds from source and
     needs Rust.
 
+### Refreshing the Starship comparison
+
+When a release should publish new figures, measure the candidate before tagging
+(`just bench-compare --gpy ref:<commit>`, see
+[its README](../../benchmarks/compare-starship/README.md)) and update
+[the results page](../user/performance-vs-starship.md) and the summary in
+`README.md`. After publishing, set `GPY_PINNED` in
+`benchmarks/compare-starship/versions.lock` to the new tag.
+
 ## What the gate checks for you
 
 | Check | Where |
@@ -190,10 +196,6 @@ locally before a release with `scripts/test-fresh-install.sh`.
 
 ## Distribution channels
 
-A channel is documented only once it works. Offering an install command that
-fails is worse than offering nothing, because the failure looks like the
-project's fault to a first-time user.
-
 **Operational:**
 
 - **GitHub Releases** — the one-line installer, and the `gpy-release.tar.gz` /
@@ -204,9 +206,8 @@ project's fault to a first-time user.
 - **Homebrew** — the personal tap `jpease/homebrew-tap`, installed with
   `brew install jpease/tap/gpy` (Fish, Zsh and Bash via `gpy setup`; prebuilt bottles for Apple Silicon macOS 15+ and Linux x86_64, else built from the tag tarball). Every
   reference must be tap-qualified — the bare `brew install <name>` form implies
-  homebrew-core. homebrew-core itself needs 90
-  forks, 90 watchers, 225 stars and a repo at least 30 days old; it is a
-  post-launch goal.
+  homebrew-core. homebrew-core itself needs 90 forks, 90 watchers, 225 stars and
+  a repository at least 30 days old.
 
 **Not operational — do not document as available:**
 

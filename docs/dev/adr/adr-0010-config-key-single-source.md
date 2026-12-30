@@ -23,7 +23,7 @@ Ghostty (`src/config/Config.zig`) declares each field once and generates its CLI
 
 ### Measurements
 
-All runs were on 2026-10-23 at `origin/main` 00e0427 (macOS arm64, rustc 1.99.1, cargo-nextest 0.9.149). Each ran in a scratch worktree (`git worktree add --detach ../scratch origin/main`, removed afterwards, nothing pushed) with `unset CARGO_TARGET_DIR` and `cargo nextest run --features test-support`.
+Measured 2026-10-23 at `00e0427` (macOS arm64, rustc 1.99.1, cargo-nextest 0.9.149, `cargo nextest run --features test-support`).
 
 | Measurement | Result |
 |---|---|
@@ -38,7 +38,7 @@ Not measured: build time, binary size and latency, because three keys cannot tel
 
 The spike is the worst case for option C. Its generic code is a fixed cost, while the savings grow with each key converted (6 to 20 registry lines each). Extrapolated to all 42 keys it would probably delete more than it adds, but that extrapolation was not measured. Line count is therefore not the case against C.
 
-Registry descriptions and the `///` comments on the same fields mostly differ in wording. That is expected: one serves rustdoc readers and the other `gpy config list` users. Nothing requires them to match, and two are actually wrong. The doc comment on `LanguageSettings.detection_mode` lists `content` and `markers` but not `hybrid`, which `types::DetectionMode` has. `ui.show_icons` is described in both places as "Show icons for languages", but it also switches the git icons (`formatter/git_resolver.rs:52`, `:88`) and the separator glyphs (`formatter/separator.rs:62`).
+Registry descriptions and the `///` comments on the same fields mostly differ in wording. That is expected: one serves rustdoc readers and the other `gpy config list` users. Nothing requires them to match, and two were wrong when this was written (both since fixed). The doc comment on `LanguageSettings.detection_mode` listed `content` and `markers` but not `hybrid`, which `types::DetectionMode` has. `ui.show_icons` was described in both places as "Show icons for languages", but it also switches the git icons (`formatter/git_resolver.rs:52`, `:88`) and the separator glyphs (`formatter/separator.rs:62`).
 
 ## Decision
 
@@ -52,13 +52,13 @@ Accepted: option A. Keep `CONFIG_KEYS` and its guards.
   - C makes `get`/`set` depend on the serialized TOML shape and the loader's deserialization path.
   - D adds a crate, and `schemars` would add 6.
 
-The maintainer records the decision on the ADR's pull request. Option A has nothing to implement, so no follow-up epic. Revisit if the key count roughly doubles, if descriptions are to feed generated docs, or if another front end (a TUI editor, a JSON Schema) needs the key list.
+Revisit if the key count roughly doubles, if descriptions are to feed generated docs, or if another front end (a TUI editor, a JSON Schema) needs the key list.
 
 ## Alternatives Considered
 
 ### Option A
 
-**Keep the registry and the existing guards** (this proposal). Uniform key families can use a small `macro_rules!` such as `git_icon_key!`. One cheaper addition was considered and declined: a unit test that each registry description and its `///` comment are non-empty and do not contradict each other. Non-empty doc comments are already enforced (`missing_docs = "warn"` under `warnings = "deny"`), and a contradiction cannot be detected mechanically. The two defects above are better fixed by editing the text. Add such a test only if drift reports appear.
+**Keep the registry and the existing guards.** Uniform key families can use a small `macro_rules!` such as `git_icon_key!`. One cheaper addition was considered and declined: a unit test that each registry description and its `///` comment are non-empty and do not contradict each other. Non-empty doc comments are already enforced (`missing_docs = "warn"` under `warnings = "deny"`), and a contradiction cannot be detected mechanically. Defects like the two above are better fixed by editing the text. Add such a test only if drift reports appear.
 
 ### Option B
 
@@ -83,7 +83,7 @@ The maintainer records the decision on the ADR's pull request. Option A has noth
 ### Negative
 
 - Each new key still costs 6 to 20 registry lines in a second file.
-- Registry descriptions and `///` comments can still drift without a test failing. The two known defects need a separate docs fix.
+- Registry descriptions and `///` comments can still drift without a test failing.
 
 ## References
 

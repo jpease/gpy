@@ -7,7 +7,7 @@ print `PASS`/`FAIL` lines a reader can follow; the file name says what it
 covers.
 
 This directory holds tests of `bash/gpy.bash` and of the shipped `sh`/`bash`
-installers (`install*.test.bash`, `uninstall_*`, `installer_*`). Checks of the
+installers (`install*.test.bash`, `installer_*`). Checks of the
 repository, CI, release and tooling live in `tests/repo/`. Repository
 invariants belong in tests; doc wording and source text do not.
 

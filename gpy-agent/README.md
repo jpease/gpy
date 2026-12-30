@@ -7,6 +7,7 @@ Fish and Zsh. It builds two binaries:
   language detection, and renders prompt segments for the shells over a Unix
   domain socket.
 - `gpy`: the CLI for setup, configuration, themes, palettes and diagnostics.
+  `gpy prompt` also draws every prompt.
 
 Licensed under GPL-3.0-or-later; see [LICENSE](../LICENSE).
 
@@ -33,7 +34,7 @@ Run from `gpy-agent/`:
 
 ```bash
 cargo build --release   # target/release/{gpy-agent,gpy}; shipped binaries use --profile release-dist
-cargo nextest run --features test-support      # unit and integration tests
+cargo nextest run                              # unit and integration tests
 cargo test --doc                               # doc tests (nextest skips them)
 just lint                                      # clippy, as the gate runs it; policy: [lints] in Cargo.toml
 cargo fmt --check

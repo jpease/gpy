@@ -7,7 +7,7 @@ Accepted (2024-11). Partly superseded:
 - [ADR-0007](adr-0007-sigurg-doorbell-notifications.md) replaced SIGUSR1 with the SIGURG doorbell.
 - The `fish_postexec` background job described in the original version of this ADR is gone. The terminal that ran the git command is a registered shell like any other, so the agent's SIGURG broadcast after it recomputes git status repaints that terminal too; no per-command waiter is needed.
 
-The repaint pattern below is current and is what `fish/core/ipc.fish` implements.
+Superseded in part by [ADR-0014](adr-0014-gpy-prompt-renders-every-prompt.md): the handler only repaints; `gpy prompt` consumes the flag files. The repaint pattern below is current, in `fish/conf.d/gpy_init.fish`.
 
 ## Context
 
@@ -18,8 +18,7 @@ When a git command runs in Terminal A, Fish renders A's next prompt before the a
 Repaint from a signal through a variable-change event:
 
 ```fish
-function __gpy_doorbell_handler --on-signal SIGURG
-    # ... consume .reregister / .reload flag files ...
+function __gpy_on_doorbell --on-signal SIGURG
     set -g __gpy_repaint_trigger (math (set -q __gpy_repaint_trigger; and echo $__gpy_repaint_trigger; or echo 0) + 1)
 end
 
@@ -39,7 +38,7 @@ Fish honours `commandline -f repaint`/`force-repaint` from an `--on-variable` ha
 ## Consequences
 
 - Terminal A shows the stale status immediately, then repaints when the agent's doorbell arrives; the prompt never blocks waiting for the watcher.
-- Every doorbell costs one prompt repaint per registered Fish shell; the agent throttles repaint doorbells (`GPY_SIGURG_THROTTLE_MS`).
+- Every doorbell costs one prompt repaint per registered Fish shell.
 - `tests/fish/doorbell_signal.test.fish` asserts that a ring bumps `__gpy_repaint_trigger`; `tests/fish/e2e_interactive_session.test.fish` asserts the visible repaint on a real pty.
 
 ## Related

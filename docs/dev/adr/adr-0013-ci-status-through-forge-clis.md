@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12), pending the maintainer's sign-off on the pull request (#236).
+Accepted (2026-12). Released in 0.17.0.
 
 ## Context
 

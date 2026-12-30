@@ -9,11 +9,8 @@ when one file would exceed the 800-line cap (`gpy_cli_tests/` is one). The
 binary keeps the name `<name>`; `main.rs` declares the shared helpers with
 `#[path = "../common/<file>.rs"]`, and its modules reach them through
 `crate::` paths (`crate::cli_harness`).
-Test files over the cap are listed in `scripts/file-size-allowlist.txt`; a
-listed file may not grow, so new tests go in a new file. When a listed file
-shrinks (a test deleted or moved out), the size check fails until its entry is
-lowered with `python3 scripts/check-file-size.py --update` in the same commit
-(`--update` also drops a file that falls under the cap).
+Test files are held to the cap; the allowlist rules are in
+[`scripts/README.md`](../../scripts/README.md).
 
 ## Layout
 
@@ -25,6 +22,7 @@ lowered with `python3 scripts/check-file-size.py --update` in the same commit
   - `agent_sandbox.rs` — sets up an isolated daemon with a private socket and test environment.
   - `cli_harness.rs` — runs `gpy` and `gpy-agent` binaries against an isolated HOME/XDG directory structure.
   - `child_guard.rs` — drop guards that terminate spawned processes on every exit path.
+  - `dir_change.rs` — applies a change to a watched directory as one filesystem event.
   - `endpoint.rs` — in-process IPC endpoints and socket helpers for testing.
   - `env_guard.rs` — restores environment variables on drop.
   - `fake_agent.rs` — fake Unix-socket agent for protocol testing.
@@ -41,7 +39,7 @@ lowered with `python3 scripts/check-file-size.py --update` in the same commit
 - `fixtures/` — the base16/Starship input files the import golden tests read,
   and `released_themes/` (`text-v0.6.0.toml`, `default-v0.7.1.toml`,
   `starship-v0.7.1.toml`), builtin themes as an older release shipped them
-  (theme retirement tests).
+  (theme retirement tests); `ci/`, forge CLI replies for the CI status tests.
 - `golden/` — the expected ANSI renders (`default_*.ansi`, `text_*.ansi`) the theme golden tests compare against.
 - `snapshots/` — insta snapshots for the help and formatter tests.
 
@@ -113,7 +111,6 @@ cargo test --doc                                 # doc tests (nextest does not r
 
 `just coverage` (from the repository root) runs the suite under
 `cargo llvm-cov nextest`, writes `gpy-agent/lcov.info` and prints the summary.
-The current figure is recorded in [docs/dev/testing.md](../../docs/dev/testing.md).
 For a browsable report:
 
 ```bash
@@ -127,14 +124,13 @@ cargo llvm-cov nextest --html --open
 - **Linux** — the ubuntu legs of `pr-gate.yml`, which runs on every pull
   request to `main` (and on manual dispatch).
 - **Windows** — `windows-gate.yml` (build, lib tests, CLI integration
-  binaries), called by `pr-gate.yml` on every pull request and required by
-  `gate-result`. Signal and socket tests are `#[cfg(unix)]`.
+  binaries), called by `pr-gate.yml` on every pull request except
+  documentation-only ones, and required by `gate-result`. Signal and socket
+  tests are `#[cfg(unix)]`.
 
 ## Troubleshooting
 
-- **Fish integration tests skip or fail**: check `fish --version`. The plugin
-  e2e test `e2e_plugin_runtime_loading_and_missing_file_graceful` uses
-  Fish-4-only syntax in its inline script and skips on older interpreters;
-  the runtime itself supports Fish 3.6+.
+- **Fish integration tests skip or fail**: check `fish --version`; the runtime
+  supports Fish 3.6+.
 - **Leftover agents or sockets after an interrupted run**:
   `scripts/cleanup-test-agents.sh`.

@@ -6,16 +6,14 @@ How to add a new first-party segment to GPY. To create a third-party community s
 
 | Data source | Approach |
 |-------------|----------|
-| Environment variable | Shell-only |
-| File existence check | Shell-only |
-| Command output under ~10 ms | Shell-only |
-| Slower command, external API, complex parsing | Agent-assisted |
+| Environment variable | Script plugin |
+| File existence check | Script plugin |
+| Command output under ~10 ms | Script plugin |
+| Slower command, external API, complex parsing | Agent-rendered |
 
-A shell-only segment runs synchronously on prompt render, so everything it does counts against the prompt budget (`prompt_render`: 20 ms target, 50 ms max in `benchmarks/perf-budgets.json`).
+A script plugin's work counts against the prompt budget (`prompt_render`: 20 ms target, 50 ms max in `benchmarks/perf-budgets.json`).
 
 ## 2. Implementation Routes
-
-There are two routes for introducing a new first-party segment:
 
 ### Route A: Bundled Script Plugin (Default)
 

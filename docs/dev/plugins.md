@@ -28,9 +28,8 @@ Required fields:
     [Script Segments](#script-segments)).
   - `command` is reserved and is rejected by `gpy plugin validate` and plugin
     discovery (reported as an "unsupported entry_type" diagnostic).
-  - `file` (Fish `.fish` segment files) was removed when every prompt moved to
-    `gpy prompt`; discovery, `gpy plugin validate` and `gpy plugin install`
-    reject it with a pointer to [Script Segments](#script-segments). Rewrite each
+  - `file` (Fish `.fish` segment files) is rejected by discovery,
+    `gpy plugin validate` and `gpy plugin install`. Rewrite each
     `segments/<name>.fish` as a `segments/<name>.toml` manifest plus a POSIX `sh`
     script.
 - `provided_segments` (array)
@@ -57,22 +56,22 @@ generated from the Rust types (a test fails when they drift).
 
 ## What Is Stable in v1
 
-The following are public plugin-contract guarantees in `api_version = "v1"`:
+The plugin contract is versioned by `api_version`, separately from GPY's own
+version. `api_version = "v1"` guarantees:
 
-- manifest file name and location: `plugin.toml` under a plugin root
-- required manifest fields and validation rules documented here
-- plugin discovery precedence rules
+- the manifest file name and location (`plugin.toml` under a plugin root), and
+  the fields and validation rules documented here
+- plugin discovery precedence
 - the script segment contract (see [Script Segments](#script-segments))
-- user configuration through `ui.enabled_segments`
-- theme styling through `[segments.<segment-id>]`
+- enabling through `ui.enabled_segments` and styling through
+  `[segments.<segment-id>]`
 
-The following are intentionally not public plugin API guarantees:
-
-- private shell variable names GPY exports for plugin segments
-- internal registry implementation details beyond the documented behavior
-- undocumented theme variable naming conventions
-
-Target the documented contract, not GPY internals.
+Private variable names, theme variable naming and registry internals are not part
+of it. No GPY release breaks a `v1` plugin without introducing a new
+`api_version`; releases may add capabilities. An incompatible or invalid plugin
+produces a diagnostic, does not crash the agent and does not block other plugins.
+A plugin that needs newer GPY behaviour sets
+`compatibility_constraints.min_gpy_version`.
 
 ## Registry Behavior
 
@@ -89,9 +88,8 @@ Implementation: `gpy-agent/src/plugin/registry.rs`.
 ## Bundled Plugins
 
 The `username` and `hostname` segments are ordinary script plugins that ship
-with GPY, not built-in code. Their sources are the `plugins/` tree of the
-repository (`plugins/username`, `plugins/hostname`); there is no built-in
-renderer, IPC request or `gpy-agent oneshot` mode for either.
+with GPY. Their sources are `plugins/username` and `plugins/hostname` in the
+repository.
 
 - **Where they live.** Discovery reads the bundled root from
   `$GPY_BUNDLED_PLUGIN_DIR`, default `$XDG_DATA_HOME/gpy/plugins`
@@ -116,7 +114,7 @@ renderer, IPC request or `gpy-agent oneshot` mode for either.
   usual style keys plus per-variant keys: `<variant>_bg_color`,
   `<variant>_text_color` and `<variant>_icon` (for example `ssh_icon` for the
   hostname's `ssh` variant, `root_icon` for the username's `root` variant).
-  The old `format` and `user_format` keys no longer exist.
+  They take no `format`.
 
 ## Script Segments
 
@@ -124,10 +122,9 @@ A plugin with `entry_type = "script"` provides, for each segment in
 `provided_segments`, a manifest at `<plugin-root>/segments/<segment>.toml` and
 a POSIX `sh` script it names. No `.fish` file is needed.
 
-The contract is defined and validated (`gpy plugin validate`, `gpy config`, the
-JSON schema below); `gpy prompt` resolves every enabled script segment (see
-[Resolution](#resolution)) and runs it with the [runner](#runner) under the
-rules below, for Bash, Zsh and Fish alike. JSON schema:
+`gpy prompt` resolves every enabled script segment (see
+[Resolution](#resolution)) and runs it with the [runner](#runner), for Bash, Zsh
+and Fish alike. JSON schema:
 [`gpy-agent/schemas/script-segment-manifest.json`](../../gpy-agent/schemas/script-segment-manifest.json).
 Implementation: `gpy-agent/src/plugin/script.rs`, `settings.rs` and
 `gpy-agent/src/theme/export/script_segments.rs`.
@@ -224,8 +221,8 @@ Settings never go in the theme.
 - More than 4096 bytes of output hides the segment.
 - NUL is unsupported: output after the first NUL is undefined.
 - C0 controls and DEL are stripped. Output that still holds a C1 control
-  (U+0080 to U+009F) hides the segment. The text is then escaped for the
-  shell once, before it is cached; GPY never stores raw output.
+  (U+0080 to U+009F) hides the segment. The cache holds this text unescaped;
+  it is escaped for the shell each time it is drawn.
 - stderr is discarded. A non-zero exit hides the segment.
 
 GPY draws the colours, caps and separators: a script segment is a pill styled
@@ -234,20 +231,10 @@ and the variant colours). A segment uses only the styles in its own section,
 even when another section or a built-in's colours name the same value below.
 The theme's `format` templates are not available to script segments.
 
-`gpy prompt` reads these styles as values named from the segment token
-(`<tok>`) and the variant: `__gpy_segment_<tok>_{id,bg_color,text_color,icon}`,
-`__gpy_segment_<tok>_{open,close}_{icon,icon_color,bg_color}`,
-`__gpy_segment_<tok>_variant_<variant>_{bg,text}_color`, and the flat aliases
-`__color_<tok>_{bg,fg}`, `__color_<tok>_<variant>_{bg,fg}` and `__icon_<tok>`.
-Segment names and variants both allow `_`, so two sections can name the same
-variable: segment `a` with an `open` cap and segment `a_open` with an `icon`
-(`__gpy_segment_a_open_icon`), segment `a` with variant `x` and segment
-`a_variant_x` (`__gpy_segment_a_variant_x_bg_color`), or segment `a` with
-variant `b_c` and segment `a_b` with variant `c` (`__color_a_b_c_bg`). Theme
-validation rejects such a theme and names both fields, for example
-`"segments.a.open.icon" and "segments.a_open.icon" both set prompt variable
-"__gpy_segment_a_open_icon"`. The prompt skips a section whose variables
-collide with an earlier one's in sorted order, so no variable is set twice.
+Segment and variant names both allow `_`, so two theme sections can set the same
+internal variable (segment `a` with an `open` cap and segment `a_open` with an
+`icon`). Theme validation rejects such a theme and names both fields, and the
+prompt skips the section that comes later in sorted order.
 
 ### Environment and process rules
 
@@ -299,40 +286,24 @@ collide with an earlier one's in sorted order, so no variable is set twice.
 
 ### Resolution
 
-Before it runs anything, `gpy prompt` resolves each enabled script segment.
-Only names in `ui.enabled_segments` are resolved, in that order; a built-in
-name (even if a plugin provides it), a name no script plugin provides and a
-second spelling of an already resolved token are skipped. Resolution checks
-`command` and `require_command` again, with the containment and ownership
-checks, and applies `[plugin.<segment>]`; a segment that fails either is left
-out (one debug log line) and never runs. A path, version or setting value
-holding a control character is refused the same way.
+Before it runs anything, `gpy prompt` resolves each script segment named in
+`ui.enabled_segments`, in that order. A built-in name, a name no script plugin
+provides and a second spelling of a resolved token are skipped. Resolution
+repeats the containment and ownership checks and applies `[plugin.<segment>]`. A
+segment that fails either, or has a control character in a path, version or
+setting, is left out (one debug log line) and never runs.
 
 **Ownership rule.** `plugin.toml`, `segments/`, every `segments/<name>.toml`,
-the script, and every directory from it up to and
-including the plugin root, must be owned by you or root, must not be group-
-or world-writable (fix with `chmod go-w`). Every canonical ancestor above the
-root, up to `/`, must be owned by you or root and not group- or
-world-writable, unless it is sticky (like `/tmp`), where the kernel stops
-others renaming your root, or group-writable only through your own
-user-private group (named like you, no other member; umask 002 `$HOME`). Replacing a directory needs write access to its
-parent, so a writable non-sticky ancestor would let another user swap the
-plugin after resolution; the error names that ancestor. A symlinked plugin root
-is judged by the physical location it points to. Another user who can write
-there could make the segment run their code as you on every command.
-Discovery, `gpy plugin validate` and resolution all refuse a script that fails it.
+the script and every directory from it up to the plugin root must be owned by you
+or root and not be group- or world-writable (fix with `chmod go-w`). No ancestor
+of the root may let another user replace it, since that user could then run
+code as you on every command; the error names the ancestor. A symlinked plugin
+root is judged by the location it points to. Discovery, `gpy plugin validate` and
+resolution all apply the rule. The exact ancestor and macOS ACL rules are in the
+[security model](security-model.md#script-segment-mechanism).
 
-A resolved segment carries the canonical plugin root (the working directory
-unless `pwd` is an input), the canonical absolute `command` and
-`require_command` paths, the declared inputs and `env` names, every declared
-setting as `GPY_OPT_<key>=<value>` (override applied, sorted by key), the
-effective `ttl_secs` and `timeout_ms`, the cache scope, the `require_*`
-lists, and the static part of the cache key: `<n>:<field>` for the plugin id,
-the plugin version, the segment name, the `command` path and then each
-setting, concatenated, where `<n>` is the field's length in UTF-8 bytes. The
-interpreter is `/bin/sh`, or on macOS the shell `/private/var/select/sh`
-links to, when it is an executable regular file owned by root or you and not
-writable by others (this skips the `/bin/sh` launcher).
+The interpreter is `/bin/sh`, or on macOS the shell that
+`/private/var/select/sh` links to when it passes the same ownership checks.
 
 ### Trust
 
@@ -340,18 +311,9 @@ A script runs as you, once per command that passes its triggers, including in
 untrusted directories whose names and files it receives through `pwd`.
 Install a script plugin only if you would trust it as a shell startup file.
 
-Containment is enforced when a segment is resolved, not by the runner.
-Resolution runs the script path checks (canonical path inside the canonical
-plugin root, regular file) and the ownership rule: the script and every
-directory from it up to the plugin root must be owned by you or root and not
-be group- or world-writable, and no canonical ancestor of the root may be
-replaceable by another user. The runner then runs the resolved absolute path
-as is.
-Swapping the file or a directory on its path after that needs your own write
-access (or write access to an ancestor, which the rule excludes), so a
-run-time re-check would only guard against code that already
-runs as you. See [SECURITY.md](../../SECURITY.md#script-segment-trust-model) for the full
-model.
+Containment is enforced at [resolution](#resolution), and the runner runs the
+resolved path as is. See
+[SECURITY.md](../../SECURITY.md#script-segment-trust-model) for the full model.
 
 ### Runner
 
@@ -365,8 +327,7 @@ run applies the same rules, and
 verdicts and environment. With no Bash at all, script segments are disabled
 (one warning, shown only with `GPY_DEBUG`).
 
-- **Once per command.** Triggers are evaluated in this order before the
-  script: `require_env` (set and non-empty, no fork), then
+- **Order.** `require_env` (no fork), then
   `require_files`/`require_folders`/`require_extensions` in one scan child,
   then the cache, then `require_command` in the run itself. A repaint (Fish
   SIGURG, Zsh `reset-prompt`, a Bash redraw) reuses the stored text.
@@ -390,9 +351,6 @@ verdicts and environment. With no Bash at all, script segments are disabled
   expires. A replaced or edited script also drops the cached result, so a
   reinstall of the same version shows on the next command. A helper file the
   script sources is not watched: reinstall the plugin after editing one.
-- **Output.** Capped at 4096 bytes, C0/DEL stripped independently of the
-  locale, hidden on a C1 control, escaped for the shell, then stored. Raw
-  output is never kept.
 - **Ctrl-C** ends a run at once with a Bash 4 or later runner. `gpy prompt`
   gives the runner child the terminal as stdin, so the child is in the
   foreground group and gets the INT (the scripts still get `/dev/null`). With only `/bin/bash`
@@ -406,51 +364,12 @@ verdicts and environment. With no Bash at all, script segments are disabled
 Behavior:
 - Built-in segments keep their canonical order when toggled
 - Plugin segments are appended and preserve user-config order
-- Segment IDs are no longer hardcoded to built-ins
 
 ## First-Party vs Community Plugins
 
-Built-in segments are represented in registry metadata as a first-party plugin entry (`gpy-core`) to unify discovery and tooling UX.
-
-Important distinction:
-- First-party entries are metadata only
-- Built-in runtime execution still uses existing optimized local code paths
-- `username` and `hostname` are the exception: they are real script plugins
-  (see [Bundled Plugins](#bundled-plugins)) and no longer part of `gpy-core`
-
-For community examples, see the standalone script plugins in [`docs/dev/examples/plugins/`](examples/plugins/), which run across Bash, Zsh, and Fish.
-
-## Versioning Policy
-
-GPY uses semantic versioning for the project, and the plugin contract is versioned separately through `api_version`.
-
-Rules:
-
-- community plugins should currently declare `api_version = "v1"`
-- backward-compatible GPY changes may add capabilities without breaking `v1`
-- if GPY needs a breaking plugin-contract change, it must introduce a new `api_version`
-- a plugin that requires new GPY behavior should set `compatibility_constraints.min_gpy_version`
-
-Practical meaning:
-
-- a GPY `0.1.x` to later `0.1.y` upgrade should not break a valid `v1` plugin
-- a breaking change to the `v1` contract ships as a new plugin API version
-
-## Compatibility Guarantees
-
-For `api_version = "v1"`, GPY aims to preserve:
-
-- manifest parsing semantics for documented fields
-- deterministic discovery and precedence behavior
-- runtime loading of declared segment files
-- config-based enable/disable behavior via `ui.enabled_segments`
-- theme styling lookup via segment id
-
-Compatibility failure mode:
-
-- incompatible or invalid plugins should fail with diagnostics
-- they should not crash the agent
-- they should not block healthy plugins from loading
+`gpy-core` lists the built-in segments for `gpy plugin list`; it runs no plugin
+code. `username` and `hostname` are not part of it: they are
+[bundled script plugins](#bundled-plugins).
 
 ## Guidance for Community Authors
 
@@ -507,11 +426,5 @@ prints at most 4 KiB and exits fast.
 `timeout_ms` and description. `gpy doctor` runs each enabled script segment
 once with the runner's rules (clean environment, working directory, the
 `timeout_ms` kill) and prints the run time and result; it does not evaluate
-the `require_*` triggers or use the cache.
-
-## Validation Workflow
-
-Use CLI checks during authoring:
-- `gpy plugin validate <plugin-path-or-id>`
-- `gpy theme validate [theme-name-or-path]`
-- `gpy doctor` (times enabled script segments)
+the `require_*` triggers or use the cache. Check a theme with
+`gpy theme validate [theme-name-or-path]`.

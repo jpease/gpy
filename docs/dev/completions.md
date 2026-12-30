@@ -20,8 +20,8 @@ The dynamic positions are:
 Bash (`complete -F`) and Zsh (`compdef`) keep one completer per command, so the
 dynamic function handles only the positions above and delegates everything else
 to the generated `_gpy`. If `_gpy` is not defined, delegation yields no
-candidates rather than an error. Bash therefore requires the dynamic file to be
-sourced after `completions/gpy.bash`. Fish merges `complete -c` rules from every
+candidates rather than an error. Bash keeps only the last `complete -F`, so the
+dynamic file must be sourced after `completions/gpy.bash`. Fish merges `complete -c` rules from every
 sourced file, but autoloads `completions/<command>.fish` only for the command of
 that name, so the installers append the glue to the generated output and write a
 single `completions/gpy.fish`.

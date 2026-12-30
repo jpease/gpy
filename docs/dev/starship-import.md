@@ -26,28 +26,18 @@ Two files are written to the user config directories:
 ~/.config/gpy/themes/<name>.toml
 ```
 
-After writing, the command prints activation hints:
-
-```
-gpy palette use <name>
-gpy theme use <name>
-# recommended segment order (paste into config.toml, or re-run with --apply-layout):
-enabled_segments = ["directory", "git", "language", "duration"]
-```
-
-## Activation after import
-
-Run both commands, palette first, to apply the imported look (`gpy theme use` validates the theme against the active palette, so a theme that references colors from the imported palette fails if the palette is not active yet):
+The command then prints how to activate them and the suggested segment order.
+Run both commands, palette first: `gpy theme use` validates the theme against
+the active palette, so a theme that uses imported colors fails if that palette is
+not active yet.
 
 ```bash
 gpy palette use <name>
 gpy theme use <name>
 ```
 
-If you also want to adopt the imported segment order, either:
-
-- Paste the printed `enabled_segments` line into `~/.config/gpy/config.toml`, or
-- Re-run with `--apply-layout` to write it automatically.
+To adopt the segment order too, paste the printed `enabled_segments` line into
+`~/.config/gpy/config.toml` or re-run with `--apply-layout`.
 
 ## Module mapping
 
@@ -72,16 +62,37 @@ hostname, username, and language formats. The preset's `[ui]` and
 | Starship module(s) | GPY segment | Notes |
 |---|---|---|
 | `directory` | `directory` | `format`, `style`, `read_only`, `read_only_style` → GPY `format`. `truncation_symbol` and `truncate_to_repo` → `ui.recommended.directory`. `$style` is inlined with the module's literal style value (default `bold cyan`; `read_only_style` defaults to `red`). `truncation_length` → `ui.recommended.directory.truncation_length` (1–255, else a warning); `0`, which Starship documents as "do not truncate", → `display = "full"` instead of a length. |
-| `git_branch` + `git_status` + `git_state` | `git` | Composed into one GPY git `format`, in Starship's order (branch, state, status). `$all_status` → `$status`; Starship per-flag variables → GPY `$status`. When only one of `git_branch` / `git_status` is present, the other half uses Starship's default `format` and `style`; when all are absent the preset's git format applies. A module contributes only if Starship would draw it: it is not `disabled`, and there is no `format`, or the `format` names it or `$all`. A source that draws neither module nor `git_state` keeps the preset's git format; with `git_branch`, `git_status` and `git_state` all disabled, the layout leaves `git` out. `git_branch` `symbol`: Starship's default (glyph plus a space) keeps `$symbol` and re-adds the space, any other symbol is inlined as written (GPY has no symbol setting). `git_status` `staged`, `modified`, `untracked` and `conflicted` → `staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon` when they are plain text (a symbol with `$count` or styling warns and is skipped); `ahead`, `behind`, `diverged`, `up_to_date`, `stashed`, `renamed`, `deleted`, `typechanged`, `worktree_*` and `index_*` have no theme slot and produce one lossy warning. `git_state` (a module table, or `$git_state` in the top-level `format`) → GPY `$state` (`REBASING 3/5`, drawn only mid-operation) in the module's `style`; its `format` and per-operation labels are not carried over (warning). |
+| `git_branch` + `git_status` + `git_state` | `git` | One composed `format`; see [Git modules](#git-modules). |
 | `cmd_duration` | `duration` | `min_time` (ms) → `show_if_exceeds_ms`; `show_milliseconds`; `format` / `style` → GPY duration `format`. |
 | `character` | `character` | `success_symbol` / `error_symbol` (e.g. `[❯](bold green)` or `[➜](bold green) `) → GPY `success_symbol`, `error_symbol`, `success_color`, `error_color`, `format`. Text around the styled group is kept in the symbol (`➜ `); bold maps to `[$symbol](bold $style) `. A symbol that is not exactly one styled group (e.g. two groups with different styles) keeps the default symbol and emits a `LossyMapping` warning naming the raw value. |
-| `rust`, `python`, `nodejs`, `golang`, `java`, `ruby`, `php`, `swift`, `elixir`, `c`, `cpp`, `csharp`, `erlang`, … | `language` | Starts from the preset's language theme (format `via [$symbol( v$version)]($attr fg:$color) `, per-language colors, symbols, `enabled_languages`). Per-language `style` → palette entry + `{lang}_bg_color` (foreground color, `fg:` prefix optional, palette aliases resolved to the selected Starship palette's value) + `{lang}_style` (attributes, exposed as `$attr`). GPY has one shared language format, so a style's `bg:` color is dropped with a `LossyMapping` warning, and a module's own `format` is not carried over (also a `LossyMapping` warning). Per-language `symbol` overrides are lossy (they live in `[language.icons]`, not the prompt theme): each produces a warning and drops the preset's symbol for that language so `[language.icons]` applies. |
+| `rust`, `python`, `nodejs`, `golang`, `java`, `ruby`, `php`, `swift`, `elixir`, `c`, `cpp`, `csharp`, `erlang`, … | `language` | Starts from the preset's language theme (format `via [$symbol( v$version)]($attr fg:$color) `, per-language colors, symbols, `enabled_languages`). Per-language `style` → palette entry, `{lang}_bg_color` and `{lang}_style` ([below](#per-language-style-attributes)). GPY has one shared language format, so a style's `bg:` color and a module's own `format` are dropped with a `LossyMapping` warning. A per-language `symbol` is not transferred ([What is lossy](#what-is-lossy)). |
 | `time` | `clock` | `format` / `style` → GPY clock `format` (default `at [$time](bold yellow) `). `time_format`, else `%r` with `use_12hr = true`, else `%T`, → `time_format` (`"12"` for `%I`, `%l`, `%p`, `%P`, `%r`; otherwise `"24"`), `show_seconds` (`%S`, `%T`, `%r`, `%X`) and `show_leading_zero` (off for `%k`, `%l`, `%-H`, `%-I`). Only `%T`, `%R`, `%r`, `%H:%M`, `%H:%M:%S`, `%I:%M %p` and `%I:%M:%S %p` (also with `%-H` / `%-I`) are reproduced; any other format warns. Colors keep the preset's value. Starship's `time` is off by default (`disabled = true`), so it is imported, and kept in the layout (also when it comes from `$all`), only when `[time]` sets `disabled = false`; otherwise it is left out with a warning when the source names it. |
 | `username` | `username` (script segment) | `style_user` → the pill's `text_color`/`bg_color` (default `bold yellow`); `style_root` → `root_text_color`/`root_bg_color` (default `bold red`). `format` has no equivalent: warning `format is not available to script segments; drawn as a pill`. `show_always = true` warns with the command to run: `gpy config set plugin.username.show_always true`. |
 | `hostname` | `hostname` (script segment) | `style` → the pill's `text_color`/`bg_color` (default `bold dimmed green`); `ssh_symbol` → `ssh_icon` (Starship's default `🌐 ` when unset). `format` warns as for `username`. `ssh_only = false` and a `trim_at` other than `.` warn with the `gpy config set plugin.hostname.…` command, since a theme cannot hold them. |
 | any module with `disabled = true` | — | Skipped with a warning (`module 'X' is disabled ...`) and left out of the layout. |
 | `line_break` | — | Not a segment and never warned about, disabled or not: it sets the theme's `two_line` (see [Layout](#layout)). |
 | `kubernetes`, `aws`, `docker_context`, `package`, `memory_usage`, `battery`, custom modules, and everything else | — | Skipped with a warning: `module 'X' has no GPY equivalent; omitted from layout`. |
+
+### Git modules
+
+- The `format` follows Starship's order: branch, state, status. `$all_status`
+  and the per-flag variables become GPY `$status`.
+- A module contributes only if Starship would draw it: it is not `disabled`, and
+  there is no top-level `format`, or the `format` names it or `$all`. With only
+  one of `git_branch` and `git_status` present, the other uses Starship's default
+  `format` and `style`. A source that draws neither of them nor `git_state` keeps
+  the preset's git format. With all three disabled, the layout leaves `git` out.
+- `git_branch` `symbol`: Starship's default (glyph plus a space) keeps `$symbol`
+  and re-adds the space; any other symbol is inlined as written.
+- `git_status` `staged`, `modified`, `untracked` and `conflicted` become
+  `staged_icon`, `unstaged_icon`, `untracked_icon` and `conflicts_icon` when they
+  are plain text (a symbol with `$count` or styling warns and is skipped).
+  `ahead`, `behind`, `diverged`, `up_to_date`, `stashed`, `renamed`, `deleted`,
+  `typechanged`, `worktree_*` and `index_*` have no theme slot and produce one
+  lossy warning.
+- `git_state` (a module table, or `$git_state` in the top-level `format`) becomes
+  GPY `$state` (`REBASING 3/5`, drawn only mid-operation) in the module's
+  `style`. Its `format` and per-operation labels are not carried over (warning).
 
 ## Layout
 
@@ -135,25 +146,8 @@ A Starship language `style` carries a color plus optional attributes (e.g.
   `bold` (the renderer default) no `{lang}_style` is emitted; a bare-color style
   emits `{lang}_style = ""` to suppress the default.
 
-Supported attributes and their SGR codes (the `ansi` encoder):
-
-| Attribute | `Attr` variant | SGR |
-|---|---|---|
-| `bold` | `Attr::Bold` | `1` |
-| `dimmed` | `Attr::Dimmed` | `2` |
-| `italic` | `Attr::Italic` | `3` |
-| `underline` | `Attr::Underline` | `4` |
-| `blink` | `Attr::Blink` | `5` |
-| `inverted` | `Attr::Inverted` | `7` |
-| `hidden` | `Attr::Hidden` | `8` |
-| `strikethrough` | `Attr::Strikethrough` | `9` |
-
-> **Encoder note:** all encoders map every attribute. The `ansi` encoder
-> emits SGR codes directly; the zsh encoder uses native prompt escapes for
-> bold (`%B`), underline (`%U`), and standout/inverted (`%S`), and raw SGR
-> wrapped in `%{…%}` for the rest (no zsh escape exists for them). Bash/zsh
-> live output uses the shell-agnostic ANSI encoder, which already maps all
-> eight.
+Every shell draws all supported attributes: `bold`, `dimmed`, `italic`,
+`underline`, `blink`, `inverted`, `hidden` and `strikethrough`.
 
 ## Palette emission
 
@@ -194,7 +188,7 @@ Example stderr output:
 Unsupported modules:
   - module 'kubernetes' has no GPY equivalent; omitted from layout
 Lossy mappings:
-  - rust: per-language symbol is lossy (lives in [language.icons]); skipped
+  - language rust: per-language symbol is set in [language.icons] config, not the prompt theme; not transferred
 imported with 2 warning(s)
 ```
 
@@ -202,9 +196,11 @@ imported with 2 warning(s)
 
 These Starship constructs cannot be fully represented in a GPY artifact:
 
-- **Per-language symbols** (`symbol = " "` in `[rust]`, etc.) — GPY stores
-  icon overrides in `[language.icons]` config, not in the prompt theme. A
-  warning is emitted; manually set them via `gpy config set language.icons.rust`.
+- **Per-language symbols** (`symbol = " "` in `[rust]`, etc.): the importer
+  does not transfer yours and drops the preset's symbol for that language, with a
+  warning. Set it yourself with `gpy config set language.icons.rust "<glyph>"`,
+  or as `rust_symbol` under `[segments.language]` in the theme, which wins over
+  the config.
 - **`git_state`** — GPY draws its own `$state` text (`REBASING 3/5`); the
   module's `format` and per-operation labels (`rebase`, `merge`, ...) are not
   carried over and produce a lossy warning.
@@ -228,27 +224,9 @@ These Starship constructs cannot be fully represented in a GPY artifact:
 | Name matches a builtin or plugin theme/palette without `--force` (e.g. the default name `starship` from `starship.toml`) | Error naming the shadowed artifact and suggesting `--name <other>` or `--force`; nothing is written; non-zero exit. |
 | Per-construct translation problems | Warning collected; import continues; exit 0. |
 
-## Migration from Starship
-
-If you are migrating from Starship, the typical workflow is:
-
-```bash
-# 1. Import your existing config
-gpy theme import ~/.config/starship.toml --name my-prompt --apply-layout
-
-# 2. Activate both artifacts
-gpy palette use my-prompt
-gpy theme use my-prompt
-
-# 3. Review warnings and fix lossy mappings manually
-#    e.g. for per-language icon overrides:
-gpy config set language.icons.rust ""
-```
+## Migrating from Starship
 
 The imported theme approximates your Starship look. Palette-alias colors (e.g.
-`mauve`, `frost`) resolve at render time through the active palette, so the
-visual fidelity depends on having both the theme and palette active.
-
-For the full migration walkthrough — config layout differences, common
-pitfalls, and uninstalling Starship afterward — see
+`mauve`, `frost`) resolve at render time through the active palette, so activate
+both. For the full walkthrough, see
 [Migrating from Starship](../user/migrating-from-starship.md).

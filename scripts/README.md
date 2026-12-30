@@ -9,7 +9,7 @@ The local quality gate.
 
 ```bash
 ./scripts/quality-check.sh               # full gate
-./scripts/quality-check.sh --fast        # repo checks, Fish syntax, shellcheck, actionlint, parity tests, Rust lint and tests
+./scripts/quality-check.sh --fast        # repo checks, Fish syntax, shellcheck, golden prompts, Rust lint and tests
 ./scripts/quality-check.sh --rust-only   # fmt, clippy, tests, doc tests, audit, deny, machete, release build
 ./scripts/quality-check.sh --clippy      # clippy only, exactly as the gate runs it (`just lint`)
 ./scripts/quality-check.sh --shell-only  # Fish lint, shellcheck, actionlint, repo invariants, Fish/Bash/Zsh suites
@@ -24,7 +24,8 @@ It checks:
   Rust file size (`check-file-size.py`).
 - **Fish:** syntax of every `.fish` file; formatting with `fish_indent`.
 - **Shell scripts:** `shellcheck -x` over the installers, `scripts/*.sh`, `scripts/lib/*.sh`,
-  `tests/bash/*.test.bash`, `tests/repo/*.test.bash`, `benchmarks/*/*.sh`, the shipped `bash/` tree and
+  `tests/bash/*.test.bash`, `tests/repo/*.test.bash`, `tests/docker/*.sh` and its scenarios,
+  `benchmarks/*/*.sh`, the shipped `bash/` tree and
   the bundled `plugins/*/bin/*.sh`, discovered by glob. `install-oneline.sh` and the plugin scripts are
   checked as POSIX `sh`. An inline `# shellcheck disable=` needs a reason.
 - **Repo invariants:** `tests/repo/*.test.bash` (CI, release, toolchain and
@@ -49,10 +50,10 @@ check licenses, privacy patterns, links or file size; `just check` and
 including `repo`, runs on Linux and macOS.
 
 Required: the pinned Rust toolchain with clippy and rustfmt, `cargo-nextest`,
-`fish`, `zsh` (for the `zsh` part), `cargo-audit`, `cargo-deny` and, for the
-`repo` part, mikefarah `yq` ≥ 4.52.4
+`fish`, Bash 4.4 or newer, `zsh` (for the `zsh` part), `cargo-audit`,
+`cargo-deny` and, for the `repo` part, mikefarah `yq` ≥ 4.52.4
 (`brew install yq`, or the release binary from github.com/mikefarah/yq; not
-Debian's `apt install yq`). Optional: `fish_indent`, `shellcheck`,
+Debian's `apt install yq`). Optional: `fish_indent`, `shellcheck`, `actionlint`,
 `cargo-machete`. A missing optional tool prints `SKIP:` and passes
 locally (the end-of-run summary lists it); under CI or with `GPY_GATE_STRICT=1`
 a skip is a failure. `just check` sets `GPY_GATE_STRICT=1`, so it is the one
@@ -63,18 +64,11 @@ missing `cargo-audit` or `cargo-deny` that way.
 
 Scripts and tests are Bash or POSIX `sh` (Fish and Zsh for their own suites).
 Python 3, standard library only, is used where Bash cannot do the job: PTY
-driving, Unix-socket stubs and line-accurate source scanning. Every Python file
-runs in the gate, so there is no separate Python lint.
+driving, Unix-socket stubs, line-accurate source scanning, profiling and code
+generation.
 
 Exit status is 0 when every check passed, 1 otherwise. A suite or Fish lint that
 finds no file fails, as does a `--shell-only` list that names no part.
-
-The prompt benchmark and profiling sandboxes run `gpy setup --shell bash
---non-interactive --from <checkout>` before measurement, installing the bundled
-`hostname` and `username` plugins under their isolated `XDG_DATA_HOME`.
-Setup clears group/world write bits on the installed plugins, as discovery
-requires; the script-segment benchmark keeps the same bundled plugins in every
-variant so its paired differences still isolate the fixture segments.
 
 ## Other scripts
 
@@ -84,19 +78,19 @@ variant so its paired differences still isolate the fixture segments.
 | `test-fish.sh` | Build the debug binaries and run `tests/fish/*.test.fish`; `just test-shell` and `just check-shell fish` run it. |
 | `check-active-toolchain.sh` | Fail unless the `rustc` active in `gpy-agent/` is the `rust-toolchain.toml` pin; names the override on a mismatch. |
 | `check-license-metadata.sh` | `Cargo.toml`, `LICENSE` and every other license declaration agree on GPL-3.0-or-later. |
-| `check-privacy-patterns.sh` | No workstation paths, private identifiers or hardcoded sockets in tracked files. The user allowlist matches a whole path component, so a dotted user such as `me.smith` is not the example user `me`. A failing `git grep` (exit above 1) fails the check instead of reading as clean. |
+| `check-privacy-patterns.sh` | No workstation paths, private identifiers or hardcoded sockets in tracked files. |
 | `check-doc-links.sh` | Every repository-relative Markdown link resolves. |
 | `check-platforms.sh [--worktree \| <rev>]` | Compile `<rev>` (default `HEAD`; `--worktree` adds uncommitted changes) in a Docker container: Linux `cargo clippy` (the same two passes as `just lint`) and Windows (mingw) `cargo check` for `--lib`, `--locked`, `--profile test --tests`. Exit 1 on a failure, 2 when Docker is unreachable. `just check-platforms`. |
 | `test-old-git.sh` | In an Ubuntu 22.04 container, run the untracked-cache guard tests and the lazy-fetch test with `CI=1` twice: on the distro's git 2.34 (the [supported floor](../docs/dev/testing.md#supported-git-versions)) and on the newest stable release, built from source. Exit 1 when a leg fails, 2 when Docker is unreachable. `just test-old-git`. |
 | `check-new-allows.py [--staged \| <base-rev>]` | Fail when a change adds an `allow` attribute without `reason = "..."`; existing allows are not checked. Run at pre-commit (`--staged`) and by the `new-allows` job in `pr-gate.yml`. |
-| `check-file-size.py [--update \| --init]` | Fail when a tracked Rust file (top-level inline test modules excluded) exceeds 800 lines, or a file listed in `file-size-allowlist.txt` grew or shrank without its entry being lowered (`--update`). Test files (`tests/` targets, `tests.rs`, `*_tests.rs`) are held to the same cap; those over it are listed in `file-size-allowlist.txt` until split, and no new test may be added to a listed file. Run by the `file-size` hook and `quality-check.sh`. |
-| `cleanup-test-agents.sh [--dry-run]` | Reap agents and sockets left by killed Rust test runs. The test root is per user, so it stops only agents whose executable is under this checkout (or `CARGO_TARGET_DIR`) and removes only sockets no process holds; another checkout's live run is left alone. A test agent is recognised by `GPY_AGENT_SOCKET_PATH` in its environment, since sandbox daemons carry no `--socket` argument; `--dry-run` only lists. |
-| `bench.sh --ci` | Rebuild the release agent, run `cargo bench` filtered to the budgeted benchmarks and enforce the Rust micro-benchmark budgets from `benchmarks/perf-budgets.json` (part of `just bench-ci`; the PR gate's `perf` job runs it). Lists every benchmark ID first and fails when two bench targets register the same one. Prints the build, list and measure times. Exit 1 on an exceeded budget, a duplicate ID or a failed bench; exit 2 before benchmarking when `jq`, the budget file or a budget key is missing. `PERF_BUDGETS_FILE` points it at another budget file. |
+| `check-file-size.py [--update \| --init]` | Fail when a tracked Rust file (inline test modules excluded, test files included) exceeds 800 lines, or a file in `file-size-allowlist.txt` grew, or shrank without its entry being lowered (`--update`). Add no tests to a listed file. |
+| `cleanup-test-agents.sh [--dry-run]` | Stop agents and remove sockets left by killed Rust test runs. Only agents from this checkout (or `CARGO_TARGET_DIR`) and sockets no process holds are touched; `--dry-run` only lists. |
+| `bench.sh --ci` | Enforce the Rust micro-benchmark budgets in `benchmarks/perf-budgets.json` (part of `just bench-ci`; the PR gate's `perf` job runs it). Exit 1 on an exceeded budget, duplicate benchmark ID or failed bench; 2 when `jq`, the budget file or a budget key is missing. `PERF_BUDGETS_FILE` points it at another budget file. |
 | `ci-bench.sh` | End-to-end prompt-latency, agent-memory and idle-CPU budgets (`just bench-ci`); same exit 2 and `PERF_BUDGETS_FILE` rules as `bench.sh`. |
-| `lib/bench-common.sh` | Sourced by both bench scripts: reads every budget in one `jq` call, rebuilds the release agent, finds Cargo's target directory (`CARGO_TARGET_DIR`, as Cargo resolves it) and prints the `info:`/`PASS:`/`warn:`/`FAIL:` log lines. |
+| `lib/bench-common.sh` | Shared code sourced by both bench scripts. |
 | `perf-canary.sh` | Compare the `canary_ipc_roundtrip` and `canary_git_status_cold` benchmarks against an upstream commit on the same machine. With `--mode strict` it also fails when nothing was compared: no base, no canary there, a failed benchmark or an unreadable result. |
 | `prompt_overhead_ab.py` | Paired base-vs-head timing of `gpy prompt` with `GPY_PROFILE` off and on; run by `prompt-overhead-ab.yml`. |
-| `prompt-footprint.sh [--ci] [--binary PATH]` | Build the release CLI with `--locked` (or measure the supplied binary), report its bytes and the minimum of three Linux Cachegrind prompt instruction counts. Hard maxima have no variance headroom; `--ci` gates overages and requires Valgrind on Linux. `just prompt-footprint`; also runs in `just bench-ci`. Uses `PERF_BUDGETS_FILE` and appends its table to `GITHUB_STEP_SUMMARY` when set. |
+| `prompt-footprint.sh [--ci] [--binary PATH]` | Report the release CLI's size and prompt instruction count (Linux Cachegrind). `--ci` fails over budget, with no variance headroom, and needs Valgrind on Linux. `just prompt-footprint`; also in `just bench-ci`. |
 | `build-release-binaries.sh` | Build release binaries for every supported platform into `bin/`. |
 | `check-glibc-floor.sh <binary> <floor>` | Fail when a Linux binary needs a `GLIBC_` version above `<floor>`. |
 | `check-macos-dylibs.sh <binary>` | Fail when a macOS binary (the `gpy` CLI, from a fat-LTO `release-dist` build) links anything but libSystem; dyld loads every linked framework at each start. |
@@ -107,6 +101,9 @@ variant so its paired differences still isolate the fixture segments.
 | `ci-docs-only.sh` | Decide whether a pull request changes only documentation, so `pr-gate.yml` can skip the jobs that documentation cannot affect. Any doubt means the full gate. |
 | `release-gate-proven.sh --sha SHA --repo OWNER/REPO` | Decide whether the full PR gate already passed on exactly the tree of a commit on main. `release.yml` then skips its gate legs (the `perf` job runs regardless), and `cross-platform-test.yml` skips the macOS shell shards on a push. |
 | `smoke-release.sh` | Install and run the binaries a release is about to publish, in a sandboxed `HOME`. |
-| `test-fresh-install.sh` | Install into a stock `ubuntu:24.04` container and render a prompt per shell, then run each `tests/docker/scenarios/*.sh` in a fresh container (upgrades from the published v0.11.0 with Bash, Zsh and Fish sessions held open, v0.10.5 and v0.8.0, `gpy setup` idempotency, `core.fsmonitor` and toolchain-install suppression); PASS/FAIL per check, a failed download named apart from a failed assertion. |
+| `test-fresh-install.sh` | Install into a stock `ubuntu:24.04` container, render a prompt per shell, then run each `tests/docker/scenarios/*.sh` (upgrades from older releases, `gpy setup` idempotency and more) in a fresh container. |
 | `wsl-smoke.sh [--prompts \| --prompts-only]` | Inside WSL: font detection via `gpy setup`, `gpy-agent oneshot git` on Linux and Windows-drive repos, and optionally the golden prompts for Bash, Zsh and Fish. `GPY_AGENT_BIN` and `GPY_WSL_DRVFS_DIR` override paths. |
 | `install-hooks.sh [--uninstall]` | Install (or remove, failing without `prek`) the prek hook shims from `.pre-commit-config.yaml`. |
+| `ci-watch.sh <pr-number> [run-id]` or `--run <run-id>` | Watch a CI run, print each failed job's annotations, and re-run jobs that never got a runner. |
+| `profile_prompt.py`, `profile_agent.py` | Profile `gpy prompt` startup (macOS only) and the running agent with `samply`. |
+| `gen-language-table.py <languages.yaml> <source-label>` | Regenerate `gpy-agent/src/language/linguist/table.rs`. |

@@ -2,11 +2,13 @@
 
 ## Core Principle
 
-GPY is a prompt for Fish, Zsh and Bash on Unix-like systems. Evaluate a design change against three questions:
+GPY is a prompt for Fish, Zsh and Bash on Unix-like systems. Before adding a feature:
 
-1. Does it solve a problem users of those shells actually have?
-2. Does it improve the prompt meaningfully?
-3. Is the complexity justified by the benefit?
+1. State the problem as "As a user of shell S, I want X so that Y", and show it exists.
+2. Check that the prompt gets meaningfully better and that the benefit justifies the complexity and maintenance.
+3. Start with the simplest solution.
+4. Measure the impact on the budgets in `benchmarks/perf-budgets.json`.
+5. Record the rationale here or in an [ADR](adr/README.md).
 
 ## Rejected Approaches
 
@@ -54,37 +56,11 @@ With `git.ci_enabled`, the agent asks the forge's own command-line client for th
 
 Linguist's matcher tables (filenames, path globs, extensions, interpreters, content heuristics) classify mixed-language projects without per-language configuration. They live in-tree as `gpy-agent/src/language/linguist/table.rs`, generated once by `scripts/gen-language-table.py` from `gengo-language` 0.15.1's `languages.yaml`; refreshing them is a manual regeneration. The script's `SUPPLEMENT` adds the few entries that data lacks, such as the `.cc` and `.mjs` extensions that `markers` mode also knows, and content heuristics that tell F# from Forth (`.fs`) and Objective-C from Wolfram (`.m`). It stops with an error once a newer `languages.yaml` has an entry of its own, which is then removed from `SUPPLEMENT`.
 
-- The `gengo-language` crate itself was dropped (#171): its build script parsed the YAML through `serde_yaml` and the unmaintained `unsafe-libyaml`, and it was the only runtime user of `regex` and `glob`. Heuristics now run on `regex-automata`, which `ignore` already brings in.
-- The directory walk stays GPY's own: the `gengo` wrapper crate's `Gengo::analyze` reads every file in the tree, which does not fit the `language_detection` budget (200 ms max), and its default features pull in `gix`.
+- GPY does not depend on the `gengo-language` crate: its build script needs the unmaintained `unsafe-libyaml`. Heuristics run on `regex-automata`, which `ignore` already brings in.
+- The directory walk is GPY's own: the `gengo` crate's `Gengo::analyze` reads every file in the tree, which does not fit the `language_detection` budget (200 ms max), and its default features pull in `gix`.
 - Detection is path-first: a filename, glob or extension that names exactly one language never opens the file, so only ambiguous paths pay for a read.
-- The read window (51,200 bytes), extension-before-shebang precedence, and the linguist vendor and documentation exclusion globs (vendored in `gpy-agent/src/language/filters.rs`) match the `hyperpolyglot` behaviour this replaced.
+- The read window is 51,200 bytes, an extension takes precedence over a shebang, and linguist's vendor and documentation exclusion globs are copied into `gpy-agent/src/language/filters.rs`.
 
 ### Plain background process
 
 The agent detaches with `fork()` + `setsid()` instead of registering with systemd or launchd, which would differ per platform. The `daemonize` crate is unmaintained and conflicts with Tokio.
-
-## Decision Framework
-
-Before adding complexity, ask:
-
-1. **User problem**: What specific problem does this solve?
-2. **Usage**: How many users will use it?
-3. **Platform**: Do the supported shells run on the platforms it targets?
-4. **Simpler alternative**: Is there a smaller change that gives most of the benefit?
-5. **Maintenance**: Who maintains it when edge cases arise?
-
-## Complexity Budget
-
-**High (justified)**: async agent; git subprocess and porcelain v2 parsing; language detection over a GPY-owned walk.
-
-**Medium (justified)**: TOML configuration; error handling; file watching and debouncing.
-
-**Low (keep simple)**: IPC transport (Unix sockets only); protocol serialisation (JSON); path handling (XDG plus fallback); background process management.
-
-## Adding a Feature
-
-1. Write the user story first: "As a user of shell S, I want X so that Y".
-2. Show the problem exists.
-3. Start with the simplest solution.
-4. Measure the impact on the budgets in `benchmarks/perf-budgets.json`.
-5. Record the rationale here or in an [ADR](adr/README.md).
