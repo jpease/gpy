@@ -37,10 +37,9 @@ That avoids spending time on a change that would not get merged.
   use to parse workflow and TOML files
 - [`cargo nextest`](https://nexte.st/) — `cargo install cargo-nextest` (or
   `brew install cargo-nextest`); the Rust test suite runs through it
-- Fish, Zsh, and Bash 4 or newer (macOS's `/bin/bash` is 3.2; `brew install
+- Fish, Zsh, and Bash 4.4 or newer (macOS's `/bin/bash` is 3.2; `brew install
   bash`), to run every shell suite. `just check` fails when one is missing
-  (`just check-rust` needs none). The Bash 4 minimum is for the dev scripts
-  only; the supported shell versions for users are on
+  (`just check-rust` needs none). The supported shell versions for users are on
   [Compatibility](docs/user/compatibility.md#shells).
 
 ## Workflow

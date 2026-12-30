@@ -28,9 +28,9 @@ __gpy_complete_cached() {
 # Fill COMPREPLY with the words in $__gpy_complete_result (one per line) that
 # start with $1. The names come from file stems a theme or plugin directory
 # controls, so nothing here expands them: no `compgen -W`, which would run a
-# `$(...)` inside a name, and no word-splitting or globbing (bash 3.2 has no
-# mapfile). Each candidate is inserted `%q`-quoted, so accepting the
-# completed line cannot expand it either.
+# `$(...)` inside a name, and no word-splitting or globbing. Each candidate is
+# inserted `%q`-quoted, so accepting the completed line cannot expand it
+# either.
 __gpy_complete_reply() {
     local word quoted
     COMPREPLY=()
@@ -42,12 +42,7 @@ __gpy_complete_reply() {
 }
 
 _gpy_dynamic() {
-    local cur
-    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
-        cur="$2"
-    else
-        cur="${COMP_WORDS[COMP_CWORD]}"
-    fi
+    local cur="$2"
 
     COMPREPLY=()
 
@@ -95,8 +90,4 @@ _gpy_dynamic() {
     fi
 }
 
-if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
-    complete -F _gpy_dynamic -o nosort -o bashdefault -o default gpy
-else
-    complete -F _gpy_dynamic -o bashdefault -o default gpy
-fi
+complete -F _gpy_dynamic -o nosort -o bashdefault -o default gpy

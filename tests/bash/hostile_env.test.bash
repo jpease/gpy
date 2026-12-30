@@ -28,25 +28,16 @@ mkdir -p "$SANDBOX/run"
 # shellcheck source=tests/lib/shell_e2e.sh
 . "$ROOT/tests/lib/shell_e2e.sh"
 
-# Every scenario runs once per way gpy.bash notices a command: PS0 on Bash
-# 4.4+, and the DEBUG trap of older Bash, which PREEXEC=debug selects on any
-# Bash (Linux CI has no Bash older than 4.4).
-PREEXEC=""
-ps0_path() {
-    [[ -z $PREEXEC ]] && ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)))
-}
-
 # run_child <prelude> <input> [<trailer>]: sets CHILD_OUT to the child's merged
 # output. <prelude> is child rc code run before gpy.bash is sourced; the rc
 # then sources gpy.bash from $GPY_TEST_ROOT at top level, like the installer's
 # rc block, and runs <trailer>. <input> is piped to the interactive child, one
-# prompt cycle per line. <input> must be ASCII: the child runs in the C locale,
-# where Bash 3.2's readline takes each byte of any other character as a Meta
-# key. Put such text in <prelude>, which is read from a file.
+# prompt cycle per line. <input> must be ASCII: the child runs in the C locale.
+# Put other text in <prelude>, which is read from a file.
 run_child() {
     local rc="$SANDBOX/rc.bash"
     {
-        printf '%s\n' "${PREEXEC:+__gpy_test_preexec=$PREEXEC}" "$1"
+        printf '%s\n' "$1"
         printf '%s\n' 'source "$GPY_TEST_ROOT/bash/gpy.bash"' "${3-}"
     } >"$rc"
     CHILD_OUT="$(printf '%s\n' "$2" | env -i \
@@ -63,7 +54,7 @@ run_child() {
 field() { printf '%s\n' "$CHILD_OUT" | sed -n "s/^$1=\[\(.*\)\]\$/\1/p" | sed -n 1p; }
 
 run_scenario() {
-    echo "=== Scenario: $1${PREEXEC:+ (DEBUG-trap path)} ==="
+    echo "=== Scenario: $1 ==="
     "scenario_$1"
 }
 
@@ -74,15 +65,9 @@ __prior_hook() { __prior_n=$((__prior_n + 1)); }
 trap "__prior_hook" DEBUG' '__prior_n=0
 echo hi
 echo "after=[$__prior_n]"
-echo "prev=[$__gpy_prev_debug_trap]"
 echo "trap=[$(trap -p DEBUG)]"
 exit'
-    if ps0_path; then
-        check "the user's DEBUG trap is the one installed" "trap -- '__prior_hook' DEBUG" "$(field trap)"
-    else
-        [[ "$(field prev)" == "__prior_hook" ]] ||
-            fail "captured DEBUG body is [$(field prev)], want [__prior_hook]"
-    fi
+    check "the user's DEBUG trap is the one installed" "trap -- '__prior_hook' DEBUG" "$(field trap)"
     local after
     after="$(field after)"
     if [[ -n "$after" && "$after" -ge 1 ]]; then
@@ -115,20 +100,13 @@ trap "__prior_hook() { :; }; echo '"'"'bye'"'"'" EXIT
 __prior_hook() { :; }
 trap "__prior_hook" DEBUG' 'before_exit=[$__gpy_prev_exit_trap]
 echo "before_exit=[$__gpy_prev_exit_trap]"
-echo "before_dbg=[$__gpy_prev_debug_trap]"
 source "$GPY_TEST_ROOT/bash/gpy.bash"
 echo "after_exit=[$__gpy_prev_exit_trap]"
-echo "after_dbg=[$__gpy_prev_debug_trap]"
 echo "trap=[$(trap -p DEBUG)]"
 exit'
     local ok=1
     [[ -n "$(field before_exit)" && "$(field before_exit)" == "$(field after_exit)" ]] || ok=0
-    [[ "$(field before_dbg)" == "$(field after_dbg)" ]] || ok=0
-    if ps0_path; then
-        [[ "$(field trap)" == "trap -- '__prior_hook' DEBUG" ]] || ok=0
-    else
-        [[ -n "$(field after_dbg)" ]] || ok=0
-    fi
+    [[ "$(field trap)" == "trap -- '__prior_hook' DEBUG" ]] || ok=0
     if ((ok)); then
         pass "re-sourcing gpy.bash keeps the captured traps"
     else
@@ -140,11 +118,10 @@ exit'
 scenario_never_chains_to_itself() {
     run_child '' 'source "$GPY_TEST_ROOT/bash/gpy.bash"
 source "$GPY_TEST_ROOT/bash/gpy.bash"
-echo "dbg=[$__gpy_prev_debug_trap]"
 echo "exit=[$__gpy_prev_exit_trap]"
 exit'
-    if [[ "$(field dbg)$(field exit)" == *__gpy_* ]]; then
-        fail "gpy chained to itself: dbg=[$(field dbg)] exit=[$(field exit)]"
+    if [[ "$(field exit)" == *__gpy_* ]]; then
+        fail "gpy chained to itself: exit=[$(field exit)]"
     else
         pass "gpy never chains to itself"
     fi
@@ -303,8 +280,7 @@ PROMPT_COMMAND=__vs_wrap'
 # An exported PROMPT_COMMAND reaches every child bash, gpy's entries included,
 # but gpy's functions do not. `nested.rc` is a child that loads gpy itself.
 scenario_exported_prompt_command() {
-    printf '%s\n' "${PREEXEC:+__gpy_test_preexec=$PREEXEC}" 'source "$GPY_TEST_ROOT/bash/gpy.bash"' \
-        >"$SANDBOX/nested.rc"
+    printf '%s\n' 'source "$GPY_TEST_ROOT/bash/gpy.bash"' >"$SANDBOX/nested.rc"
     run_child 'export PROMPT_COMMAND='"'"'echo "user=[hook]"'"'" 'echo "decl=[$(declare -p PROMPT_COMMAND | sed -n 1p | cut -c 1-10)]"
 echo "child=[start]"; "$BASH" --noprofile --norc -i <<<exit; echo "child=[end]"
 "$BASH" --noprofile --rcfile "$HOME/nested.rc" -i <<<'"'"'__rest=${PROMPT_COMMAND//__gpy_precmd/}; echo "nested=[$(((${#PROMPT_COMMAND} - ${#__rest}) / 12))]"'"'"'
@@ -389,25 +365,21 @@ exit"
     done
 }
 
-modes=("")
-ps0_path && modes+=(debug)
-for PREEXEC in "${modes[@]}"; do
-    run_scenario prior_debug_trap_fires
-    run_scenario exit_trap_with_quotes
-    run_scenario resource_keeps_chain
-    run_scenario never_chains_to_itself
-    run_scenario nounset_no_xdg
-    run_scenario nounset_runtime_only
-    run_scenario prompt_command_sees_status
-    run_scenario failglob_exit_keeps_chain
-    run_scenario cd_wrapper_keeps_root
-    run_scenario preexec_hook_before_gpy
-    run_scenario preexec_hook_after_gpy
-    run_scenario prompt_command_wrapper
-    run_scenario exported_prompt_command
-    run_scenario posix_mode
-    run_scenario ifs_splits_no_hook
-    run_scenario resource_respells_hooks
-done
+run_scenario prior_debug_trap_fires
+run_scenario exit_trap_with_quotes
+run_scenario resource_keeps_chain
+run_scenario never_chains_to_itself
+run_scenario nounset_no_xdg
+run_scenario nounset_runtime_only
+run_scenario prompt_command_sees_status
+run_scenario failglob_exit_keeps_chain
+run_scenario cd_wrapper_keeps_root
+run_scenario preexec_hook_before_gpy
+run_scenario preexec_hook_after_gpy
+run_scenario prompt_command_wrapper
+run_scenario exported_prompt_command
+run_scenario posix_mode
+run_scenario ifs_splits_no_hook
+run_scenario resource_respells_hooks
 
 test_finish

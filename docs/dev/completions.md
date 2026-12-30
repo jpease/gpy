@@ -37,8 +37,8 @@ does so from a `fish_preexec` handler defined in the completion file. A theme,
 palette or segment created by the previous command therefore completes on the
 next line.
 
-- Bash 3.2 has no associative arrays, so the cache is one plain variable per kind
-  read with `${!name}`; Zsh uses the `(P)` flag the same way.
+- The cache is one plain variable per kind, read with `${!name}` in Bash and
+  with the `(P)` flag in Zsh.
 - Call the cache function as a plain statement, never through `$(...)`: a
   command substitution forks a subshell whose variable writes do not reach the
   caller. Results come back through `__gpy_complete_result`.

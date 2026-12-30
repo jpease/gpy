@@ -1,6 +1,6 @@
 # Installing GPY
 
-GPY runs in Fish 3.6+, Zsh 5.8+ and Bash 3.2+ on macOS 11+, Linux and WSL.
+GPY runs in Fish 3.6+, Zsh 5.8+ and Bash 4.4+ on macOS 11+, Linux and WSL.
 [Compatibility](user/compatibility.md) has the details.
 
 - [Install](#install)
@@ -423,8 +423,8 @@ versions, and what differs between Fish, Zsh and Bash.
 - GPY's binaries are not notarized. The install script clears the quarantine flag
   after checking the checksum; after a manual download, see
   [macOS blocks the binary](user/troubleshooting.md#macos-blocks-the-binary).
-- The Bash that ships with macOS is 3.2, which shows no command duration. See
-  [Bash](user/bash-limitations.md).
+- The Bash that ships with macOS is 3.2, too old for the GPY prompt. See
+  [Bash](user/bash-limitations.md#macos-ships-an-older-bash).
 
 ### Windows (WSL)
 

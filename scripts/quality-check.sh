@@ -9,14 +9,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
     GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
     GIT_PREFIX GIT_NAMESPACE 2>/dev/null || true
 
-# The bash suites need bash >= 4; macOS's /bin/bash is 3.2.
+# The bash suites need bash >= 4.4; macOS's /bin/bash is 3.2.
 gpy_select_bash() {
-    local candidate major
+    local candidate
     for candidate in "$(command -v bash)" /opt/homebrew/bin/bash /usr/local/bin/bash; do
         [[ -x "$candidate" ]] || continue
         # shellcheck disable=SC2016
-        major="$("$candidate" -c 'echo ${BASH_VERSINFO[0]}' 2>/dev/null || echo 0)"
-        if [[ "${major:-0}" -ge 4 ]]; then
+        if "$candidate" -c '((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)))' 2>/dev/null; then
             printf '%s\n' "$candidate"
             return 0
         fi

@@ -5,11 +5,10 @@
 # shellcheck disable=SC2009  # matching the full command line of a leaked sleep; pgrep is not portable here
 #
 # Script (G) segments on a real interactive prompt (pty), in the Bash that
-# runs the test and in /bin/bash when that is another version (macOS 3.2):
+# runs the test:
 #   (a) the segment renders in the prompt
 #   (b) once per command: empty Enters and an abandoned line (Ctrl-C at the
-#       prompt) do not run the script; a command and a `cd` do (Bash 4.4+
-#       through `\#`, older Bash through the DEBUG trap)
+#       prompt) do not run the script; a command and a `cd` do
 #   (c) Ctrl-C during a slow script draws the prompt within the timeout,
 #       hides the segment, kills the script tree and leaves `$!` unchanged
 # The scripts run in `gpy prompt bash` (the real binary on PATH).
@@ -98,82 +97,76 @@ ctrl_c() {
     printf '\003' >"$SHELL_E2E_SESSION/control"
 }
 
-shells=("$BASH")
-if [[ -x /bin/bash && "$(/bin/bash -c 'echo $BASH_VERSION')" != "$BASH_VERSION" ]]; then
-    shells+=(/bin/bash)
-fi
-
-for sh in "${shells[@]}"; do
-    ver="$("$sh" -c 'echo $BASH_VERSION')"
-    echo "=== $sh ($ver) ==="
-    : >"$T/runs"
-    rm -f "$T/slow"
-    SHELL_E2E_SESSION="$T/session-${#ver}-$RANDOM"
-    python3 "$SHELL_E2E_PTY" start "$SHELL_E2E_SESSION" -- \
-        env PATH="$ROOT/gpy-agent/target/debug:/usr/bin:/bin" "$sh" --noprofile --rcfile "$rc" -i
-    if ! shell_e2e_wait_for 'G-OK' 15 >/dev/null; then
-        fail "$ver: the segment never rendered"
-        shell_e2e_stop_client
-        continue
-    fi
-    pass "$ver: the segment renders in the prompt"
-    check "$ver: the first prompt ran the script once" "1" "$(runs)"
-
-    step '\r' 'G-OK'
-    step '\r' 'G-OK'
-    check "$ver: empty Enters do not run it" "1" "$(runs)"
-    off="$(shell_e2e_size)"
-    shell_e2e_send 'abandoned'
-    shell_e2e_wait_for 'abandoned' 5 "$off" >/dev/null
-    off="$(shell_e2e_size)"
-    ctrl_c
-    shell_e2e_wait_for 'G-OK' 10 "$off" >/dev/null
-    check "$ver: Ctrl-C at the prompt does not run it" "1" "$(runs)"
-    step 'true\r' 'G-OK'
-    check "$ver: a command runs it once" "2" "$(runs)"
-    step 'cd ..; cd work\r' 'G-OK'
-    check "$ver: a command that changes directory runs it once" "3" "$(runs)"
-
-    step 'sleep 0 & echo BANG=[$!]\r' 'G-OK'
-    bang="$(shell_e2e_transcript 0 | grep -oE 'BANG=\[[0-9]+\]' | tail -n 1)"
-    : >"$T/slow"
-    started="$(runs)"
-    off="$(shell_e2e_size)"
-    shell_e2e_send 'true\r'
-    # The interrupt must find the script running: one that lands while the
-    # shell is still on its way to the prompt cuts nothing, and the script
-    # then runs to its deadline.
-    shell_e2e_poll 5 runs_past "$started" ||
-        fail "$ver: the script did not start for the interrupt"
-    ctrl_c
-    # From the echoed ^C to the next prompt, both stamped by the pty driver.
-    # Uncut, the run would end at its 500 ms deadline, about 400 ms later.
-    if shell_e2e_wait_for '❯' 5 "$off" >/dev/null; then
-        c_ns="$(python3 "$SHELL_E2E_PTY" first-match-time "$SHELL_E2E_SESSION" '\^C' "$off")"
-        p_ns="$(python3 "$SHELL_E2E_PTY" first-match-time "$SHELL_E2E_SESSION" '\^C[^❯]*❯' "$off")"
-        elapsed=$(((p_ns - c_ns) / 1000000))
-        ((elapsed < 250)) && pass "$ver: Ctrl-C drew the prompt in ${elapsed} ms" ||
-            fail "$ver: Ctrl-C took ${elapsed} ms to draw the prompt"
-        after_c="$(shell_e2e_transcript "$off")"
-        after_c="${after_c#*^C}"
-        [[ "${after_c%%❯*}" != *G-OK* ]] && pass "$ver: the interrupted segment is hidden" ||
-            fail "$ver: the prompt after Ctrl-C still shows the interrupted segment"
-    else
-        fail "$ver: no prompt after Ctrl-C"
-    fi
-    rm -f "$T/slow"
-    shell_e2e_poll 2 no_survivors && pass "$ver: the interrupted script tree was killed" ||
-        fail "$ver: $(survivors) script processes survived"
-    off="$(shell_e2e_size)"
-    shell_e2e_send 'echo BANG=[$!]\r'
-    if shell_e2e_wait_for 'BANG=\[[0-9]*\]' 10 "$off" >/dev/null; then
-        line="$(shell_e2e_transcript "$off" | grep -oE 'BANG=\[[0-9]*\]' | tail -n 1)"
-        check "$ver: \$! is unchanged after the interrupted run" "$bang" "$line"
-    else
-        fail "$ver: the shell did not run the line after Ctrl-C"
-    fi
+sh="$BASH"
+ver="$BASH_VERSION"
+echo "=== $sh ($ver) ==="
+: >"$T/runs"
+rm -f "$T/slow"
+SHELL_E2E_SESSION="$T/session"
+python3 "$SHELL_E2E_PTY" start "$SHELL_E2E_SESSION" -- \
+    env PATH="$ROOT/gpy-agent/target/debug:/usr/bin:/bin" "$sh" --noprofile --rcfile "$rc" -i
+if ! shell_e2e_wait_for 'G-OK' 15 >/dev/null; then
+    fail "$ver: the segment never rendered"
     shell_e2e_stop_client
-done
+    test_finish "script segments on an interactive Bash prompt"
+fi
+pass "$ver: the segment renders in the prompt"
+check "$ver: the first prompt ran the script once" "1" "$(runs)"
+
+step '\r' 'G-OK'
+step '\r' 'G-OK'
+check "$ver: empty Enters do not run it" "1" "$(runs)"
+off="$(shell_e2e_size)"
+shell_e2e_send 'abandoned'
+shell_e2e_wait_for 'abandoned' 5 "$off" >/dev/null
+off="$(shell_e2e_size)"
+ctrl_c
+shell_e2e_wait_for 'G-OK' 10 "$off" >/dev/null
+check "$ver: Ctrl-C at the prompt does not run it" "1" "$(runs)"
+step 'true\r' 'G-OK'
+check "$ver: a command runs it once" "2" "$(runs)"
+step 'cd ..; cd work\r' 'G-OK'
+check "$ver: a command that changes directory runs it once" "3" "$(runs)"
+
+step 'sleep 0 & echo BANG=[$!]\r' 'G-OK'
+bang="$(shell_e2e_transcript 0 | grep -oE 'BANG=\[[0-9]+\]' | tail -n 1)"
+: >"$T/slow"
+started="$(runs)"
+off="$(shell_e2e_size)"
+shell_e2e_send 'true\r'
+# The interrupt must find the script running: one that lands while the
+# shell is still on its way to the prompt cuts nothing, and the script
+# then runs to its deadline.
+shell_e2e_poll 5 runs_past "$started" ||
+    fail "$ver: the script did not start for the interrupt"
+ctrl_c
+# From the echoed ^C to the next prompt, both stamped by the pty driver.
+# Uncut, the run would end at its 500 ms deadline, about 400 ms later.
+if shell_e2e_wait_for '❯' 5 "$off" >/dev/null; then
+    c_ns="$(python3 "$SHELL_E2E_PTY" first-match-time "$SHELL_E2E_SESSION" '\^C' "$off")"
+    p_ns="$(python3 "$SHELL_E2E_PTY" first-match-time "$SHELL_E2E_SESSION" '\^C[^❯]*❯' "$off")"
+    elapsed=$(((p_ns - c_ns) / 1000000))
+    ((elapsed < 250)) && pass "$ver: Ctrl-C drew the prompt in ${elapsed} ms" ||
+        fail "$ver: Ctrl-C took ${elapsed} ms to draw the prompt"
+    after_c="$(shell_e2e_transcript "$off")"
+    after_c="${after_c#*^C}"
+    [[ "${after_c%%❯*}" != *G-OK* ]] && pass "$ver: the interrupted segment is hidden" ||
+        fail "$ver: the prompt after Ctrl-C still shows the interrupted segment"
+else
+    fail "$ver: no prompt after Ctrl-C"
+fi
+rm -f "$T/slow"
+shell_e2e_poll 2 no_survivors && pass "$ver: the interrupted script tree was killed" ||
+    fail "$ver: $(survivors) script processes survived"
+off="$(shell_e2e_size)"
+shell_e2e_send 'echo BANG=[$!]\r'
+if shell_e2e_wait_for 'BANG=\[[0-9]*\]' 10 "$off" >/dev/null; then
+    line="$(shell_e2e_transcript "$off" | grep -oE 'BANG=\[[0-9]*\]' | tail -n 1)"
+    check "$ver: \$! is unchanged after the interrupted run" "$bang" "$line"
+else
+    fail "$ver: the shell did not run the line after Ctrl-C"
+fi
+shell_e2e_stop_client
 
 if [ "$failures" -gt 0 ]; then
     echo "--- transcript tail ---"

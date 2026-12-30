@@ -1,7 +1,7 @@
 # Bash
 
-Bash shows the same segments as Fish and Zsh, drawn by the same `gpy prompt` command
-and about as fast ([measurements](performance-vs-starship.md#whole-prompt-per-shell)).
+GPY needs Bash 4.4 or later. Bash shows the same segments as Fish and Zsh, drawn
+by the same `gpy prompt` command and about as fast ([measurements](performance-vs-starship.md#whole-prompt-per-shell)).
 Three things differ:
 
 - An idle prompt does not update by itself.
@@ -25,10 +25,12 @@ command or `wait`.
 | Bash | Precision |
 |---|---|
 | 5.0 and later | Milliseconds |
-| 4.x | Milliseconds with GNU `date`, whole seconds with the macOS or BSD `date` |
-| 3.2 | None; the segment stays hidden |
+| 4.4 | Milliseconds with GNU `date`, whole seconds with the macOS or BSD `date` |
 
-macOS ships Bash 3.2. To get a current one:
+## macOS ships an older Bash
+
+macOS's `/bin/bash` is 3.2. There GPY prints one line when the shell starts and
+leaves your prompt as it was. To get a current Bash:
 
 ```bash
 brew install bash
@@ -44,14 +46,3 @@ Zsh also comes with macOS and has none of these limits: `chsh -s /bin/zsh`, then
 Fish 4.2+ and Zsh shrink a submitted prompt to `<time> ❯ <command>`. Bash keeps the
 whole prompt. The clock in a Bash prompt shows when the prompt was drawn, where the
 other two show when you pressed Enter.
-
-## Known issues
-
-**Subshell lines are not timed (Bash before 4.4).** After `(sleep 5)` the duration
-segment shows nothing, and script segments that refresh per command keep their last
-result. After `(sleep 5) && true`, only `true` is timed. These versions rely on a
-`DEBUG` trap, which Bash does not run for a subshell. Bash 4.4 and later use `PS0`.
-
-**`PIPESTATUS` is reset at the prompt (Bash 3.2).** `false | true` followed by
-`echo "${PIPESTATUS[@]}"` on the next line prints `0`. Read `PIPESTATUS` on the same
-line as the pipeline, or upgrade.

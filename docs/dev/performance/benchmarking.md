@@ -281,13 +281,9 @@ prompt without plugin segments:
 | `scan` | `bench-scan` | one scan child that misses, no run | `script_segment_scan` |
 
 `g` against `hit` is also reported, without a budget: that is the cost of one
-uncached run. Shells: the first Bash 4.4 or later (`find_bench_bash`), `bash3`
-(`/bin/bash` when it is older than 4.4, i.e. macOS 3.2, or
-`GPY_BENCH_BASH3`), Zsh and Fish. Every shell runs the scripts in the same
-Bash 4+ child from `gpy prompt`; the `bash3` rows measure the wrapper on the
-oldest Bash GPY supports, where its DEBUG trap counts commands (Bash 4.4 and
-later count them from `PS0`). Linux CI has no
-Bash older than 4.4, so `bash3` runs on macOS only.
+uncached run. Shells: the first Bash 4.4 or later (`find_bench_bash`), Zsh and
+Fish. Every shell runs the scripts in the same Bash 4+ child from
+`gpy prompt`.
 
 Method, after the spike #1006 harness `bench`:
 
@@ -300,9 +296,8 @@ Method, after the spike #1006 harness `bench`:
   more (default 20), each after a simulated command. Per prompt =
   (median of those samples − median of 0-prompt samples) / ITERS, so startup
   and the first prompt cancel out. A script expands no `PS0` itself, so the
-  Bash body expands it before each simulated command (Bash 4.4+); older Bash
-  counts in its DEBUG trap, which sees only a script's top-level commands, so
-  the body is unrolled one line per prompt.
+  Bash body expands it before each simulated command, unrolled one line per
+  prompt.
 - A variant's result is the median, and IQR, over the rounds of its
   difference to `base` in the same round. The budget check uses that median
   (plus `measurement_variance_percent`).
@@ -342,14 +337,14 @@ Numbers and their sources:
   median 2.6). Values are ms per due prompt, the median paired difference
   (IQR):
 
-  | | Bash 5.3 | Bash 3.2 | Zsh 5.9 | Fish 4.9 |
-  |---|---|---|---|---|
-  | `hit` | +1.08 (0.87–1.09) | +0.94 (0.92–1.00) | +1.04 (1.04–1.09) | +0.95 (0.93–1.01) |
-  | `g` | +11.14 (11.10–11.14) | +11.00 (10.80–11.09) | +11.32 (11.31–11.41) | +11.02 (10.99–11.10) |
-  | `g` vs `hit` (one uncached run) | +10.06 | +9.97 | +10.33 | +10.01 |
-  | `expiry` | +11.89 | +12.01 | +12.10 | +11.99 |
-  | `scan` | +7.70 | +7.56 | +7.64 | +7.65 |
-  | `idle` | – | – | +0.90 | +0.68 |
+  | | Bash 5.3 | Zsh 5.9 | Fish 4.9 |
+  |---|---|---|---|
+  | `hit` | +1.08 (0.87–1.09) | +1.04 (1.04–1.09) | +0.95 (0.93–1.01) |
+  | `g` | +11.14 (11.10–11.14) | +11.32 (11.31–11.41) | +11.02 (10.99–11.10) |
+  | `g` vs `hit` (one uncached run) | +10.06 | +10.33 | +10.01 |
+  | `expiry` | +11.89 | +12.10 | +11.99 |
+  | `scan` | +7.70 | +7.64 | +7.65 |
+  | `idle` | – | +0.90 | +0.68 |
 
   Interpreter: `/bin/bash` (the macOS choice). Every shell now pays the same
   cost: `gpy prompt` runs the scan and the scripts in one Bash child per due
@@ -359,11 +354,9 @@ Numbers and their sources:
   renders (35.88 / 13.13 / 20.67 ms) and the PoC G hit (1.5 to 2.8 ms) and
   one-process run (5.8 to 8.7 ms). Also: the runner's cost over
   `$(/bin/sh script)` (+0.67 to +2.41 ms on macOS, +0.4 to +0.9 ms on Linux),
-  the clean environment (+0.07 to +0.30 ms), the scan child on Linux (+0.6 to
-  +0.9 ms), and the Bash 3.2 DEBUG trap (+5.94 µs per command, P4; only Bash
-  older than 4.4 installs it). The
-  benchmark measures the whole path, not the runner against a bare `$( )`,
-  so those figures are not re-derived here.
+  the clean environment (+0.07 to +0.30 ms) and the scan child on Linux (+0.6
+  to +0.9 ms). The benchmark measures the whole path, not the runner against a
+  bare `$( )`, so those figures are not re-derived here.
 - **Linux and WSL:** not measured locally. The Linux figures come from CI:
   `release.yml`'s `perf` job (ubuntu-latest; `/bin/sh` is dash) runs
   `just bench-ci`, and with it this scenario. No workflow runs `ci-bench.sh`
@@ -397,8 +390,7 @@ default 100), `GPY_BENCH_RUNS` / `GPY_BENCH_WARMUP` (hyperfine runs/warmups),
 `GPY_BENCH_LONG_ITERS` (long-running RSS iterations), `GPY_BENCH_IDLE_SECS`
 (idle CPU window, default 20), and for script segments
 `GPY_BENCH_G_ROUNDS` (5), `GPY_BENCH_G_PER_ROUND` (3), `GPY_BENCH_G_ITERS`
-(20), `GPY_BENCH_BASH3` (a Bash older than 4.4) and `GPY_BENCH_G_DELAY` (the
-canary check above). A markdown summary is written to
+(20) and `GPY_BENCH_G_DELAY` (the canary check above). A markdown summary is written to
 `bench-results/prompt-memory-report.md`; the script-segment rounds go to
 `bench-results/script-segments.tsv`.
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# tests/bash/debug_trap_preserves_last_arg.test.bash
+# tests/bash/last_arg_preserved.test.bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# gpy's DEBUG trap must not clobber `$_` (breaks `mkdir -p dir && cd $_`).
+# gpy's hooks must not clobber `$_` (breaks `mkdir -p dir && cd $_`).
 
 # shellcheck disable=SC2016
 # Single quotes are load-bearing: the child shell expands `$_`/`$PWD`.
@@ -45,9 +45,6 @@ out="$(printf '%s\n' \
         PATH=/usr/bin:/bin TERM=dumb \
         "$BASH" --noprofile --rcfile "$rc" -i 2>&1)"
 
-if [[ "$out" == *"cd: __gpy_debug_trap"* ]]; then
-    fail "\`cd \$_\` expanded to __gpy_debug_trap"
-fi
 if [[ "$out" == *"PWD=$T/a/b"* ]]; then
     pass "mkdir -p \"\$T/a/b\" && cd \$_ changed into \$T/a/b"
 else

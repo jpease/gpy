@@ -577,7 +577,9 @@ fn print_next_steps(shell: Shell, rc_file: &Path, login_shell: Option<&str>) {
         crate::commands::output::plain(
             "Note: your login shell is macOS's /bin/bash, version 3.2 (2007).",
         );
-        crate::commands::output::plain("GPY works best on Bash 5: `brew install bash`.");
+        crate::commands::output::plain(
+            "GPY needs Bash 4.4 or later and stays inactive until you upgrade: `brew install bash`.",
+        );
     }
 }
 

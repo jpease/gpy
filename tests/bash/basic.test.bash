@@ -22,7 +22,6 @@ export PATH="$ROOT/gpy-agent/target/debug:$PATH"
 source bash/gpy.bash
 
 case "${BASH_VERSINFO[0]}" in
-    3) want=none ;;
     4) want="date|seconds" ;;
     *) want=epochrealtime ;;
 esac

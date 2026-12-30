@@ -37,9 +37,9 @@
 # prompt before T, a hang, missing samples, a surviving script) and every
 # strict-mode failure is final at the first attempt.
 #
-# Shells: this Bash and /bin/bash when it is another version (macOS 3.2); the
-# runner child is the Bash 4+ `gpy prompt` finds on PATH. The mixed batch
-# also runs in /bin/bash when it is Bash < 4 (the timer-group path). Each
+# The prompts run in this Bash; the runner child is the Bash 4+ `gpy prompt`
+# finds on PATH. The mixed batch runs the runner itself in this Bash, and in
+# /bin/bash when it is Bash < 4 (macOS 3.2, the timer-group path). Each
 # child prints S right before a due prompt and E after it; this Bash stamps
 # both lines as they arrive, so no clock is needed inside the child.
 #
@@ -270,9 +270,6 @@ if [[ -x /bin/bash ]] && /bin/bash -c '((BASH_VERSINFO[0] < 4))' 2>/dev/null; th
 fi
 
 latency_block "Bash $BASH_VERSION" "$BASH" --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
-if [[ -x /bin/bash && "$(/bin/bash -c 'echo $BASH_VERSION')" != "$BASH_VERSION" ]]; then
-    latency_block "Bash $(/bin/bash -c 'echo $BASH_VERSION')" /bin/bash --noprofile --norc "$T/child.bash" "$ROOT" "$RUNS"
-fi
 
 # run_mixed LABEL BASH FIRST: one runner batch in BASH with the 100 ms
 # catch.sh and the 500 ms hung.sh, FIRST (short or long) given first. Polls
