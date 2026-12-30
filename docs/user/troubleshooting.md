@@ -98,8 +98,8 @@ directory; `gpy restart` replaces it.
 - **Nothing at all, in Bash older than 4.4:** GPY says so when the shell starts
   and leaves your prompt alone. See
   [Bash](bash-limitations.md#macos-ships-an-older-bash).
-- **`username` or `hostname`:** they appear only over SSH, or for `username` also
-  as root or under sudo. Set `plugin.hostname.show_always` or
+- **`username` or `hostname`:** both are off until `gpy enable`. They appear only
+  over SSH, or for `username` also as root or under sudo. Set `plugin.hostname.show_always` or
   `plugin.username.show_always` to `true` to always see them. If `gpy doctor`
   reports them missing, run `gpy setup`.
 
@@ -224,7 +224,7 @@ give a socket with `--socket` or `GPY_AGENT_SOCKET_PATH`.
 ## Logs
 
 The agent writes warnings to `~/.cache/gpy/agent.log`
-(`$XDG_CACHE_HOME/gpy/agent.log`). The file is never rotated. A repeated git
+(`$XDG_CACHE_HOME/gpy/agent.log`). At 256 KiB it is renamed to `agent.log.1`. A repeated git
 failure is logged once a minute, with a count of the repeats.
 
 For a full trace:

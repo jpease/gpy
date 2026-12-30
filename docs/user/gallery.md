@@ -11,8 +11,10 @@ Each picture shows a modified Rust project, then a clean Python one.
 
 ## Themes
 
-`--force` also applies the segments, path style and palette the theme recommends, as
-in these pictures. It overwrites your settings for those and prints each change.
+`--force` also applies the settings the theme recommends, overwriting yours and
+printing each change. `starship` recommends segments, path style and palette, and
+`default` segments and path style; `text` recommends nothing. To match the `default`
+and `text` pictures after using another palette, also run `gpy palette use default`.
 
 ### default
 

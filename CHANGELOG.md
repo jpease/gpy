@@ -9,135 +9,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.17.0] - 2026-12-30
 
+### Upgrading
+- **Breaking:** the Bash prompt needs Bash 4.4 or later (was 3.2). An older Bash, including macOS's `/bin/bash`, prints one line at startup and keeps its own prompt. Install a newer one with `brew install bash` ([steps](https://github.com/jpease/gpy/blob/v0.17.0/docs/user/bash-limitations.md#macos-ships-an-older-bash)), or use Zsh: `chsh -s /bin/zsh`, then `gpy setup --shell zsh`. Script segments in Fish and Zsh still work with the macOS Bash.
+- Bash users: run `gpy setup --shell bash` again. The loader an earlier release wrote can crash every new Bash when `~/.bashrc` sources `~/.bash_profile`, `~/.bash_login` or `~/.profile`. If Bash will not start, run it from another shell (#256).
+- Run `gpy setup` again if it ran with `umask 000`, or `002` and a shared primary group. It could leave the data directory group-writable, so GPY refused the bundled `hostname` and `username` segments (#309).
+- Custom themes: `branch_text_color`, `arrows_text_color`, `state_text_color`, `staged_text_color`, `unstaged_text_color`, `untracked_text_color` and `conflicts_indicator_text_color` now each color their own part of the Git segment. To color the whole segment, as `branch_text_color` used to, set `clean_text_color`, `dirty_text_color` and so on (#274).
+- The `text` theme has a new look: dark text on colors, the path in white on black, no Nerd Font glyphs (the branch has no icon, a language shows its name), and a space after each segment and the prompt symbol. Icons set in `[git.icons]` or `[language.icons]` still show (#276, #353).
+- Other colors change too: `default` draws dark text on a merge or rebase and the root user name; `catppuccin-latte` is now light; `catppuccin-frappe` and `gruvbox-dark-medium` have different gray blocks (#353).
+- The `default` theme now shows a clock icon before the duration, and themes built on `default`, `starship` or `text` show the icon they set. A theme with its own duration `format` needs `$symbol` in it (#275).
+
 ### Added
-- The git segment can show the CI state of the checked-out commit (#236). `git.ci_enabled` turns it on; it is off by default because it uses the network, through `gh` for GitHub and `glab` for GitLab. List self-hosted servers in `git.ci_hosts`; a theme with its own git `format` needs `$ci`. See "CI status" in `docs/user/configuration-reference.md`.
+- CI status of the checked-out commit in the git segment, off by default because it uses the network (`gh` or `glab`). Turn it on with `git.ci_enabled`; list self-hosted servers in `git.ci_hosts`; a theme with its own git `format` needs `$ci`. See [CI status](https://github.com/jpease/gpy/blob/v0.17.0/docs/user/configuration-reference.md#ci-status) (#236).
+- Languages now show without an agent (agent mode off or unreachable): `gpy prompt` detects them itself, honoring your settings, theme and active virtualenv. A version tool too slow for the prompt is skipped for a minute (#243).
+- Theme key `[ui] nerd_font_defaults` (default `true`): `false` leaves out GPY's own branch glyph and language icons (#276).
 
 ### Changed
-- **Breaking:** the Bash prompt needs Bash 4.4 or later; it was 3.2. An older Bash, including macOS's `/bin/bash`, now prints one line at startup and keeps its own prompt. Install a newer one with `brew install bash`, or use Zsh. Script segments in Fish and Zsh still work with the macOS Bash.
-- The minimum supported git is now 2.34, the oldest version tested; it was listed as 2.11 (#363). Older git may work, but it is untested and can ignore the setting that stops a repository's promisor remote from running a program.
-- `gpy` is about 1.7 MB larger (10.1 MB on Linux x86-64), because it can now detect languages itself when no agent is running (#243). The size and instruction budgets are raised to match.
-- Text on colored segments is easier to read (#353). The `text` theme draws dark text on colors, and its path in white on black. In the `default` theme the same goes for a merge or rebase in progress and for the root user name.
-- Three palettes use other official colors for gray blocks and the text on colors (#353). `catppuccin-latte` is now light: pale gray blocks with dark text. `catppuccin-frappe` uses its darker Surface 0. `gruvbox-dark-medium` uses bg1, so the blocks show on a Gruvbox background.
-- The minimum supported Rust version is 1.101 (was 1.100), and the toolchain pin is Rust 1.101.0 (#345).
-- Binaries no longer hold absolute paths of the machine that built them, which in a build from source named your home directory (#345).
+- The minimum git is now 2.34, the oldest version tested (was listed as 2.11). Older git may work, but it is untested, and a malicious repository may be able to make it run a program (#363).
+- Building from source needs Rust 1.101 (was 1.100). Binaries no longer contain the build machine's paths, which in a source build included your home directory (#345).
+- `gpy` is about 1.7 MB larger (10.1 MB on Linux x86-64) because it can detect languages itself (#243).
+- Less work per prompt and at idle: Bash prompts are about 2 ms faster, saving a file or running a build costs fewer git runs (#365), an idle agent with the clock off no longer wakes every second (#366, #367), and Fish no longer redraws the whole prompt on Enter (#368).
 
 ### Fixed
-- Two lines written to the `GPY_DEBUG_LOG` file or `agent.log` at the same moment no longer run together on one line (#192).
-- `gpy theme use --help` now says that `--force` overwrites your current values; it used to say that it kept them (#354).
-- `gpy setup` no longer tells you to delete a pre-0.9 directory that another shell still loads, or may load through an edited, incomplete or unreadable startup file (#241). It lists such a directory as one to keep, with the next step, usually `gpy setup --shell <shell>`.
-- `gpy setup --check` refuses an install location that `gpy setup` itself refuses, such as a symlinked `plugins` directory or a shell directory linked to the source (#242). The installers run the check first, so an upgrade now stops before it replaces the binaries instead of leaving new binaries with old shell files.
-- The language segment no longer disappears or stays stale without an agent: with agent mode off, or no agent reachable, `gpy prompt` detects the project's languages itself when nothing fresh is cached, honouring the language settings, the theme and the active virtualenv, and a project that lost its languages drops the segment (#243). A version tool too slow for the prompt is skipped for a minute.
-- Bash 4.4 and later: a line that is only a subshell, such as `(sleep 2)`, is counted and timed (#244). Older Bash keeps the limitation; see `docs/user/bash-limitations.md`.
-- A shell open in a submodule no longer hides its working-tree edits from the superproject prompt: an edit there now refreshes both, while a repository that merely sits inside another still refreshes only itself. A submodule of a submodule reaches the outermost prompt only while a shell is also open in the one between them. (#245)
-- Shells in one Python project no longer share a cached virtualenv version: each shell draws the version of the virtualenv it has active, a shell with none draws the project `.venv` or system version, and activating or deactivating shows the right version without a `cd` (#246)
-- Linked worktree prompts now refresh when another checkout updates shared refs in a reftable repository. (#247)
-- Count a staged rename once in live git status after its old file name is used again, and count renames of `git add -N` files as git does. (#248)
-- A ref-only submodule checkout now refreshes its linked superproject worktree without waking sibling checkouts, even when no shell watches the submodule. (#249)
-- `gpy theme import --apply-layout` now writes an empty `enabled_segments` when the Starship `format` names no GPY segment, instead of silently keeping the old list. (#250)
-- Starship import no longer lists a disabled module's segment when the `format` uses `$all`, keeps configured `username` and `hostname` through `$all`, and places modules named elsewhere where the `format` names them. (#251)
-- Language segment: a directory outside git whose only sign of a language is its files, such as a lone `example.py`, now shows that language in the prompt, as `gpy-agent oneshot lang` already did. So does one whose marker file is spelled in another case, such as `CARGO.TOML` (#252).
-- Bash: Atuin, bash-preexec and VS Code's shell integration see every command again with GPY loaded, and the duration segment no longer shows time spent idle at the prompt (#255). On Bash 4.4 and later GPY counts and times commands from `PS0` and leaves the `DEBUG` trap to the user; older Bash keeps the trap.
-- Bash: `gpy setup --shell bash` no longer makes every new Bash crash when `~/.bashrc` sources the login file (`~/.bash_profile`, `~/.bash_login` or `~/.profile`) (#256). Run `gpy setup --shell bash` again, from another shell if Bash will not start, to update the loader an earlier release wrote.
-- Bash: with GPY loaded, a failed command runs the user's `ERR` trap once, not three times, an empty Enter no longer runs it, and GPY's hooks no longer close a `set -e` shell on Ctrl-C or a harmless status such as `! true` (#257); a plain `false` still does, by Bash's own rule. Zsh: `TRAPZERR` no longer fires for the first command of a shell.
-- The agent no longer keeps files, locks and pipes of the process that started it open (#258). A script that holds a lock and runs `gpy start` releases it when it exits, and a program reading that script's pipe sees it end.
-- A repository created where a shell already is (`git init`, `git clone <url> .`), also inside or above another repository, now gets live updates from that shell's next prompt (#259). Before, the agent did not watch it until the shell left the directory and came back.
-- Edits to the active palette and to a plugin theme's files reload again with `git.watch_worktree = false`, in a home directory repository that ignores the config directory, and with `GPY_CONFIG_PATH` pointing outside `~/.config/gpy` (#260).
-- On Linux, a repository deleted and recreated at the same path gets live updates again: at once when a shell enters it, and within about a minute for shells already there (#261). Before, every shell had to leave the directory first.
-- Config, palette and theme edits keep reloading after `~/.config/gpy` is moved into a dotfiles repository and linked back, linked to another tree, or replaced by a copy (#262). Before, they applied only after `gpy restart`.
-- Edits to a tracked file that matches an ignore rule refresh the prompt at once: after the file is added to `.gitignore`, and on the first edit after `git add -f` (#263). Before, they showed only at the periodic reconcile.
-- Language segment: editing a version file such as `.python-version`, `.tool-versions` or `mise.toml` now updates the version at the next refresh, also outside git, in a directory above the repository, and when no shell was in the repository. The old version could stay for up to `language.cache_ttl_hours` (#264).
-- The language segment follows a project again in a repository the agent does not watch (`GPY_DISABLE_WATCHER=1`, a watcher that failed to start, a watch the OS refused): a prompt there re-detects languages older than 30 seconds in the background instead of showing the first result until the agent restarts (#265)
-- Go segment: shows the toolchain that `go.mod` or `go.work` selects when it is already installed, not the base Go. When it is not installed, no version shows, so the segment disappears unless the theme sets `show_symbol_without_version`. GPY still never downloads one: probes now set `GOPROXY=off` and `GONOPROXY=none` instead of `GOTOOLCHAIN=local` (#266).
-- Language segment: with `detection_mode = "content"` or `"hybrid"`, C++ sources ending in `.cc` or `.cxx` and Node sources ending in `.mjs` or `.cjs` now count, so a project written in them no longer loses its main language (#267).
-- `gpy enable`, `gpy disable` and other commands that change a list in `config.toml` now keep its comments and line layout. (#268)
-- `theme new`, `theme save`, `theme import` and `palette import` refuse a name that differs only in case from a built-in or plugin one, which on macOS silently replaced it in the live prompt. (#269)
-- `gpy setup` repoints the startup block it wrote when the block names a missing tree or a tree from an earlier `XDG_DATA_HOME`, instead of reporting "GPY already configured" for a shell that cannot load GPY (#270). An edited block is still left alone, with a warning when the file it sources is missing.
-- Starship import leaves a `git_branch` or `git_status` that the source disables, or omits from a `format` without `$all`, out of the imported Git segment. (#271)
-- A replaced or edited plugin script now takes effect on the next command in open shells (#272): after `gpy plugin install --force`, a segment the circuit breaker had turned off draws again, and a cached result of the old script is dropped even when the plugin version is unchanged.
-- The first and last pills keep the right caps when an enabled segment draws nothing: a repository under `git.skip_paths`, a project with no language to show (also one whose only language has no version), and a `directory`, `duration` or `git` segment whose theme has no `format` no longer leave a stray gap, a mid-chain cap or an opening cap (#273)
-- The theme keys `branch_text_color`, `arrows_text_color`, `state_text_color`, `staged_text_color`, `unstaged_text_color`, `untracked_text_color` and `conflicts_indicator_text_color` each color their own part of the Git pill (#274). Before, `branch_text_color` colored the whole pill and the others did nothing; to color the whole pill, set `clean_text_color`, `dirty_text_color` and so on.
-- `[segments.duration] icon` is drawn: the `default` theme shows its clock icon before the duration, and a theme built on `default`, `starship` or `text` shows the icon it sets (#275). The shipped formats put a space after it; a theme with its own duration `format` needs `$symbol` in it.
-- The `text` theme draws no Nerd Font glyphs and puts a space after each segment and the prompt symbol (#276): the branch has no icon and a language shows its name; icons you set in `[git.icons]` or `[language.icons]` still show. New theme key `[ui] nerd_font_defaults` (default `true`): `false` leaves out GPY's own branch glyph and language icons.
-- Contributors: `ci-bench.sh` Fish scenarios now use the benchmark agent, "agent unavailable" runs with none, the memory scenario fails if its agent served no prompt, and an agent under `XDG_RUNTIME_DIR` is left alone (#277)
-- Contributors: `just dev` and `just demo` ignore exported `GPY_AGENT_SOCKET_PATH`, `GPY_CONFIG_PATH` and `GPY_BUNDLED_PLUGIN_DIR`, so they no longer replace or stop the installed agent or edit the real config (#278)
-- Contributors: `ci-watch.sh <pr>` watches only a gate run of the pull request head commit, waiting about a minute for it, so it no longer reports the previous push as a success right after `git push` (#279)
-- `gpy stop` no longer fails and names an already stopped PID when another shell starts a new agent meanwhile (#280). It reports the agent it stopped and leaves the new one running; `gpy restart` no longer warns, and `gpy uninstall` stops the new agent too instead of giving up.
-- Bash: with `set -u`, pressing Tab after `gpy theme use`, `gpy palette use`, `gpy enable` and the other commands that take a name completes it; it printed an "unbound variable" error and dropped the line (#281).
-- Bash: a child shell that inherits an exported `PROMPT_COMMAND` from a GPY shell without loading GPY itself no longer prints `__gpy_precmd: command not found` before every prompt (#282). The variable stays exported and the user's own commands in it still run there.
-- Bash in POSIX mode (`set -o posix`): GPY loads without `command not found` errors on Bash 5, and a `!` in a directory or branch name is shown as `!` instead of the history number (#283).
-- Bash 5.1 and later: sourcing `.bashrc` again no longer adds a second GPY hook when `PROMPT_COMMAND` is an array whose first element is another tool's, as with direnv (#284). `gpy` ran twice per prompt and the duration segment disappeared until the shell restarted.
-- Commands that edit `config.toml` or a theme file keep its CRLF line endings and byte order mark, do not write it when nothing changes, and `gpy theme migrate` no longer reports a CRLF theme as rewritten. (#285)
-- Refresh the whole repository after edits to `.gitattributes` or top-level `.gitmodules`, so changes to other files and submodule visibility appear immediately. (#286)
-- Keep edited and new files visible in live git status when the agent inherits `GIT_LITERAL_PATHSPECS=1`. (#287)
-- Keep git status available in partial clones when rename detection needs a missing blob, without downloading objects. Until the blob arrives, a staged rename counts as an addition and deletion. (#288)
-- Changing `git.stash_enabled` or `git.max_ahead_behind` now updates open prompts right away instead of at a later git scan. (#289)
-- Show the correct stash count in repositories named `worktrees`, including submodules and separate git directories. (#290)
-- Starship import keeps an enabled `[time]` clock as Starship draws it: 24-hour with seconds by default, its `format` and `style`, a transparent background, and 12-hour directives such as `%l`, `%r` and `use_12hr`. (#291)
-- Starship import no longer replaces a source palette color with a language module's color when both are named alike, such as `rust` or `ruby`. (#292)
-- Contributors: with `CARGO_TARGET_DIR` set, `ci-bench.sh`, `prompt-footprint.sh` and `build-release-binaries.sh` now read what Cargo just built, not a stale binary in `gpy-agent/target` (#293)
-- Contributors: on macOS, `quality-check.sh` no longer stops without a summary when a test agent exits while `cleanup-test-agents.sh` is inspecting it (#294)
-- Contributors: `just demo` records again. It failed at `gpy setup` because its fixture home was inside the checkout; the home is now a `/tmp` directory, removed with its agent afterwards (#295)
-- Contributors: `quality-check.sh` now fails when a test suite or the Fish lint finds no file or `--shell-only` names no part, and `perf-canary.sh --mode strict` fails when it compared nothing (#296)
-- Contributors: `just install-dev` now exits non-zero when a binary cannot be copied or the Fish files are missing, and its hot-reload check works instead of always warning that the agent may not have started (#297)
-- Language segment: in the default `markers` mode, a directory named `next.js` or `three.js` no longer counts as a source file, so a Rust project holding one no longer shows Node. A project directory with more than 1,024 entries shows every language whose marker file it holds, where some could go missing (#298).
-- After a theme or display setting change, the first prompt in a project you visited earlier no longer shows its language segment in the old style. (#299)
-- Language segment: a uv virtualenv on a pre-release Python shows its whole version, such as `3.14.0rc2`, instead of `3.14` (#300).
-- `gpy plugin remove` no longer undoes a `gpy enable` or `gpy disable` that runs at the same time. (#301)
-- A script segment is styled only by its own theme section (#302): with overlapping names such as `aws` and `aws-prod`, one no longer takes the other's colours, variant colours, icon or caps, and a segment named like `git-clean` no longer takes the built-in Git colours.
-- After the system clock steps back, open shells no longer treat stored times from the future as brand new (#303). The git and language segments refresh at the next prompt instead of staying frozen, a crashed agent is restarted again, and a leftover wait on a slow agent no longer hides the git segment.
-- When the directory a shell is in is removed by another process, the prompt keeps showing the shell's `$PWD` instead of `/`, also after a directory of the same name is created again (#304). The agent is told nothing about a removed directory, so it no longer loses track of where the shell is.
-- Pressing Ctrl-C while the first prompt after an agent restart is drawing no longer leaves the shell unregistered until the next `cd` (#305). The shell registers again at its next prompt, so Zsh and Fish prompts keep repainting when files or refs change.
-- A theme color the palette lacks, such as `bg_color = "orange"`, is reported (#306): `gpy theme use`, `gpy theme validate`, `gpy config set ui.theme`, `gpy palette use` and `gpy doctor` warn and name the key; before, the segment silently vanished. One language with such a color no longer hides the other language pills.
-- A theme chevron drawn in `fg:prev_bg` now takes the colour of the pill before it in three more places: after a language pill (the last language drawn, not the segment's plain background), and before and after a Git pill drawn without the agent (#307)
-- A theme whose `status` (or `clock`) `format` renders to nothing now hides the segment instead of drawing a blank coloured pill, and the neighbouring pills close up; a `format` that fails still falls back to the plain pill (#308)
-- With `umask 002` and a shared primary group, or `umask 000`, `gpy setup` no longer leaves the data directory group-writable, which made GPY refuse the bundled `hostname` and `username` segments (#309). Re-running it repairs an existing install, and `gpy doctor` no longer suggests a `chmod` that cannot help.
-- Language keys in a theme's `[segments.language]` accept every alias and any letter case, as documented (#310): `js_bg_color`, `golang_symbol` or `Node_style` apply to their language, and in an overlay they replace or `unset` the base's key. The canonical spelling (`node_*`) wins when both are present.
-- `gpy theme rebase` no longer fails with "This is a GPY bug" when a section of the theme has no keys left. (#311)
-- `gpy uninstall` no longer deletes a symlinked startup file's link and leaves the GPY block in the file it points to (#312). The link stays, a file `gpy setup` created behind it is removed, and two startup files that are one file on disk no longer end in a warning and exit 1.
-- Live updates follow two git settings they ignored: a switch to another `core.excludesFile` takes effect without an agent restart, and ignore patterns match without regard to case where `core.ignorecase` is set, so `!Keep.log` re-includes `keep.log` as it does for git (#313).
-- Linked worktree prompts refresh their untracked count when the shared `.git/info/exclude` file changes, including when an editor replaces it. (#314)
-- With the polling watcher (`GPY_WATCH_FORCE_POLL`, WSL drives, network mounts), a directory that stops being ignored gets live updates, and one that becomes ignored is no longer polled (#315). Before, the set of polled directories was fixed when the repository was first watched.
-- Edits to a palette or theme file that is a symlink (dotfiles setups that link single files) always reload: after a save that replaces the target, and after the link is pointed at another file (#316).
-- A linked worktree checked out inside the repository's own `.git` directory (`git worktree add .git/inner`) gets live updates for plain file edits, as any other worktree does (#317). Before, its prompt refreshed only after `git add` or a commit.
-- Language segment: with `detection_mode = "content"`, Objective-C `.m` files are no longer labelled Wolfram, and F# `.fs` files are no longer labelled Forth. An Objective-C header now counts as Objective-C where it was C (#318).
-- `gpy plugin validate <id>` explains a plugin that did not load (#319): an id now also matches the directory name of a broken or dropped plugin listed under "Diagnostics" in `gpy plugin list`, instead of answering that no such plugin was discovered.
-- A plugin that GPY ignores no longer takes another plugin down with it (#320): only a plugin that loads claims its segment names, so a bundled `hostname` stays when a broken user plugin also lists it. A user plugin now also wins a shell-variable-token clash with a bundled one, whatever their ids.
-- `gpy palette import` now says to pass `--name` when a scheme name has no ASCII letters or digits, and the docs describe the file names it derives. (#321)
-- Contributors: the Starship comparison reports name the git the sandbox runs, and no longer leave the CPU blank on arm64 Linux (#325)
-- With `agent.live_updates = false`, or in a repository the agent cannot watch, a new or changed file no longer stays out of the prompt for up to 2 seconds longer than the documented refresh time (#332).
-- A tracked file removed from the index, re-added with `git add -N` and then deleted no longer shows as a merge conflict; it counts as one staged and one unstaged change (#333).
-- Starship import: `[line_break] disabled = true` now gives a one-line prompt (#334).
-- Starship import: a source without a `format` that disables a module GPY draws by default now gets a suggested segment order, which `--apply-layout` writes (#335). Before, the disabled segment stayed in the prompt.
-- `gpy doctor` gives advice that works for an edited startup block that loads an old copy of the scripts: delete the block, then run `gpy setup` (#336).
-- Pressing Ctrl-C while a prompt without an agent is being drawn no longer leaves a slow version tool or git command running (#337).
-- A change to only the refs or index of a submodule that keeps its own `.git` directory, such as `git reset --soft`, now refreshes the superproject's prompt, also when no shell is open in the submodule (#338).
-- When the operating system drops file events and names a directory above your repositories, every watched repository below it now refreshes at once instead of at the next periodic reconcile (#339).
-- A git change repaints only the shells whose own repository changed: a shell in an outer repository no longer repaints for one nested in it, nor the other way round, and CI is asked only about repositories a shell is in (#341).
-- Language segment: where no live watch runs, such as outside git, a language change could take about 60 s to be noticed; the 30 s now count from the last detection (#348). Shells in different directories of one project outside git all get the result of a detection they share.
-- The agent no longer logs a "Broken pipe" warning when `gpy prompt` hangs up without reading the reply to a background refresh (#349).
-- A superproject's prompt also refreshes after a ref-only change in a submodule of a submodule that keeps its own `.git` directory, and in one made with `--separate-git-dir` or checked out as a linked worktree while a shell is open in it (#350).
-- A repository made with `--separate-git-dir` pointing at a directory itself named `.git` now refreshes its prompt after a ref-only change such as `git reset --soft` (#358).
-- A version tool, git command or script that hits its time limit no longer leaves processes it started running (#351). Ctrl-C during `gpy doctor`, `gpy uninstall` or `gpy-agent oneshot` now ends the programs they started too.
-- macOS: `gpy prompt` no longer drops an agent reply that arrived before it began to read (#365). Under load this could leave the git segment out for one prompt, or make a healthy agent look dead and start `gpy-agent start` again.
-- `gpy uninstall` no longer deletes your configuration when it lives in `~/.local/share/gpy` (`XDG_CONFIG_HOME=~/.local/share`) and `--purge-config` was not given (#365).
-- mise: a tool shows its version within a minute of `mise trust` or `mise install`; it used to stay without one for up to `language.cache_ttl_hours` (#365).
-- The git segment no longer keeps an old status in a repository you return to after about a thousand other directories were visited (#365).
-- `agent.enabled = false` holds when another value in `config.toml` is invalid; prompts used to start and supervise the agent again (#365).
-- `gpy setup --shell bash` no longer removes the `gpy` completion of a zsh whose startup file it cannot see, such as one under a `ZDOTDIR` only zsh sets, and the reverse (#365).
-- On network mounts and with `GPY_WATCH_FORCE_POLL`, an edit to a file added with `git add -f` inside an ignored directory updates the prompt (#365).
-- A language's version no longer drops out of the prompt for a moment when its lockfile changes while the version is being read (#365).
-- Bash 4 and later: each prompt is about 2 ms faster, because the hook no longer forks to find `gpy` (#365).
-- The agent runs one `git status`, not two, when you save a file in a subdirectory that git does not track yet, and reads the index once per burst of ignored-file events, not once per file a build writes (#365).
-- The agent no longer grows with every project you visit (#371). It kept the compiled `.gitignore` files of repositories no shell is in any more, and, with `language.detection_mode` set to `content` or `hybrid`, matching state from its language scans.
-- Files such as `index.lock` in a git directory not named `.git` (`--separate-git-dir`, a bare `proj.git`) are no longer taken for repositories (#370).
-- A theme from a plugin or a linked file reloads on edits again after its directory was replaced, on Linux (#369). With polling, a theme that failed to load because of its base theme loads once the base is fixed (#372).
-- `gpy uninstall` works when `gpy-agent` is missing and no agent runs (#372).
-- `gpy plugin install` and `gpy plugin remove` work when `~/.config/gpy/plugins` is on another filesystem (#372).
-- `gpy setup` no longer leaves half of its block in a shell startup file when the disk is full (#372).
-- A script segment with required files no longer stays hidden until the next command when the machine is busy (#372).
-- A repository in which git keeps failing no longer runs git on every prompt, and a shell that starts in a directory the agent refuses asks once, not on every prompt (#372).
-- An idle agent no longer wakes every second when the clock is off, a clock without seconds changes on the minute and not up to a second later, and pruning closed shells no longer holds up its other work (#366, #367).
-- Fish: pressing Enter draws only the transient line, not the whole prompt a second time (#368).
+
+#### Setup and uninstall
+- `gpy setup` no longer tells you to delete a pre-0.9 directory that another shell may still load (#241). `gpy setup --check` now refuses the install locations `gpy setup` refuses, so an upgrade stops before it replaces the binaries (#242).
+- `gpy setup` repairs its startup block when it points at a missing or old data directory, and no longer leaves half a block on a full disk (#270, #372). For an edited block that loads old scripts, `gpy doctor` says to delete it and run `gpy setup` (#336).
+- `gpy setup --shell bash` no longer removes Zsh's `gpy` completion when it cannot see the Zsh startup file, such as under a `ZDOTDIR` only Zsh sets, and the reverse (#365).
+- `gpy uninstall` no longer deletes your config in `~/.local/share/gpy` without `--purge-config`, or a symlinked startup file's link while leaving GPY's block in its target. It also works when `gpy-agent` is missing (#312, #365, #372).
+
+#### Bash and Zsh
+- Bash: Atuin, bash-preexec and VS Code shell integration see every command again, and the duration no longer counts time idle at the prompt; GPY now leaves the `DEBUG` trap to you (#255). A line that is only a subshell, such as `(sleep 2)`, is counted and timed (#244).
+- Bash: a failed command runs your `ERR` trap once (it ran three times), an empty Enter no longer runs it, and Ctrl-C or `! true` no longer closes a `set -e` shell. Zsh: `TRAPZERR` no longer fires for a shell's first command (#257).
+- Bash: fixed errors on Tab completion with `set -u` (#281), in child shells that inherit `PROMPT_COMMAND` (#282) and in POSIX mode (#283). With another tool first in a `PROMPT_COMMAND` array, as with direnv, sourcing `.bashrc` again no longer adds a second GPY hook (#284).
+
+#### Live updates
+- A repository created where a shell already is (`git init`, `git clone <url> .`), or a linked worktree inside `.git`, now gets live updates (#259, #317). On Linux, so does one deleted and recreated at the same path, within about a minute (#261).
+- Config, theme and palette edits reload after the config directory or a file is replaced or symlinked (#262, #316). Palette and plugin theme edits also reload with `git.watch_worktree = false`, a home repository that ignores the config directory, or `GPY_CONFIG_PATH` elsewhere (#260).
+- Theme reloads also work after a plugin or linked theme's directory is replaced on Linux (#369), and when a broken base theme is fixed under polling (#372). Changes to `git.stash_enabled` or `git.max_ahead_behind` apply at once (#289).
+- Edits to tracked files that match an ignore rule refresh at once. Changes to `core.excludesFile`, `core.ignorecase`, shared `info/exclude`, `.gitattributes` and `.gitmodules` take effect. With polling, so do newly ignored or un-ignored directories (#263, #286, #313, #314, #315, #365).
+- Changes in submodules, including nested and `--separate-git-dir` ones, now refresh the outer prompt; [some cases](https://github.com/jpease/gpy/blob/v0.17.0/docs/dev/live-updates.md) need a shell open inside (#245, #249, #338, #350).
+- Ref changes now refresh linked worktrees in reftable repositories (#247) and repositories whose separate git directory is named `.git` (#358). Dropped OS file events refresh repositories at once (#339).
+- Where no live watch runs, such as outside git, language changes are picked up after about 30 seconds (#265, #348), and new or changed files no longer show up to 2 seconds late (#332).
+- A git change repaints only the shells in that repository (#341). Prompts stay correct after the system clock steps back (#303), the current directory is removed (#304) or Ctrl-C interrupts the first prompt after an agent restart (#305).
+
+#### Git segment
+- Counts now match git for renames and `git add -N` files (#248, #333), with `GIT_LITERAL_PATHSPECS=1` (#287), and for stashes in repositories named `worktrees`, submodules and separate git directories (#290). Partial clones keep their status without downloading objects (#288).
+- The segment no longer goes stale after about a thousand other directories (#365). A repository where git keeps failing no longer runs it on every prompt (#372), and `index.lock` in a `--separate-git-dir` or bare repository is not taken for a repository (#370).
+
+#### Language segment
+- Detection: outside git, files alone or a marker in another case are enough (#252). In `content` or `hybrid` mode `.cc`, `.cxx`, `.mjs` and `.cjs` count and Objective-C and F# are labelled correctly (#267, #318). A directory named `next.js` is no longer a source file, and over 1,024 entries hide no marker (#298).
+- Versions: each shell shows its own virtualenv (#246), uv pre-releases show in full (#300), and edits to version files, `mise trust`, `mise install` or a lockfile change no longer leave a version stale or missing (#264, #365).
+- Go shows the toolchain that `go.mod` or `go.work` selects if it is installed; if not, no version shows, so the segment hides unless the theme sets `show_symbol_without_version`. GPY still never downloads one (#266).
+
+#### Themes and layout
+- Segments with nothing to show no longer leave a gap, a blank block or a wrong end cap (#273, #308), and `fg:prev_bg` chevrons take the right color (#307). Theme changes restyle the language segment in projects you visited earlier (#299).
+- A color your palette lacks is now reported by `gpy theme use`, `theme validate`, `config set ui.theme`, `palette use` and `gpy doctor`; it used to hide segments silently (#306). Theme language keys accept every alias and letter case (#310), and similarly named script segments keep their own styles (#302).
+- Commands that edit `config.toml` or themes keep comments, line endings and byte order marks (#268, #285). `theme new`, `save`, `import` and `palette import` refuse names that differ only in case from built-in ones (#269).
+- `gpy theme rebase` handles empty sections (#311), `gpy palette import` asks for `--name` when it cannot derive one (#321), and `theme use --help` now says that `--force` overwrites your values (#354).
+- Starship import keeps disabled modules out, follows `format` for the segment list, order, `username` and `hostname`, gives one line for `[line_break] disabled = true`, draws `[time]` as Starship does, and keeps palette colors named like language modules, such as `rust` (#250, #251, #271, #291, #292, #334, #335).
+
+#### Agent, commands and plugins
+- `gpy stop`, `restart` and `uninstall` work when another shell starts an agent meanwhile (#280). The agent no longer keeps its parent's files, locks and pipes open (#258), its memory no longer grows with every project you visit (#371), and it no longer logs "Broken pipe" when a prompt hangs up early (#349) or runs two log lines together (#192).
+- Time limits and Ctrl-C now also end the processes that GPY started (#337, #351). `agent.enabled = false` holds even when another config value is invalid. On macOS a prompt no longer drops an early agent reply, which could hide the git segment or start a second agent (#365).
+- Plugins: a replaced or edited script takes effect on the next command (#272), a broken plugin no longer disables a working one that uses its segment name (#320), and `gpy plugin validate` explains plugins that did not load (#319).
+- Plugins: `gpy plugin install` and `remove` work across filesystems and no longer undo a concurrent `enable` or `disable` (#301, #372). A segment with required files no longer stays hidden on a busy machine (#372).
 
 ## [0.16.1] - 2026-12-22
 

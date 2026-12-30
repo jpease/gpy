@@ -140,8 +140,8 @@ gpy config set git.timeout_seconds 3
 
 ## Recolor one language
 
-Language colors belong to the theme. Make your own on top of the current one with
-`gpy theme new mytheme`, then add:
+Language colors belong to the theme. Make your own on top of the `default` theme with
+`gpy theme new mytheme` (`--from <name>` builds on another), then add:
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml
@@ -162,28 +162,28 @@ The `default` theme is one already. To use your own separators and colors, start
 
 ```toml
 # ~/.config/gpy/themes/mytheme.toml
-[ui.prompt_open]
-icon = ""
-icon_color = "transparent"
-bg_color = "transparent"
+[ui.prompt_close]
+icon = ""
+icon_color = "match_bg"
+bg_color = "black"
 
 [ui.segment_open]
-icon = ""
+icon = ""
 icon_color = "match_bg"
 bg_color = "transparent"
 
 [ui.segment_close]
-icon = ""
+icon = ""
 icon_color = "match_bg"
 bg_color = "transparent"
 
 [segments.directory]
-format = "[](fg:$bg bg:default)[ $path]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
+format = "([$sep_open](fg:$bg bg:default))[ $path]($style)([$sep_gap]($style))([$sep_close](fg:$bg bg:default))"
 bg_color = "blue"
 text_color = "black"
 ```
 
 `match_bg` gives a separator the color of its segment, so the blocks join up.
 `transparent` means the terminal's own color. Check the result with
-`gpy theme validate mytheme`. [Create a Theme](../dev/create-theme.md) describes every
+`gpy theme validate mytheme` and turn it on with `gpy theme use mytheme`. [Create a Theme](../dev/create-theme.md) describes every
 field.

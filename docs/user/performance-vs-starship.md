@@ -15,18 +15,18 @@ Measured on an M4 Max on 2026-12-30, GPY 0.17 against
   GPY 1.7 to 2.5 times faster on large ones. The large-repository lead comes mostly from
   [git's untracked cache](#why-the-untracked-cache-matters).
 
-Figures published before this run were measured without GPY's bundled `hostname`
-and `username` plugins, which `gpy setup` installs; these include them.
+Figures published earlier were measured without GPY's bundled `hostname` and
+`username` plugins, which `gpy setup` installs.
 
 Absolute numbers depend on the machine. You can [run it yourself](#run-it-yourself).
 
 ## Whole prompt, per shell
 
 The time you wait at each prompt for the clock, last command duration, directory,
-git branch, state and status, drawn through each tool's own shell integration: GPY's `bash/gpy.bash`,
-`zsh/gpy.zsh` and `fish_prompt.fish` with its agent running, against
-`starship init <shell>`. Language detection is off in both. Median
-milliseconds per prompt (min-max of the round medians); lower is better.
+git branch, state and status, drawn through each tool's own shell integration: GPY's
+`bash/gpy.bash`, `zsh/gpy.zsh` and `fish_prompt.fish` with its agent running, against
+`starship init <shell>`. Language detection is off in both. Median milliseconds per
+prompt (min-max of the round medians); lower is better.
 
 `steady` draws every prompt in the repository root; `cd` changes directory
 before each prompt; `edit` modifies a tracked file before every other prompt
@@ -79,8 +79,16 @@ Linux (Debian 13 in Docker Desktop's VM on the same machine, 8 CPUs; Bash
 | medium-kubernetes | Fish | cd | 1.46 [1.44-1.51] | 65.23 [49.68-65.78] |
 | medium-kubernetes | Fish | edit | 1.35 [1.32-1.37] | 64.83 [64.46-65.27] |
 
-Both sets are from 2026-12-30: GPY at commit `0ae55770`, the 0.17.0 candidate
-(its binaries still report 0.16.1), against Starship 1.28.1.
+`prompts.sh` in `benchmarks/compare-starship/` measures these. A sample is one
+fresh shell that loads the integration, draws one prompt, then 20 more; per prompt
+= (median of the 21-prompt samples - median of the 1-prompt samples) / 20, so
+shell start-up and loading the integration cancel out. 6 rounds (plus a warmup) x
+5 samples per configuration, in rotated order. Both tools run in a sandbox: an
+empty `HOME`, the machine's git configuration off, and a private copy of each
+fixture whose index is refreshed once before timing, as your own git commands keep
+it fresh. The Linux numbers come from a VM and carry its overhead; treat them as
+indicative. GPY's bundled `hostname` and `username` plugins are installed, as `gpy
+setup` leaves them, and are not in the benchmarked segment list.
 
 ### How fresh is a GPY prompt?
 
@@ -101,44 +109,13 @@ the clean prompt is back (median / p90 / max of 20 edits):
 
 A prompt drawn inside that window shows the previous state, then repaints.
 
-### Why Linux is faster
-
-Both platforms ran on the same M4 Max (the figures in this section are from
-2026-11-19 and were not re-run). Starting a process and walking a file
-tree both cost several times more on macOS:
-
-| | macOS | Linux VM |
-|---|---:|---:|
-| `/usr/bin/true` | 0.72 ms | 0.16 ms |
-| `gpy --version` | 1.65 ms | 0.40 ms |
-| `git status`, medium-kubernetes, no untracked cache | 145 ms | 37 ms |
-| Starship git-only prompt, same repository | 117 ms | 44 ms |
-
-A GPY prompt is mostly process start-up, so it follows the first two rows;
-Starship on a large repository is mostly the tree walk, so it follows the
-last two.
-
-### Method
-
-Method (`benchmarks/compare-starship/prompts.sh`): a sample is one fresh
-shell that loads the integration, draws one prompt, then 20 more; per prompt
-= (median of the 21-prompt samples - median of the 1-prompt samples) / 20, so
-shell start-up and loading the integration cancel out. 6 rounds (plus a
-warmup) x 5 samples per configuration, in rotated order. Both tools run in a
-sandbox: an empty `HOME`, the machine's git configuration off, and a private
-copy of each fixture whose index is refreshed once before timing, as a
-user's own git commands keep it fresh. The Linux numbers come from a VM and
-carry its overhead; treat them as indicative. GPY has its bundled
-`hostname` and `username` plugins installed, as `gpy setup` leaves them.
-
 ## Git status, one process
 
-Median wall-clock time of one process invocation, in milliseconds. Lower is
-better; a ratio below 1.00 means GPY is faster. "GPY prompt" is `gpy prompt bash`
-run in the repository with the agent off and only the git segment: what your
-shell runs when no agent is reachable. "GPY oneshot" is `gpy-agent oneshot git`,
-the tooling command, kept for comparison with earlier runs. The ratio is
-GPY prompt / Starship.
+This compares what each tool costs when it starts a process and scans git itself,
+which GPY does only when no agent is reachable. Median wall-clock milliseconds;
+lower is better. "GPY prompt" is `gpy prompt bash` with the agent off and only the
+git segment. "GPY oneshot" is `gpy-agent oneshot git`. The ratio is GPY prompt /
+Starship; below 1.00 means GPY is faster.
 
 | Repository (tracked files) | Scenario | GPY prompt | GPY oneshot | Starship | Ratio |
 |---|---|---:|---:|---:|---:|
@@ -152,89 +129,45 @@ GPY prompt / Starship.
 | large-tensorflow (34,570) | dirty | 50.68 | 51.29 | 83.85 | 0.60 |
 
 Each cell is 6 rounds of 100 runs per tool (600 samples), with the order of the
-tools rotating every round. "GPY faster" (or "Starship faster") is only claimed
-when that tool has the lower median in every round, which held in every cell.
-The medium-kubernetes rows come from a second run of that repository: other
-activity on the machine overlapped the first.
+tools rotating every round. In every cell the faster tool had the lower median in
+every round.
 
-[#199](https://github.com/jpease/gpy/issues/199) records the investigation of the
-small-repository gap.
-
-### What changed in Starship 1.28.0
-
-The 2026-11-26 run measured Starship 1.27.0 at about 12 ms on tiny-express; 1.28.0
-takes about 5.3 to 5.7 ms. Timing the release binaries directly (same fixture,
-config and environment) put 1.24 to 1.27 at 8.9 to 9.1 ms and 1.28.0 at 5.95 ms.
-The cause is [starship#7870](https://github.com/starship/starship/pull/7870):
-1.27 ran `git for-each-ref` as a subprocess on every prompt to read ahead/behind
-counts, even with no upstream, which costs about 3 ms on macOS; 1.28 computes
-them in-process with gix. With ahead/behind switched off in the config, 1.27
-measures 6.1 ms, the same as 1.28.
-
-The same release dropped the 3-thread cap on macOS git status. On
-medium-kubernetes that raised Starship's CPU time from about 190 to 510 ms and
-its wall time from about 105 to 119 ms in a direct timing; setting
-`STARSHIP_NUM_THREADS=3` restored 103 ms.
-
-### What was measured
-
-| | |
-|---|---|
-| Date | 2026-12-30 |
-| GPY | commit `0ae55770` (reports 0.16.1), `release-dist` build. macOS: built with Rust 1.101.0, `gpy-agent` sha256 `aca4d5b1…54424`, `gpy` sha256 `46356afd…b041e`. Linux: built in `rust:1.101.0-slim-trixie`, `gpy-agent` sha256 `032b00dd…72e41`, `gpy` sha256 `fc705da8…1fafd` |
-| Starship | 1.28.1, official release binary (macOS sha256 `db49e86b…b23d`) |
-| Machine | Apple M4 Max (12 performance + 4 efficiency cores, 64 GiB), macOS 27.3.1, internal SSD, on AC power. Containers stopped. `fseventsd` was restarted before the run |
-| git | 2.98.0 (one process), 2.54.0 Apple (whole prompt, macOS), 2.47.3 (Linux) |
-| hyperfine | 2.0.0 (macOS), 1.19.0 (Linux) |
-| Fixtures | `expressjs/express` v5.1.0, `redis/redis` 8.0.0, `kubernetes/kubernetes` v1.34.0, `tensorflow/tensorflow` v2.20.0, each pinned to an exact commit ([`repos.lock`](../../benchmarks/compare-starship/repos.lock)) |
-| `core.untrackedCache` | unset in the fixtures (see below) |
-
-The raw report, including per-round medians, p95s, the commands timed and the
-machine-activity record for each block, is what produced this table. Every
-run writes one to `bench-results/compare-starship/<timestamp>/report.md`.
-
-Both tools are asked for the same thing: branch, repository state (rebase,
-merge, ...) and working-tree status. Starship is restricted to
-`$git_branch$git_state$git_status` so it does no language detection or directory
-truncation. Each runs with an empty `HOME` and with the machine's git
-configuration switched off. Before timing, the harness checks that both tools
-report the expected clean or dirty state and aborts if either does not.
-
-- **clean**: the pinned commit, nothing modified.
-- **dirty**: one unstaged edit, one staged edit and one untracked file.
+Both tools report the branch, repository state (rebase, merge, ...) and
+working-tree status. Starship is restricted to `$git_branch$git_state$git_status`,
+so it does no language detection or directory truncation. **clean** is the pinned
+commit with nothing modified; **dirty** adds one unstaged edit, one staged edit
+and one untracked file.
 
 ### Why the untracked cache matters
 
 The GPY agent adds git's untracked cache (`core.untrackedCache`) to a
 repository's index where you have not set it either way, and your own git
 commands can add it too. Starship never uses it. That is most of GPY's lead on
-large repositories, so the results depend on this setting:
+large repositories:
 
 | Fixture setting | What happens | medium-kubernetes (GPY / Starship) |
 |---|---|---|
-| unset (the default here, and typical) | the fixture primes the cache, as your own git commands would; GPY's one-shot path does not add it, the agent does | 51.2 / 129.5 ms |
+| unset (the default here, and typical) | the harness fills the cache first, as your own git commands would; `gpy prompt` without the agent does not add it, the agent does | 51.2 / 129.5 ms |
 | `true`, for both tools | same | 51.1 / 129.7 ms |
-| `false` | GPY respects it and loses its fast path | 141.1 / 129.7 ms |
+| `false` | GPY respects it and runs without the cache | 141.1 / 129.7 ms |
 
-If you have set `core.untrackedCache = false` yourself, GPY honours that, as
-git and other tools do, and large repositories take about 2.8 times longer. The
-benchmark can measure all three; see the options below.
+If you have set `core.untrackedCache = false` yourself, GPY honours that, and
+large repositories take about 2.8 times longer.
 
-### What this does not show
+## What was measured
 
-- **It is not the latency you see at your prompt.** That is the
-  [whole-prompt table](#whole-prompt-per-shell) above: in a shell, GPY answers
-  from a long-running agent. This benchmark times `gpy prompt` with the agent
-  off, the no-agent fallback that, like Starship, starts a new process for every
-  call and scans git in it, plus `gpy-agent oneshot git`. It is the
-  like-for-like process comparison.
-- Powerlevel10k and other prompts, which use a different architecture.
-- A fixed point in time. The versions above are the ones this run measured; the
-  harness's default pins move with later releases, so name those versions to
-  repeat it.
+| | |
+|---|---|
+| Date | 2026-12-30 |
+| GPY | 0.17.0 pre-release build (commit `0ae55770`; the binaries report 0.16.1), `release-dist` profile. macOS: built with Rust 1.101.0. Linux: built in `rust:1.101.0-slim-trixie` |
+| Starship | 1.28.1, official release binary |
+| Machine | Apple M4 Max (12 performance + 4 efficiency cores, 64 GiB), macOS 27.3.1, internal SSD, on AC power, containers stopped |
+| git | 2.98.0 (one process), 2.54.0 Apple (whole prompt, macOS), 2.47.3 (Linux) |
+| hyperfine | 2.0.0 (macOS), 1.19.0 (Linux) |
+| Fixtures | `expressjs/express` v5.1.0, `redis/redis` 8.0.0, `kubernetes/kubernetes` v1.34.0, `tensorflow/tensorflow` v2.20.0, each pinned to an exact commit ([`repos.lock`](../../benchmarks/compare-starship/repos.lock)) |
+| `core.untrackedCache` | unset in the fixtures (see above) |
 
-Absolute numbers depend on the machine. Treat the ratios as the result and the
-milliseconds as context.
+Powerlevel10k and other prompts with a different architecture were not measured.
 
 ## Run it yourself
 
@@ -250,7 +183,10 @@ just bench-compare
 That downloads the pinned GPY and Starship releases (checking each against its
 published SHA-256), fetches the four fixture repositories (about 900 MB in
 total, once, cached in `~/.cache/gpy-bench`), and runs everything. A
-full run takes about 10 to 45 minutes depending on how busy the machine is.
+full run takes about 10 to 45 minutes depending on how busy the machine is. The
+pins move with later releases, so name the versions above to repeat these
+figures. Every run writes a report with per-round medians to
+`bench-results/compare-starship/<timestamp>/report.md`.
 
 Close other work first and stay on AC power. The harness watches system-wide CPU
 use for the whole run, subtracts what the benchmark itself uses, re-runs any
@@ -260,10 +196,11 @@ not get a quiet window. Do not touch the machine while it runs.
 Useful variations:
 
 ```sh
-# The Starship on your PATH, or the newest releases of both
+# The Starship on your PATH
 ./benchmarks/compare-starship/run.sh --starship system
 # Your installed GPY (an existing gpy-agent binary) against the pinned Starship
 ./benchmarks/compare-starship/run.sh --gpy "$(command -v gpy-agent)"
+# The newest releases of both
 ./benchmarks/compare-starship/run.sh --gpy latest --starship latest
 
 # One repository, a quick check of the setup
@@ -276,9 +213,9 @@ Useful variations:
 
 Compare release binaries, not a local `cargo build --release`: local release
 builds keep symbols, while shipped binaries use the stripped `release-dist`
-profile. Reading the report, the full method, every option and the fairness rules
-are in [`benchmarks/compare-starship/README.md`](../../benchmarks/compare-starship/README.md).
-If you share a result, include the report's machine and version lines with it.
+profile. [`benchmarks/compare-starship/README.md`](../../benchmarks/compare-starship/README.md)
+has the method, options, fairness rules and how to read the report. If you share
+a result, include the report's machine and version lines with it.
 
 The whole-prompt comparison needs a `gpy` and `gpy-agent` build, the fixtures
 above and the shells you name:

@@ -2,7 +2,15 @@
 
 # Theme Customization
 
-A theme sets the prompt's layout, icons and separators. A palette sets its colors. Browse them all in the [gallery](gallery.md), then switch with one command.
+Browse themes and palettes in the [gallery](gallery.md), then switch with one command.
+
+## Terms
+
+- A **theme** is the prompt's structure: segment icons, separators and format templates (`~/.config/gpy/themes/<name>.toml`). `ui.theme` in `config.toml` is the file name without `.toml`.
+- A **palette** is the set of named colors a theme uses (`~/.config/gpy/palettes/<name>.toml`). `ui.palette` is the file name without `.toml`.
+- A **segment** is one piece of the prompt. The agent draws `clock`, `directory`, `duration`, `git`, `language` and `status`; `hostname` and `username` are bundled plugins, and you can add more. The prompt character is styled by `[segments.character]`.
+- An **overlay** is a theme file that starts with `extends = "<base>"` and sets only the keys it changes.
+- **Starship** names three things in GPY: the built-in `starship` theme, the built-in `starship` palette, and the importer (`gpy theme import`) that converts a Starship configuration file.
 
 ## Quick swaps via CLI
 
@@ -40,10 +48,10 @@ gpy theme use starship --force
 
 | You want | Use |
 |---|---|
-| Different colors, same layout | [A palette](#palettes-as-the-color-layer) |
+| Different colors, same layout | [A palette](#color-values) |
 | A built-in look, complete | [`gpy theme use <name> --force`](#apply-a-themes-recommended-settings) |
 | A few changes to an existing theme | [An overlay](#recommended-an-overlay) |
-| Your Starship prompt | [`gpy theme import`](#already-using-starship) |
+| Your Starship prompt | [`gpy theme import`](migrating-from-starship.md) |
 | A theme that GPY upgrades never change | [A full copy](#your-copy-of-a-builtin-theme-after-an-upgrade) |
 
 When several themes share a name, yours in `~/.config/gpy/themes/` wins, then a plugin's, then the built-in one.
@@ -110,7 +118,7 @@ bg_color = "#1d3557"
 text_color = "#f1faee"
 ```
 
-[Color values](#what-a-palette-actually-does) lists what a color key accepts.
+[Color values](#color-values) lists what a color key accepts.
 
 #### Change the prompt symbol
 
@@ -146,7 +154,7 @@ Icons set in a theme (`[segments.git]` `*_icon`, `[segments.language]` `<lang>_s
 
 #### Change the separators
 
-Separators are theme keys: `[ui.segment_open]` and `[ui.segment_close]`, or a segment's own `format`. `config.toml` has no `ui.delimiter_style` or `ui.delimiters` key. See [Build a powerline-style prompt](configuration-examples.md#build-a-powerline-style-prompt) for a worked example.
+Separators are theme keys: `[ui.segment_open]` and `[ui.segment_close]`, or a segment's own `format`. See [Build a powerline-style prompt](configuration-examples.md#build-a-powerline-style-prompt) for a worked example.
 
 ## Format templates
 
@@ -172,7 +180,7 @@ Without a `format` for `status`, or when it fails to render, the shell draws a p
 
 ### Style `hostname` and `username`
 
-These two are bundled script plugins. They have no `format` or `user_format` key; style their pills with colors and icons:
+These two are bundled script plugins. Style their pills with colors and icons:
 
 ```toml
 [segments.hostname]
@@ -217,13 +225,7 @@ Formats and style strings may not contain terminal control characters such as ES
 - A control character in `staged_icon`, `unstaged_icon`, `untracked_icon`, `conflicts_icon` or `stash_icon` of `[segments.git]`. It is removed when the segment is drawn.
 - An `unset` entry that names a key the base lacks, or `unset` in a file without `extends`.
 
-## Other ways
-
-### Palettes as the color layer
-
-A palette recolors the prompt without touching its layout or format templates.
-
-#### What a palette actually does
+## Color values
 
 A theme's color keys (`bg_color`, `text_color`, `clean_bg_color` and so on) accept:
 
@@ -240,44 +242,9 @@ Every ANSI spelling works: `magenta` or `purple`; `bright_cyan`, `bright-cyan` o
 
 GPY stores each color in one spelling (`bright-magenta` becomes `brmagenta`), so every shell and the agent read the same value.
 
-The `default` theme uses names throughout, so a new palette recolors all of it. See [Apply a color palette to a theme](configuration-examples.md#apply-a-color-palette-to-a-theme) for the `config.toml` form.
+A palette changes what the names mean, without touching layout or format templates. The `default` theme uses names throughout, so a new palette recolors all of it. See [Color Palettes](palettes.md) for the built-in palettes, your own and base16/base24 import, and [Migrating from Starship](migrating-from-starship.md) to convert a `starship.toml`.
 
-#### Built-in palettes
-
-`default`, `starship`, `nord`, `gruvbox-dark-medium`, `catppuccin-latte`, `catppuccin-mocha`, `catppuccin-macchiato` and `catppuccin-frappe`. The [gallery](gallery.md) shows each one. [Color Palettes](palettes.md) describes the color names and the file format for your own.
-
-#### Validating a palette
-
-```bash
-gpy palette validate               # the active palette
-gpy palette validate nord          # a palette by name
-gpy palette validate ~/.config/gpy/palettes/mine.toml   # a file
-```
-
-#### Importing a base16/base24 scheme
-
-Any [tinted-theming](https://github.com/tinted-theming) scheme file becomes a palette:
-
-```bash
-gpy palette import ~/Downloads/gruvbox-dark-hard.yaml --name gruvbox-hard
-gpy palette use gruvbox-hard
-```
-
-The palette is written to `~/.config/gpy/palettes/<name>.toml`. [Importing a scheme](palettes.md#importing-a-scheme) covers the accepted file layouts, the default name and `--force`.
-
-### Already using Starship?
-
-`gpy theme import` converts a `starship.toml` into a matching theme and palette:
-
-```bash
-gpy theme import ~/.config/starship.toml --name my-prompt --apply-layout
-gpy palette use my-prompt
-gpy theme use my-prompt
-```
-
-[Migrating from Starship](migrating-from-starship.md) walks through the move. [Starship Importer](../dev/starship-import.md) lists the flags and how each module is translated.
-
-### Your copy of a builtin theme after an upgrade
+## Your copy of a builtin theme after an upgrade
 
 If a theme named `default`, `text` or `starship` stops loading or misses fixes after an upgrade, you may have a full copy of it in `~/.config/gpy/themes/`. A full file (one without `extends`) replaces the built-in theme of the same name and keeps its old keys. GPY 0.14 and earlier wrote such copies.
 
@@ -328,14 +295,6 @@ The default is what a full theme gets when it leaves the key out. An overlay get
 A glyph table such as `[ui.segment_open]` holds `icon` (required), `icon_color` (default `"white"`) and `bg_color` (default `"transparent"`).
 
 `[ui.recommended]` accepts `enabled_segments`, `language_detection`, `palette` and a `directory` table with `display`, `truncation_length`, `truncation_symbol` and `truncate_to_repo`.
-
-## Terms
-
-- A **theme** is the prompt's structure: segment icons, separators and format templates (`~/.config/gpy/themes/<name>.toml`). `ui.theme` in `config.toml` is the file name without `.toml`.
-- A **palette** is the set of named colors a theme uses (`~/.config/gpy/palettes/<name>.toml`). `ui.palette` is the file name without `.toml`.
-- A **segment** is one piece of the prompt. The agent draws `clock`, `directory`, `duration`, `git`, `language` and `status`; `hostname` and `username` are bundled plugins, and you can add more. The prompt character is styled by `[segments.character]`.
-- An **overlay** is a theme file that starts with `extends = "<base>"` and sets only the keys it changes.
-- **Starship** names three things in GPY: the built-in `starship` theme, the built-in `starship` palette, and the importer (`gpy theme import`) that converts a Starship configuration file.
 
 ## Going further
 
