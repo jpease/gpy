@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-30
+
+### Security
+- Entering a directory could run a program it shipped. With mise installed, the language version probe used `mise exec`, which trusts the directory's config by itself and then runs what it names; a relative `PATH` entry did the same without mise. GPY may have left directories you visited trusted: review them with `mise trust --show` there, or remove entries under `~/.local/state/mise/trusted-configs`. A config you have not trusted now shows the version found without mise; run `mise trust` to use it.
+
 ### Fixed
 - The CI icon catches up sooner: after a push from a branch with no upstream, after late-starting checks, and after a re-run, when it could show the old result for 5 minutes.
 - The `default` theme puts a space after the CI icon, so a terminal no longer shrinks a Nerd Font icon to fit against the end cap.
@@ -1427,6 +1432,7 @@ repository was public; their notes are not carried over.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
 [Unreleased]: https://github.com/jpease/gpy/compare/v0.17.0...HEAD
+[0.17.1]: https://github.com/jpease/gpy/releases/tag/v0.17.1
 [0.17.0]: https://github.com/jpease/gpy/releases/tag/v0.17.0
 [0.16.1]: https://github.com/jpease/gpy/releases/tag/v0.16.1
 [0.16.0]: https://github.com/jpease/gpy/releases/tag/v0.16.0

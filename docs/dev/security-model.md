@@ -204,8 +204,20 @@ The agent's one repository write and the watcher's probe files
     only and gets a `PATH` without the relative ones.
   - The server learns which repository and commit you have checked out, and
     how often it is asked, as it would from running the client yourself.
-- Language version probes run the repository-selected toolchain shim
-  (`rustup`, `mise`, `go`, and so on), which can execute repo-chosen code.
+- Language version probes run in the repository directory, so a toolchain
+  shim (`rustup`, `go`, and so on) picks what the repository selects. They
+  never run a program the repository ships
+  (`gpy-agent/src/language/probe_env.rs`):
+  - Programs are found on absolute `PATH` entries only.
+  - mise is asked for its environment (`mise env --json`) and never to run
+    anything; `mise exec` would trust the directory's config by itself. mise
+    gets an allowlist of variables and `MISE_YES=0`, so no `CI`-style variable
+    or setting makes it trust one. A directory whose config mise does not
+    trust is probed without mise; `mise trust` there is your decision.
+  - Of mise's answer only `PATH`, `RUSTUP_TOOLCHAIN` (a name, not a path),
+    `RUSTUP_HOME` and `CARGO_HOME` are used, and nothing that lies inside the
+    project.
+
   The probe child gets `RUSTUP_AUTO_INSTALL=0`, `GOPROXY=off`,
   `GONOPROXY=none`, `MISE_AUTO_INSTALL=0`, `MISE_EXEC_AUTO_INSTALL=0` and
   `MISE_NOT_FOUND_AUTO_INSTALL=0`, so a repository cannot trigger a toolchain

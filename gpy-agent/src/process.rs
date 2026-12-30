@@ -1,5 +1,6 @@
 //! Spawn-and-wait with a hard timeout and process-group termination.
 
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -12,6 +13,32 @@ const TIMEOUT_KILL_GRACE: Duration = Duration::from_millis(250);
 /// How often a timed-out group is checked once its leader has exited.
 #[cfg(unix)]
 const GROUP_POLL: Duration = Duration::from_millis(5);
+
+/// The program `name` in the first of `dirs` that holds it, so that a caller
+/// searching absolute entries only never runs one from its working directory.
+pub(crate) fn find_program(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| {
+            let mut candidate = dir.join(name).into_os_string();
+            candidate.push(std::env::consts::EXE_SUFFIX);
+            PathBuf::from(candidate)
+        })
+        .find(|candidate| is_executable(candidate))
+}
+
+/// Whether `path` is a file this user could run.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
 
 /// Why a timed-waited child process didn't produce output.
 #[derive(Debug)]

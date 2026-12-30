@@ -76,7 +76,7 @@ fn test_oneshot_lang_relative_cwd_matches_absolute_cwd() {
 /// A `go` that picks a toolchain as Go does: it runs the one the module
 /// names when that is installed (a file `installed` stands for it), and
 /// otherwise downloads it, which its environment must forbid. A `mise` that
-/// runs the command it is given. `$0`'s directory records any download.
+/// answers with the environment it was given. `$0`'s directory records any download.
 #[cfg(unix)]
 fn write_toolchain_stubs(dir: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -88,7 +88,7 @@ fn write_toolchain_stubs(dir: &std::path::Path) {
 : > "${0%/*}/downloaded"
 echo "go version go1.99.0 stub/stub"
 "#;
-    let mise = "#!/bin/sh\n: > \"${0%/*}/mise-ran\"\nshift 2\nexec \"$@\"\n";
+    let mise = "#!/bin/sh\n: > \"${0%/*}/mise-ran\"\necho \"{\\\"PATH\\\":\\\"$PATH\\\"}\"\n";
     fs::create_dir_all(dir).expect("create stub dir");
     for (name, script) in [("go", go), ("mise", mise)] {
         let path = dir.join(name);
@@ -147,5 +147,71 @@ fn go_probe_follows_the_selected_toolchain_but_never_downloads_it() {
     assert!(
         !stubs.join("downloaded").exists(),
         "a probe could have downloaded a toolchain"
+    );
+}
+
+/// Nothing a directory ships runs just because it was entered: not through a
+/// relative `PATH` entry, not through a directory mise adds to `PATH`, and
+/// mise is only ever asked for its environment, without the CI variables that
+/// would make it trust the directory's config.
+#[test]
+#[cfg(unix)]
+fn version_probes_never_run_repository_programs() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = CliTestEnv::new().expect("create CLI test env");
+    let stubs = env.root().join("stubs");
+    let project = env.root().join("project");
+    let planted = env.root().join("planted-ran");
+    let mise = "#!/bin/sh
+[ \"$*\" = 'env --json' ] || : > \"${0%/*}/misused\"
+[ -z \"${CI+x}${GITHUB_ACTIONS+x}\" ] && [ \"$MISE_YES\" = 0 ] || : > \"${0%/*}/leaked\"
+echo \"{\\\"PATH\\\":\\\"$PWD/shipped:${0%/*}:/usr/bin:/bin\\\"}\"
+";
+    let shipped = format!("#!/bin/sh\n: > '{}'\necho v9.9.9\n", planted.display());
+    for (path, script) in [
+        (stubs.join("mise"), mise),
+        (stubs.join("node"), "#!/bin/sh\necho v1.0.0\n"),
+        (project.join("shipped/node"), shipped.as_str()),
+    ] {
+        fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
+        fs::write(&path, script).expect("write stub");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    }
+    fs::write(project.join("index.js"), "1\n").expect("write source");
+
+    let path = format!("shipped:{}:/usr/bin:/bin", stubs.display());
+    for pinned in [false, true] {
+        if pinned {
+            fs::write(project.join(".tool-versions"), "node 1\n").expect("write pin");
+        }
+        let output = env
+            .run_gpy_agent_with_env(
+                &["oneshot", "lang", "--cwd", &project.to_string_lossy()],
+                &[
+                    ("PATH", path.as_str()),
+                    ("CI", "true"),
+                    ("GITHUB_ACTIONS", "true"),
+                ],
+            )
+            .expect("run oneshot lang");
+        output.assert_success("oneshot lang");
+
+        let json: serde_json::Value = serde_json::from_str(&output.stdout).expect("oneshot JSON");
+        assert_eq!(
+            json.pointer("/languages/0/version")
+                .and_then(serde_json::Value::as_str),
+            Some("1.0.0"),
+            "pinned: {pinned}: {json}"
+        );
+    }
+    assert!(!planted.exists(), "a probe ran a program the project ships");
+    assert!(
+        !stubs.join("misused").exists(),
+        "mise was asked to run something"
+    );
+    assert!(
+        !stubs.join("leaked").exists(),
+        "mise could trust the config"
     );
 }
