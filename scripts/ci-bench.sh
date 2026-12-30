@@ -702,8 +702,7 @@ g_config() {
 # repaint calls only the function part of it); a `show-` prefix prints each
 # prompt followed by a @@P@@ line.
 # A script's lines expand no PS0 and run no PROMPT_COMMAND, so each simulated
-# command calls __gb_command: it expands PS0 as a real line would (Bash 4.4+),
-# else arms the DEBUG trap. The trap sees only top-level commands, so the Bash
+# command calls __gb_command: it expands PS0 as a real line would. The Bash
 # body is unrolled: one line, one command, per prompt (body-ITERS.bash; ITERS
 # is 0, the preflight's or G_ITERS).
 g_write_bodies() {
@@ -714,22 +713,10 @@ g_write_bodies() {
     'source "$1/bash/gpy.bash" || exit 1' \
     'show=""' \
     '[[ $4 == show-* ]] && show=1' \
-    'if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then' \
-    '    eval '\''__gb_draw() { if [[ -n $show ]]; then printf "%s\n@@P@@\n" "${PS1@P}"; else : "${PS1@P}"; fi; }'\''' \
-    'else' \
-    '    __gb_draw() { [[ -z $show ]] || printf "%s\n@@P@@\n" "$PS1"; }' \
-    'fi' \
+    '__gb_draw() { if [[ -n $show ]]; then printf "%s\n@@P@@\n" "${PS1@P}"; else : "${PS1@P}"; fi; }' \
     '__gpy_precmd' \
     '__gb_draw' \
-    'if [[ -n $__gpy_ps0 ]]; then' \
-    '    eval '\''__gb_command() { : "${PS0@P}"; }'\''' \
-    'else' \
-    '    __gb_command() { __gpy_arm; }' \
-    '    # As the first interactive prompt does: install the DEBUG trap that' \
-    '    # counts commands.' \
-    '    __gpy_dbg_seen=""' \
-    '    __gpy_install_debug_trap' \
-    'fi' >"$G_DIR/body-head.bash"
+    '__gb_command() { : "${PS0@P}"; }' >"$G_DIR/body-head.bash"
   for n in 0 "$G_PREFLIGHT_ITERS" "$G_ITERS"; do
     {
       cat "$G_DIR/body-head.bash"
@@ -806,9 +793,8 @@ g_command() {
   [[ "$variant" == idle ]] && mode=idle
   [[ "$variant" == idle ]] && variant=g
   case "$shell" in
-    bash | bash3)
+    bash)
       exe="$G_BASH"
-      [[ "$shell" == bash3 ]] && exe="$G_BASH3"
       flags=(--noprofile --norc) body="$G_DIR/body-$iters.bash"
       ;;
     zsh) exe="$(command -v zsh)" flags=(-f) body="$G_DIR/body.zsh" ;;
@@ -955,21 +941,6 @@ g_judge() {
   fi
 }
 
-# Bash < 4.4 (the oldest Bash the wrapper supports): GPY_BENCH_BASH3, else
-# /bin/bash when it is one (macOS 3.2). Empty when none.
-find_bench_bash3() {
-  local c
-  for c in "${GPY_BENCH_BASH3:-}" /bin/bash; do
-    [[ -n "$c" && -x "$c" ]] || continue
-    # shellcheck disable=SC2016
-    if "$c" -c '(( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))' 2>/dev/null; then
-      printf '%s\n' "$c"
-      return 0
-    fi
-  done
-  return 1
-}
-
 scenario_script_segments() {
   bench_info "Scenario: script segments (rounds ${G_ROUNDS}+1 warmup, ${G_PER_ROUND} samples, ${G_ITERS} prompts)"
   if [[ -n "$G_DELAY" && ! "$G_DELAY" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
@@ -978,15 +949,9 @@ scenario_script_segments() {
   fi
   [[ -n "$G_DELAY" ]] && bench_warn "script segments: bench-cwd sleeps ${G_DELAY}s per run (GPY_BENCH_G_DELAY canary check)"
   G_BASH="$(find_bench_bash)"
-  G_BASH3="$(find_bench_bash3)"
   local -a shells=() configs=() variants=(base hit g expiry scan)
   local s v cfg
   if [[ -n "$G_BASH" ]]; then shells+=(bash); fi
-  if [[ -n "$G_BASH3" ]]; then
-    shells+=(bash3)
-  else
-    bench_info "script segments: no Bash < 4.4 here; the wrapper on Bash 3.2-4.3 is not measured"
-  fi
   command -v zsh >/dev/null 2>&1 && shells+=(zsh)
   command -v fish >/dev/null 2>&1 && shells+=(fish)
   for s in bash zsh fish; do
@@ -1044,7 +1009,7 @@ scenario_script_segments() {
       scan) budget="$BUDGET_G_SCAN" key=script_segment_scan ;;
       *)
         case "$s" in
-          bash | bash3) budget="$BUDGET_G_BASH" key=script_segments_bash ;;
+          bash) budget="$BUDGET_G_BASH" key=script_segments_bash ;;
           zsh) budget="$BUDGET_G_ZSH" key=script_segments_zsh ;;
           fish) budget="$BUDGET_G_FISH" key=script_segments_fish ;;
         esac

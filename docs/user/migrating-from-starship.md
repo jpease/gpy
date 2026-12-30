@@ -145,7 +145,7 @@ Bash shows the same segments and themes as Fish and Zsh, with three differences:
 
 - An idle prompt does not repaint. It shows changes at the next prompt.
 - There is no transient prompt, so earlier prompts stay whole in the scrollback.
-- Duration precision depends on the Bash version: milliseconds on Bash 5, whole seconds on Bash 4 with the macOS or BSD `date`, and no duration segment on Bash 3.
+- Bash 4.4 or later is required. Duration precision depends on the version: milliseconds on Bash 5, whole seconds on Bash 4.4 with the macOS or BSD `date`.
 
 [Bash Limitations](bash-limitations.md) has the details.
 

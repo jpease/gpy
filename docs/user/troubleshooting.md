@@ -95,8 +95,9 @@ directory; `gpy restart` replaces it.
   (default 500).
 - **Always:** check that `gpy config get ui.enabled_segments` lists it. `gpy enable
   <segment>` adds it.
-- **Duration, in Bash 3.2:** that version cannot time commands. See
-  [Bash](bash-limitations.md#command-duration).
+- **Nothing at all, in Bash older than 4.4:** GPY says so when the shell starts
+  and leaves your prompt alone. See
+  [Bash](bash-limitations.md#macos-ships-an-older-bash).
 - **`username` or `hostname`:** they appear only over SSH, or for `username` also
   as root or under sudo. Set `plugin.hostname.show_always` or
   `plugin.username.show_always` to `true` to always see them. If `gpy doctor`

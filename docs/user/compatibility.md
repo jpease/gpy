@@ -18,7 +18,7 @@ What CI runs is listed under
 |---|---|---|
 | Fish | 3.6 or later | CI runs Fish 4. The transient prompt needs 4.2. |
 | Zsh | 5.8 or later | CI runs 5.9; 5.8 itself is untested. |
-| Bash | 3.2 or later | 5.0 or later recommended. CI runs Bash 5, plus a few tests on the 3.2 that ships with macOS. |
+| Bash | 4.4 or later | 5.0 or later recommended. CI runs Bash 5. macOS ships 3.2, which is [too old](bash-limitations.md#macos-ships-an-older-bash). |
 
 ### Shell feature matrix
 

@@ -30,7 +30,7 @@ GPY is a **two-process system** for fast, live-updating shell prompts across Fis
 ### The Shell, `gpy prompt` and the Agent
 
 **Shell wrappers** (`bash/gpy.bash`, `zsh/gpy.zsh`, `fish/conf.d/gpy_init.fish` with `fish/functions/fish_prompt.fish`; a few hundred lines in all):
-- Time each command and count commands (Bash 4.4+: an expansion in `PS0`, which Bash evaluates once per command line, so the user's `DEBUG` trap is never touched; older Bash: a `DEBUG` trap armed from `PROMPT_COMMAND`; Zsh: `preexec`/`precmd`; Fish: `fish_postexec` and `$CMD_DURATION`)
+- Time each command and count commands (Bash: an expansion in `PS0`, which Bash evaluates once per command line, so the user's `DEBUG` trap is never touched; Zsh: `preexec`/`precmd`; Fish: `fish_postexec` and `$CMD_DURATION`)
 - Call `gpy prompt <shell> --status N --pid $$ --cmd COUNT [--duration-ms MS] --shell-version V` and assign its output (`PS1`, `PROMPT`, or print it from `fish_prompt`)
 - Repaint on the agent's SIGURG (Zsh: `TRAPURG` + `zle reset-prompt`; Fish: a variable handler running `commandline -f force-repaint`; Bash cannot repaint an idle prompt)
 - Swap in the transient line on Enter (Zsh `zle-line-finish`; Fish 4.2+ `fish_prompt --final-rendering`)
@@ -121,7 +121,7 @@ Every data request names a `format` (`Format` in `gpy-agent/src/formatter/mod.rs
 |-------|------|-----|------|
 | Shell options touched | `shopt -s promptvars` on every prompt | `setopt prompt_subst prompt_percent` at load; hook functions use `emulate -L zsh`; `prompt_bang` left as the user set it | None |
 | Interactive guard | None: sourcing `gpy.bash` loads it | None: sourcing `gpy.zsh` loads it | `conf.d/gpy_init.fish` returns unless `status is-interactive` |
-| Duration | `EPOCHREALTIME` (Bash 5+); GNU `date +%s%N` (Bash 4); whole seconds (`$SECONDS`); none on Bash 3.2 | `EPOCHREALTIME` | `$CMD_DURATION` |
+| Duration | `EPOCHREALTIME` (Bash 5+); on 4.4, GNU `date +%s%N`, else whole seconds (`$SECONDS`) | `EPOCHREALTIME` | `$CMD_DURATION` |
 | Idle repaint | None: readline cannot redraw an idle prompt; the next prompt shows fresh data | `TRAPURG` → re-run `gpy prompt`, `zle reset-prompt`; a ring during `precmd` repaints from `zle-line-init` | SIGURG handler bumps `$__gpy_repaint_trigger`; a variable handler runs `commandline -f force-repaint` |
 | Transient line | None | `zle-line-finish` swaps it in | `fish_prompt --final-rendering` (Fish 4.2+) |
 | Script segments | The embedded runner in one Bash 4+ child from `PATH` (else `/bin/bash`); only exported variables reach a script | Same | Same |

@@ -2,12 +2,12 @@
 # tests/bash/duration_date_probe.test.bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Bash 4 lacks EPOCHREALTIME; `date +%s%N` only works on GNU date (BSD prints
+# Bash 4.4 lacks EPOCHREALTIME; `date +%s%N` only works on GNU date (BSD prints
 # a literal `N`), so gpy.bash picks its duration clock by probing `date` once
-# at source time (here through a PATH shim). Bash 5 uses EPOCHREALTIME and
-# Bash 3 measures nothing. Every clock yields sane milliseconds.
+# at source time (here through a PATH shim). Bash 5 uses EPOCHREALTIME. Every
+# clock yields sane milliseconds.
 #
-# The Bash 4 probe needs a Bash 4: set GPY_TEST_BASH4 to one (or put `bash4`
+# The 4.4 probe needs a Bash 4.4: set GPY_TEST_BASH4 to one (or put `bash4`
 # on PATH); without it that part only prints a note.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,13 +56,9 @@ bash_major() {
     "$1" -c 'printf "%s" "${BASH_VERSINFO[0]}"'
 }
 
-for b in /bin/bash "$BASH"; do
-    case "$(bash_major "$b")" in
-        3) check "Bash 3 ($b) measures nothing" none "$(clock_with "$b" "$SANDBOX/gnu")" ;;
-        4) ;;
-        *) check "Bash 5+ ($b) uses EPOCHREALTIME whatever date does" epochrealtime "$(clock_with "$b" "$SANDBOX/bsd")" ;;
-    esac
-done
+if (($(bash_major "$BASH") >= 5)); then
+    check "Bash 5+ ($BASH) uses EPOCHREALTIME whatever date does" epochrealtime "$(clock_with "$BASH" "$SANDBOX/bsd")"
+fi
 
 bash4="${GPY_TEST_BASH4:-$(command -v bash4 2>/dev/null)}"
 if [[ -n "$bash4" && "$(bash_major "$bash4")" == 4 ]]; then
@@ -70,7 +66,7 @@ if [[ -n "$bash4" && "$(bash_major "$bash4")" == 4 ]]; then
     check "Bash 4 with GNU date keeps nanosecond timing" date "$(clock_with "$bash4" "$SANDBOX/gnu")"
 else
     # Not a skip: no CI image ships a Bash 4, and the rest still ran.
-    echo "NOTE: no Bash 4 (GPY_TEST_BASH4 or bash4 on PATH): the date probe is not exercised"
+    echo "NOTE: no Bash 4.4 (GPY_TEST_BASH4 or bash4 on PATH): the date probe is not exercised"
 fi
 
 # shellcheck source=bash/gpy.bash
@@ -85,6 +81,5 @@ elapsed() {
 
 check "whole-second clock: a 2 s command is 2000 ms" 2000 "$(elapsed seconds 1000 1002)"
 check "date clock: nanoseconds become milliseconds" 1500 "$(elapsed date 1000000000000000000 1000000001500000000)"
-check "no clock measures nothing" rejected "$(elapsed none 1 2)"
 
 test_finish "date probe duration"
