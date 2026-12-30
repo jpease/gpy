@@ -14,8 +14,8 @@ Each script plugin consists of:
 - `bin/<script>.sh`: POSIX `sh` executable script rendering segment output
 
 Reference implementations are available in [`docs/dev/examples/plugins/`](examples/plugins/):
-- `k8s-context`: Demonstrates environment inspection (`KUBECONFIG`) and typed settings
-- `hostname-example` and `username-example`: Session-scoped segments with variant styling
+- `k8s-context`: Demonstrates environment inspection (`KUBECONFIG`)
+- `hostname-example` and `username-example`: Session-scoped segments with variant styling; `hostname-example` has a typed setting
 
 ## Scaffolding a New Plugin
 
@@ -100,9 +100,9 @@ See [Output protocol](plugins.md#output-protocol) for formatting and sanitizatio
 
 ## Installation and Trust Checks
 
-Script segments run under strict ownership and permissions requirements to ensure security:
-- The script and every parent directory up to the plugin root must be owned by you or root.
-- No directory or file in the path may be group- or world-writable.
+GPY runs a script only if:
+- the script and every parent directory up to the plugin root are owned by you or root, and
+- no directory or file in the path is group- or world-writable.
 
 See [Trust](plugins.md#trust) for the full trust model.
 

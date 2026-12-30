@@ -15,15 +15,38 @@ anything skipped.
 | CLI lifecycle and surface | `gpy start/stop/restart/status` and `gpy doctor` against a live and a stopped agent; error messages; palette; `--help` snapshots; `init` on a pty | Real binaries in an isolated HOME/XDG sandbox (`CliTestEnv`), a real agent, `portable-pty` for the interactive flows, insta snapshots for `--help` | `(cd gpy-agent && cargo nextest run --test agent_lifecycle_cli_tests --test agent_detach_tests --test agent_start_cli_tests --test cli_error_messages_tests --test palette_cli_e2e_tests --test cli_help_snapshot_tests --test init_pty_tests)` | gate |
 | Fish prompt content | The rendered `fish_prompt` carries the exact git (branch, ahead, dirty, untracked, stash, detached, rebase), language and directory tokens, plus the frame | A real repository, a real agent, escapes stripped, content asserted (never mere presence) | `fish tests/fish/e2e_prompt_content.test.fish` | gate |
 | Fish interactive sessions | An idle prompt repaints with no keystroke after a file change; two shells share one agent; a `config.toml` edit reaches a Fish client via the reload flag and SIGURG | A real `fish -i` on a pseudo-terminal driven by `tests/lib/pty_session.py` | `fish tests/fish/e2e_interactive_session.test.fish` | gate |
-| Bash/Zsh live daemon | Autostart to first prompt; live git content (Zsh repaints idle, Bash at the next prompt, by measurement); re-registration after an agent restart; stale git recovery with the agent down; config reload via the reload flag and SIGURG; nc fallback bounded; path parity with `gpy debug paths` | `tests/lib/shell_e2e.sh`: a sandbox, a real agent, a real `bash -i` / `zsh -i` on a pty | `bash tests/bash/e2e_*.test.bash` and `zsh tests/zsh/e2e_*.test.zsh` (one file at a time) | gate |
+| Bash/Zsh live daemon | Autostart to first prompt; live git content (Zsh repaints idle, Bash at the next prompt); re-registration after an agent restart; stale git recovery with the agent down; config reload via the reload flag and SIGURG; path parity with `gpy debug paths` | `tests/lib/shell_e2e.sh`: a sandbox, a real agent, a real `bash -i` / `zsh -i` on a pty | `bash tests/bash/e2e_*.test.bash` and `zsh tests/zsh/e2e_*.test.zsh` (one file at a time) | gate |
 | Installer, real binaries | `install.sh`: install, first `fish -i` prompt through config.fish, upgrade over a stub old agent instead of a real old daemon (config preserved, binary backed up, the old agent asked to shut down and replaced), `gpy uninstall` leaving nothing behind. `install-oneline.sh`: the same for fish, zsh and bash behind a fake `curl` | The debug binaries packaged like the release archive, installed into a sandboxed `~/.local/bin` | `bash tests/bash/install_e2e_real_binary.test.bash` and `bash tests/bash/install_oneline_e2e_real_binary.test.bash` | gate |
 | Release smoke | The packaged binaries install, report the tag's version, render a oneshot, answer `status`, and print one prompt per shell; a binary that answers `--version` but nothing else fails it | `scripts/smoke-release.sh` on the payload `scripts/package-release.sh` produced; the `smoke` job in `release.yml` blocks `create-release` | `bash tests/repo/release_smoke.test.bash` locally; `scripts/smoke-release.sh --package dist --version vX.Y.Z` on a payload | gate (the local test) |
-| Container fresh install and upgrade scenarios | A stock `ubuntu:24.04` image with an empty `$HOME` installs from an archive built from the checkout and renders one prompt in fish, zsh and bash. Then, one fresh container each: the published v0.10.5 with its agent running and a Bash session open, upgraded through the new `install-oneline.sh`, leaves one agent of the new version and a clean `gpy doctor`; the published v0.8.0 (pre-0.9 Fish layout, plus the `conf.d` loader the checkout scripts of that era copied) has its loader retired and old directories listed by `gpy setup`, and `gpy uninstall` returns the user's own `fish_prompt.fish` and `config.fish` byte for byte and names the moved-aside loader backup it leaves in place (`Left in place:`); a second `gpy setup` per shell changes nothing and a block missing its end marker is reported incomplete, with `gpy setup` exiting 5 (the installers treat 5 as a warning: the install finishes and ends with a line saying GPY is not active); a repository's `core.fsmonitor` hook never runs from oneshot, IPC, a Bash prompt or `gpy doctor` (and does run under plain `git status`); pinned Rust, Go and mise toolchains are probed only with the auto-install suppression variables and never asked to install | `tests/docker/Dockerfile.fresh-install` (release build inside the image), `smoke-release.sh` and `tests/docker/scenarios/*.sh` as an unprivileged user; the old releases are downloaded from GitHub and checked against their `.sha256` sidecars, and a failed download is reported as such, apart from a failed assertion; the `fresh-install` job in `pr-gate.yml` | `scripts/test-fresh-install.sh` (needs a docker daemon and access to github.com) | workflow |
-| Fish, Bash, Zsh function-level suites | Segment rendering, IPC encoding, cache keys, completions, per-prompt restart check | Sourced functions, stub listeners, text pins | `just test-shell`; `./scripts/test-fish.sh`; `./scripts/quality-check.sh --shell-only` | gate |
+| Container fresh install and upgrade scenarios | A stock `ubuntu:24.04` image with an empty `$HOME` installs from the checkout's archive and prompts in fish, zsh and bash; then the [scenarios](#container-scenarios) | `tests/docker/Dockerfile.fresh-install` (release build inside the image), `smoke-release.sh` and `tests/docker/scenarios/*.sh` as an unprivileged user; the `fresh-install` job in `pr-gate.yml` | `scripts/test-fresh-install.sh` (needs a docker daemon and access to github.com) | workflow |
+| Fish, Bash, Zsh function-level suites | The thin wrappers (hooks, duration, status, traps, transient line), installers, completions, hostile environments | Sourced functions, stub listeners, text pins | `just test-shell`; `./scripts/test-fish.sh`; `./scripts/quality-check.sh --shell-only` | gate |
 | Repository invariants | CI gate shape, workflow hardening, release contract and packaging, MSRV and toolchain pins, privacy patterns, doc links, the file-size gate | `tests/repo/*.test.bash`; YAML and TOML read with mikefarah `yq` (≥ 4.52.4; skipped locally when missing, a failure under `CI` or `GPY_GATE_STRICT`) | `./scripts/quality-check.sh --shell-only repo`; `bash tests/repo/<file>.test.bash` | gate |
 | Windows | The CLI-only claim: build, library unit tests, and the six hermetic CLI integration targets | `.github/workflows/windows-gate.yml`, called by `pr-gate.yml` and `cross-platform-test.yml`; compile reproduced locally in a Linux container with mingw | `gh -R jpease/gpy workflow run windows-gate.yml --ref <branch>` | workflow (every PR, part of `gate-result`) |
-| WSL | The WSL claim: the agent builds and runs under a real WSL 2 kernel, `gpy setup` reports fonts as undetectable there, `oneshot git` works against a repository on the Linux filesystem and on a Windows drive, and Fish, Bash and Zsh agree under the contract suite | `.github/workflows/wsl-smoke.yml` (`Vampire/setup-wsl`, Ubuntu 24.04 on `windows-latest`) running `scripts/wsl-smoke.sh --contract` | Inside a WSL distribution with the agent built: `scripts/wsl-smoke.sh [--contract]` | workflow (own-files pull requests, weekly, manual; not in `gate-result`) |
+| WSL | The WSL claim: the agent builds and runs under a real WSL 2 kernel, `gpy setup` reports fonts as undetectable there, `oneshot git` works against a repository on the Linux filesystem and on a Windows drive, and Fish, Bash and Zsh draw the golden prompts | `.github/workflows/wsl-smoke.yml` (`Vampire/setup-wsl`, Ubuntu 24.04 on `windows-latest`) running `scripts/wsl-smoke.sh`, then `scripts/wsl-smoke.sh --prompts-only` | Inside a WSL distribution with the agent built: `scripts/wsl-smoke.sh [--prompts \| --prompts-only]` | workflow (own-files pull requests, weekly, manual; not in `gate-result`) |
 | Coverage | A line-coverage figure for `gpy-agent` | `cargo llvm-cov nextest` over the same suite as the Rust tier; non-gating; `lcov.info` uploaded by the ubuntu pr-gate | `just coverage` | workflow (non-gating) |
+
+### Container scenarios
+
+Each scenario runs in a fresh container. The old releases are downloaded from
+GitHub and checked against their `.sha256` sidecars; a failed download is
+reported apart from a failed assertion.
+
+- Upgrade from v0.10.5, with its agent running and a Bash session open, through
+  the new `install-oneline.sh`: one agent of the new version and a clean
+  `gpy doctor`.
+- Upgrade from v0.11.0, wired into Bash, Zsh and Fish with a session of each
+  open: new and held-open sessions draw prompts without errors.
+- v0.8.0 (pre-0.9 Fish layout plus its `conf.d` loader): `gpy setup` retires the
+  loader and lists the old directories; `gpy uninstall` restores the user's
+  `fish_prompt.fish` and `config.fish` byte for byte and names the loader backup
+  it leaves (`Left in place:`).
+- Idempotency: a second `gpy setup` per shell changes nothing. A block missing
+  its end marker is reported incomplete and `gpy setup` exits 5 (the installers
+  finish with a warning that GPY is not active).
+- A repository's `core.fsmonitor` hook never runs from oneshot, IPC, a Bash
+  prompt or `gpy doctor`, and does run under plain `git status`.
+- Pinned Rust, Go and mise toolchains are probed only with the auto-install
+  suppression variables and never asked to install.
 
 The Fish, Bash and Zsh suite READMEs (`tests/fish/README.md`,
 `tests/bash/README.md`, `tests/repo/README.md`, `tests/zsh/README.md`) explain how to run and write
@@ -57,8 +80,7 @@ surface the integration targets use.
 ## Supported git versions
 
 GPY tests against the oldest git shipped by any OS release still in free vendor
-support. Paid extended support does not count. The rule has a date anyone can
-check, and it names the oldest git a user on a supported OS is likely to have.
+support. Paid extended support does not count.
 
 The floor is **git 2.34**, the package in Ubuntu 22.04. Review it when that
 release leaves standard support on 2027-05-31. Stock git as of 2026-12-25:
@@ -81,13 +103,6 @@ git version.
 The ubuntu pr-gate runs the same command as a non-gating step and uploads the
 file as the `coverage-lcov` artifact. There is no threshold yet.
 
-First recorded figure (2026-09-07, macOS, `cargo llvm-cov nextest
---features test-support` over the full Rust suite): see the table below.
-
-| Date | Lines | Functions | Regions | Notes |
-|---|---|---|---|---|
-| 2026-09-07 | 91.92% (37402 lines, 3021 missed) | 89.59% (4208 functions, 438 missed) | 91.96% | first measurement, local macOS run, 2109 tests |
-
 ## CI coverage by platform
 
 The support limits are stated in
@@ -109,7 +124,8 @@ another's verdict:
 - the repository checks (licenses, privacy patterns, links, file size), Fish
   lint, `shellcheck` and `actionlint`, on `ubuntu-latest` only, since their
   result does not depend on the platform;
-- the absolute performance budgets (`scripts/bench.sh --ci`);
+- the performance budgets (`prompt-footprint.sh --ci`, `bench.sh --ci`) and a
+  `ci-bench.sh --integrity` run;
 - a clean-container fresh install on `ubuntu:24.04`, with the upgrade,
   idempotency and repository-code scenarios in `tests/docker/scenarios/`;
 - the reasons-on-new-allows check (`scripts/check-new-allows.py`);
@@ -148,4 +164,4 @@ the PR gate already passed on the tagged tree, and always runs
 | macOS Apple Silicon | Every tier, including the shell end-to-end suites, on every pull request on `macos-latest` |
 | macOS Intel | Built and checksummed in the release; not run |
 | Windows native | `windows-gate.yml` builds the agent with `cargo build --locked`, runs the library unit tests with `cargo nextest run --locked --profile ci-windows --lib`, and runs six CLI integration targets through nextest (same profile): `gpy_cli_tests`, `cli_config_mutation_tests`, `config_concurrent_save_tests`, `theme_import_tests`, `init_command_tests`, `cli_integration_tests`. It runs no Fish, Bash or Zsh suites, because the prompt talks to the agent over a Unix domain socket, which native Windows does not provide; end-to-end behaviour there is unmeasured |
-| WSL | `wsl-smoke.yml` builds the agent in Ubuntu 24.04 under WSL 2 on a Windows runner and runs `scripts/wsl-smoke.sh` and the cross-shell contract suite, when its own files change, weekly and on demand; it is not part of the PR gate |
+| WSL | `wsl-smoke.yml` builds the agent in Ubuntu 24.04 under WSL 2 on a Windows runner and runs `scripts/wsl-smoke.sh` and the golden prompts, when its own files change, weekly and on demand; it is not part of the PR gate |

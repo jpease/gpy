@@ -4,6 +4,8 @@
 
 Accepted (2026-10).
 
+The display functions named below are now one `display_info`, which takes `Versions::{Probe, Cached, Settled}` (`language/display.rs`).
+
 ## Context
 
 The language segment shows a version per displayed language. A version comes from the version cache (`language/version.rs`, keyed by language and project directory) or, on a miss, from a probe: running `mise` or the tool itself (`node --version`, a forwarded venv's `python`, and so on). Each probe is bounded by `VERSION_COMMAND_TIMEOUT` (5 s), and a `mise` timeout followed by the direct command makes 10 s.

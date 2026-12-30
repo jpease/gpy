@@ -45,8 +45,9 @@ classes. Before 1.0, a BREAKING change bumps the minor component.
   Downgrades are not supported for theme files: an older GPY ignores
   `extends`, so it rejects an overlay without `[segments]` and `[ui]` and
   loads any other overlay without its base.
-- **Plugin manifests.** `plugin.toml` and `segments/<id>.toml` reject unknown
-  keys. A theme's `[segments.<plugin-segment>]` table accepts only style keys.
+- **Plugin manifests.** `segments/<id>.toml` rejects unknown keys;
+  `plugin.toml` ignores them. A theme's `[segments.<plugin-segment>]` table
+  accepts only style keys.
 - **IPC requests.** Every request is one newline-terminated JSON object with an
   `op` field. Unknown fields are ignored. A request the agent refuses (bad or
   control-character JSON, an unknown `op`, a missing field, an invalid or
@@ -61,21 +62,20 @@ classes. Before 1.0, a BREAKING change bumps the minor component.
   feature off) gets an empty line, not an error.
 - **Version skew.** A new optional request field must keep its old meaning when
   absent, and an old agent must degrade sensibly when it ignores the field.
-  Shells treat a reply starting with `{"error"` as a permanent refusal (never
-  printed or memoized) and draw their local fallback, so a new op sent to an
-  old agent is MINOR.
+  `gpy prompt` treats a reply starting with `{"error"` as a permanent refusal
+  (never printed or memoized) and draws its local fallback, so a new op sent to
+  an old agent is MINOR.
 
 ## Protocol version
 
 `PROTOCOL_VERSION` in `src/ipc/protocol/mod.rs` is the current version. The
-agent reports it in the status reply as `protocol_version`; the shells compare
-it for equality with the version they were built for and restart a mismatched
-agent, and `gpy-agent start` replaces a running agent with another protocol,
-even a newer one. There is no negotiation, so a bump forces every running shell to restart
-its agent.
+agent reports it in the status reply as `protocol_version`. There is no
+negotiation: `gpy-agent start` replaces a running agent with another protocol,
+even a newer one. `gpy prompt`'s supervisor runs `gpy-agent start` when the
+running agent reports a different crate version. Shells hold no protocol number.
 
 Bump it only when an existing message, reply or notification changes in a way
-a shipped shell would misread. Do not bump it for MINOR additions.
+a shipped client would misread. Do not bump it for MINOR additions.
 
 Version 2 defines the notification channel: the agent sends only SIGURG
 (ignored by default) and carries meaning in empty flag files under

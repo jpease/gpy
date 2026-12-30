@@ -3,7 +3,7 @@
 | Command | Records | Into |
 |---|---|---|
 | `just demo` | `demo.tape`, the README clip | `assets/demo.gif` |
-| `just demo-gallery` | `gallery.tape`, the README and gallery screenshots | `assets/prompt.png`, `assets/gallery/` |
+| `just demo-gallery` | `gallery.tape` and `palette.tape`, the README and gallery screenshots | `assets/prompt.png`, `assets/gallery/` |
 
 Take the screenshots again when a built-in theme or palette changes, and add one for each
 new theme or palette, here and in [`docs/user/gallery.md`](../docs/user/gallery.md).
@@ -11,7 +11,7 @@ new theme or palette, here and in [`docs/user/gallery.md`](../docs/user/gallery.
 ## Prerequisites
 
 ```bash
-brew install vhs tmux zsh
+brew install vhs tmux fish zsh git
 ```
 
 The tapes use the font `MesloLGS Nerd Font`. Install it, or change

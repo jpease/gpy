@@ -2,7 +2,7 @@
 
 Reproducible performance benchmarks using real-world repositories.
 
-These benchmarks are primarily a maintenance and diagnostics tool for GPY itself. We use them to compare one GPY revision to another, catch regressions, and validate improvements under controlled conditions. They are not guarantees about the exact prompt latency a user will see on a different machine.
+Use them to compare GPY revisions and catch regressions. They do not predict prompt latency on another machine.
 
 ## Quick Start
 
@@ -37,27 +37,14 @@ Run this suite on a quiet machine and never in parallel with other heavy tests o
 
 ## Benchmark Repositories
 
-We use real-world open-source repositories of varying sizes:
+Shallow clones of real projects, for their directory depth, file variety and `.gitignore` patterns:
 
-| Repository | Size | Files | Description |
-|------------|------|-------|-------------|
-| **tiny-express** | ~234 files | ~0.02 MB index | Express.js web framework |
-| **small-redis** | ~1.4k files | ~0.13 MB index | Redis in-memory database |
-| **medium-kubernetes** | ~24k files | ~3.27 MB index | Kubernetes orchestrator |
-| **large-tensorflow** | ~36k files | ~4.50 MB index | TensorFlow ML framework |
-
-Exact timings depend on the host machine and environment.
-
-## Why Real-World Repos?
-
-Real-world repositories have characteristics that synthetic benchmarks miss:
-- Diverse file types (.c, .h, .rs, .js, etc.)
-- Deep directory structures (10+ levels)
-- Real commit history
-- Varied file sizes
-- Complex git metadata
-- .gitignore patterns
-- Submodules and worktrees
+| Repository | Pinned to | Files | Index size |
+|------------|-----------|-------|------------|
+| **tiny-express** (Express.js) | 4.21.1 | ~234 | ~0.02 MB |
+| **small-redis** | 7.0.0 | ~1.4k | ~0.13 MB |
+| **medium-kubernetes** | v1.28.0 | ~24k | ~3.27 MB |
+| **large-tensorflow** | `82da392` | ~36k | ~4.50 MB |
 
 ## Configuration
 
@@ -150,12 +137,12 @@ The setup script is also safe to rerun without deleting the directory first. It 
 - remove untracked files,
 - restore each benchmark repo to a clean state before measurement.
 
-Note: on case-insensitive filesystems, some repositories may still report dirty paths after reset if upstream contains case-distinct filenames that collide locally. The old `large-linux` fixture hit that problem on macOS, so the current suite uses `large-tensorflow` instead. Verify cleanliness with `git -c core.fsmonitor=false status --short` before using any fixture for published comparisons.
+On case-insensitive filesystems, a repository with filenames that differ only in case stays dirty after a reset. Verify cleanliness with `git -c core.fsmonitor=false status --short` before using any fixture for published comparisons.
 
 ## What Is Measured
 
 The git segment runs a single `git status --porcelain=v2 --branch` subprocess
 (branch, ahead/behind and file status in one call), so git's own fsmonitor,
-untracked-cache and sparse-checkout support apply. The GPY agent adds the
-untracked cache to the index unless the user has set `core.untrackedCache`; the
-benchmark primes it itself.
+untracked-cache and sparse-checkout support apply. The daemon adds the untracked
+cache to the index unless the user has set `core.untrackedCache`;
+`gpy-agent oneshot`, which this suite runs, never does.

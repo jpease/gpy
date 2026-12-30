@@ -72,7 +72,7 @@ arrives, the whole agent switches to polling and logs a warning. The test cannot
 detect changes made only on the other side of a mount, such as from Windows.
 
 Two things work without events: every new prompt asks for current state, and the agent
-rescans watched repositories every 45 seconds.
+rescans watched repositories every 45 seconds, backing off to 4.5 minutes for quiet ones.
 
 `GPY_WATCH_FORCE_POLL=1` starts with polling, every 2 seconds unless
 `GPY_WATCH_POLL_MS` says otherwise. `GPY_DISABLE_WATCHER=1` turns watching off. All
@@ -95,9 +95,11 @@ These appear in `agent.log`:
 No separate process supervises the agent. While drawing a prompt, `gpy prompt` checks it
 at most once per `agent.supervisor.check_interval_seconds` and, if it does not answer,
 runs `gpy-agent start` in the background. A crashed agent therefore comes back at the
-next checked prompt, and an idle shell does not restart it.
+next checked prompt, and an idle shell does not restart it. This stops when
+`agent.supervisor.enabled` is false, or after `max_restart_attempts` consecutive
+restarts.
 
 An agent that accepts the connection but stays silent counts as down, and costs that
-prompt up to `GPY_IPC_TIMEOUT_MS` (150 ms). `gpy-agent start` replaces an agent with an
-older protocol, and one that is stuck but still honors `shutdown`. A prompt never kills
+prompt up to `GPY_IPC_TIMEOUT_MS` (150 ms). `gpy-agent start` replaces an agent with
+another protocol, and one that is stuck but still honors `shutdown`. A prompt never kills
 an agent that ignores `gpy-agent stop`.

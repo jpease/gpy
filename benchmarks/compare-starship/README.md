@@ -63,8 +63,9 @@ Two scenarios per repository:
   local socket. Both GPY rows above are its no-agent fallback and pay process
   start-up and a `git` spawn on every call, as Starship pays its own start-up.
   This benchmark is therefore the like-for-like process comparison, not the
-  latency a GPY user sees at the prompt. The whole-prompt, per-shell measurement
-  (`prompts.sh`) is that; do not quote this one as that.
+  latency a GPY user sees at the prompt. For whole-prompt, per-shell latency run
+  `prompts.sh --gpy-dir DIR` (a directory holding `release-dist` builds of `gpy`
+  and `gpy-agent`).
 - Shell start-up or perceived (asynchronous) latency.
 - Powerlevel10k, whose `gitstatusd` daemon is a different architecture and is not
   compared here.

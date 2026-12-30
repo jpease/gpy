@@ -20,7 +20,7 @@ bash tests/repo/ci_gate_shape.test.bash        # one file
 ## Prerequisites
 
 Tests that read YAML or TOML (`ci_gate_shape`, `workflow_hardening`,
-`deny_skip_list`, `msrv_consistency`) need mikefarah `yq` >= 4.52.4
+`deny_skip_list`, `msrv_consistency`, `release_gate_proven`) need mikefarah `yq` >= 4.52.4
 (`brew install yq`, or the release binary from github.com/mikefarah/yq; not
 Debian's `apt install yq`). Without it they print `SKIP:` and pass locally, and
 fail under `CI` or `GPY_GATE_STRICT`.

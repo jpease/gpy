@@ -6,21 +6,14 @@ The register of GPY's dependency advisories and duplicate crate versions.
 `[bans] skip` list is still duplicated in `Cargo.lock`.
 
 **Audited:** 2026-10-13 against `gpy-agent/Cargo.lock` (320 crate dependencies)
-**Dependency tables last updated:** 2026-12-06 against a lockfile of 209 packages, without a full re-audit
+**Dependency tables last updated:** 2026-12-30 against a lockfile of 211 packages, without a full re-audit
 **Next review:** 2027-03-01
 **Tools:** `cargo audit` 0.22.2, `cargo deny` 0.20.2
 
 ## Current state
 
 No advisory is waived: `[advisories] ignore` in `gpy-agent/deny.toml` is empty
-and there is no `gpy-agent/.cargo/audit.toml`. Three `serde_json` advisories
-(RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659) were waived from
-2026-12-07 to 2026-12-09 while their fix, 1.0.157, was inside the 3-day
-publish cooldown (`.cargo/config.toml`); #195 bumped the crate and removed the
-waivers.
-
-(RUSTSEC-2024-0449, `unsafe-libyaml` reached through `gengo-language`'s build
-script, was dropped with that crate in #171.)
+and there is no `gpy-agent/.cargo/audit.toml`.
 
 `gpy-agent/deny.toml` also sets `[advisories] unsound = "all"` and
 `unmaintained = "all"`. cargo-deny 0.20 skips the `unsound` class by default; these
@@ -38,28 +31,27 @@ Re-run this audit on the earliest of:
 
 ## Duplicate dependencies
 
-`cargo tree --duplicates --target all` shows seven crates with more than one version
-in `gpy-agent/Cargo.lock` (crates listed twice at one version, such as `serde`
-and `indexmap`, differ only in features). All seven (bitflags, cfg_aliases, nix,
-object, syn, thiserror, thiserror-impl) pass `cargo deny check bans` without a
-skip, so `gpy-agent/deny.toml`'s `[bans] skip` list is empty. For six, the
-second copy is used only in tests or benches (portable-pty, zerocopy via
-criterion) and cargo-deny's bans graph does not count those edges. Neither
-`object` version is in a default build: 0.39.1 comes through the
-dev-dependency insta (pest, pest_stack_guard, psm, ar_archive_writer), and
-0.40.0 through backtrace under dhat, the optional dependency of the
-development-only `heap-profile` feature.
+Nine crates have two versions in `gpy-agent/Cargo.lock`. `cargo deny check bans`
+only warns about duplicates, so `[bans] skip` in `gpy-agent/deny.toml` is empty.
 
 | crate | versions | why |
 |---|---|---|
-| bitflags | 1.3.2, 2.13.2 | 1.3.2 used only for the Unix PTY tests (portable-pty 0.9.0); 2.13.2 under notify, nix and exacl |
+| bitflags | 1.3.2, 2.13.2 | 1.3.2 only in tests (`portable-pty`) |
+| cfg_aliases | 0.1.1, 0.2.2 | 0.1.1 only in tests (`nix` 0.28 under `portable-pty`) |
+| nix | 0.28.0, 0.32.0 | 0.28.0 only in tests (`portable-pty`) |
+| object | 0.39.1, 0.40.0 | 0.39.1 only in tests (`insta`); 0.40.0 only with the `heap-profile` feature (`dhat`) |
+| syn | 2.0.119, 3.0.10 | 2.0.119 only in tests and benches (`portable-pty`, `criterion`) |
+| thiserror | 1.0.69, 2.0.21 | 1.0.69 only in tests (`portable-pty`) |
+| thiserror-impl | 1.0.69, 2.0.21 | follows `thiserror` |
+| windows-link | 0.2.1, 0.101.0 | Windows builds only; dependencies pin different versions |
+| windows-sys | 0.61.2, 0.101.0 | Windows builds only; dependencies pin different versions |
 
-Impact is a slightly larger binary. No advisory is caused by duplication.
+No advisory is caused by duplication.
 
 Reproduce with:
 
 ```bash
-(cd gpy-agent && cargo tree --duplicates)
+(cd gpy-agent && cargo tree --duplicates --target all)
 (cd gpy-agent && cargo tree -i <crate>[@version] -e normal,build,dev --target all)
 ```
 

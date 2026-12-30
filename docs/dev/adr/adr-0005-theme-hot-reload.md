@@ -6,7 +6,7 @@ Accepted (2024-11)
 
 Superseded in part by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md): reloads are now a `<pid>.reload` flag file plus SIGURG instead of SIGUSR2.
 
-Debounce revised (2026-10): both watchers now use 1 s. The debouncer's 1 s max-delay cap already flushed a 5 s window after about 1 s, so 5 s never coalesced a save session; it only spaced the flush ticks, delaying theme edits by up to 6 s. A reload of unchanged content rings nothing, so an editor rewriting the same bytes costs no extra doorbell. Each path has one watcher: `themes/` the theme watcher, the rest of the config dir (`config.toml`, palettes) the config watcher.
+Debounce revised (2026-10) from 5 s to 1 s for both watchers: the debouncer's 1 s max-delay cap meant a 5 s window never grouped a save session, only delayed it. A reload of unchanged content rings nothing. Each path has one watcher: `themes/` the theme watcher, the rest of the config dir (`config.toml`, palettes) the config watcher.
 
 ## Context
 
@@ -25,16 +25,13 @@ Users want to customize their prompt appearance (colors, icons, segments) withou
 
 ### User Workflow
 
-> **Superseded by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md):** reloads now use a `<pid>.reload` flag plus SIGURG; SIGUSR2 is unused.
-
 ```
 1. User edits ~/.config/gpy/themes/custom.toml
 2. Saves file
-3. Agent detects change (within 1-5 seconds)
-4. Agent reloads theme
-5. Agent sends SIGUSR2 to Fish processes
-6. Fish reloads theme variables
-7. Next prompt shows new colors/icons
+3. Agent detects the change (about 1 second)
+4. Agent reloads the theme
+5. Agent writes <pid>.reload flags and sends SIGURG
+6. Next prompt shows new colors/icons
 ```
 
 ## Decision
@@ -49,20 +46,18 @@ Implement **hot-reload with filesystem watching** for both themes and configurat
 
 **Shared Mechanism:**
 - Both use `notify` crate with `WatchCoordinator`
-- Both have 5-second debounce (editor save patterns)
+- Both have a 1-second debounce
 - Both validate before applying
-- Both notify Fish on success
+- Both notify shells on success
 
 ### Reload Flow
 
-> **Superseded by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md):** reloads now use a `<pid>.reload` flag plus SIGURG; SIGUSR2 is unused.
-
 ```rust
 // Theme reload
-File Change → Debouncer (5s) → Load & Validate → Apply → SIGUSR2 to Fish
+File Change → Debouncer (1s) → Load & Validate → Apply → Doorbell
 
 // Config reload
-File Change → Debouncer (5s) → Load & Validate → Apply → Callback
+File Change → Debouncer (1s) → Load & Validate → Apply → Callback
                                                             ↓
                                               Update dependent state (theme switch, etc.)
 ```
@@ -95,8 +90,6 @@ if let Some(ref callback) = *reload_callback.lock().unwrap() {
 
 ### Positive
 
-> **Superseded by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md):** reloads now use a `<pid>.reload` flag plus SIGURG; SIGUSR2 is unused.
-
 1. **UX**: Feedback on changes without restarts
    - No need to restart agent
    - No need to restart shell
@@ -115,7 +108,7 @@ if let Some(ref callback) = *reload_callback.lock().unwrap() {
 4. **Consistent**: Same pattern for themes and config
    - Reusable `WatchCoordinator`
    - Similar debouncing behavior
-   - Same notification mechanism (SIGUSR2)
+   - Same notification mechanism (SIGURG)
 
 ### Negative
 
@@ -125,24 +118,17 @@ if let Some(ref callback) = *reload_callback.lock().unwrap() {
    - Git filesystem watcher
    - Must not interfere with each other
 
-2. **Timing**: Debouncing can feel slow
-   - 5-second delay for themes/config
-   - Users expect instant (< 1s)
-   - Trade-off: responsiveness vs editor save patterns
-
-3. **State Management**: Callback can create circular deps
+2. **State Management**: Callback can create circular deps
    - Config callback can change theme
    - Theme change triggers watcher restart
    - Must avoid infinite loops
 
-4. **Error Handling**: Silent failures possible
+3. **Error Handling**: Silent failures possible
    - File watcher may fail to start
    - Callback may panic
    - Users don't see errors unless checking logs
 
 ### Mitigation Strategies
-
-> **Superseded by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md):** reloads now use a `<pid>.reload` flag plus SIGURG; SIGUSR2 is unused.
 
 1. **Clear Logging**
    - Debug log all reload attempts
@@ -150,50 +136,15 @@ if let Some(ref callback) = *reload_callback.lock().unwrap() {
    - Log callback execution
 
 2. **User Feedback**
-   - SIGUSR2 on success (prompt updates immediately)
+   - Doorbell on success (prompt updates)
    - Warning messages for validation errors
    - Troubleshooting guide in docs
 
 3. **Safe Callbacks**
-   - Callbacks wrapped in panic handler
    - Errors logged, not propagated
    - Old state preserved on failure
 
-4. **Debounce Tuning**
-   - 5s is conservative (handles multi-file saves)
-   - Could be configurable in future
-   - 1s might be better for single-file edits
-
 ## Implementation Details
-
-### Debounce Period Selection
-
-**Why 5 seconds for config/theme?**
-- Editors often save multiple times (backup, swap files)
-- Vim `:w` can trigger 2-3 writes
-- 5s ensures we only reload once per save "session"
-
-**Why 150ms for git watcher?**
-- Git operations are fast (add, commit)
-- No multi-file patterns
-- Users want instant feedback
-
-### SIGUSR2 Choice
-
-> **Superseded by [ADR-0007](adr-0007-sigurg-doorbell-notifications.md):** reloads now use a `<pid>.reload` flag plus SIGURG; SIGUSR2 is unused.
-
-**Why SIGUSR2 (not SIGUSR1)?**
-- SIGUSR1 already used for prompt repaints (git changes)
-- SIGUSR2 for theme reloads (less frequent)
-- Semantically different: "repaint" vs "reload vars"
-
-**Fish Handler:**
-```fish
-function __gpy_handle_sigusr2 --on-signal SIGUSR2
-    __gpy_load_theme_vars  # Re-export Fish variables
-    commandline -f repaint  # Repaint prompt
-end
-```
 
 ### Callback Pattern
 
@@ -212,18 +163,17 @@ This allows diffing to only update what changed.
 
 ## Edge Cases Handled
 
-- **File deleted**: Reload fails, keep old config
+- **Config file deleted**: the agent reverts to the defaults
 - **Invalid TOML**: Parse error logged, old config kept
-- **Missing fields**: Validation error, old config kept
+- **Missing fields**: missing config keys take their defaults; a theme without `[segments]` and `[ui]` (after any `extends` merge) is rejected
 - **Partial save**: Debouncer waits for final save
 - **Concurrent edits**: RwLock ensures atomic updates
-- **Circular callback**: Agent tracks reload depth, prevents loops
 
 ## Performance Impact
 
 - **Memory**: ~1MB per watcher (notify overhead)
 - **CPU**: < 0.1% idle, ~2% during reload
-- **Latency**: 5s debounce + 10-50ms reload + 5-20ms Fish repaint
+- **Latency**: 1s debounce + 10-50ms reload + 5-20ms repaint
 
 ## Related
 

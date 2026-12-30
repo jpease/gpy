@@ -25,11 +25,8 @@ That avoids spending time on a change that would not get merged.
 
 - Rust and Cargo, matching the edition pinned in `gpy-agent/Cargo.toml`
   (currently `edition = "2024"`). The exact toolchain comes from
-  `gpy-agent/rust-toolchain.toml`, which `rustup` picks up automatically —
-  don't override it with `RUSTUP_TOOLCHAIN`. The pin exists because Clippy's
-  pedantic lint set changes between releases, so an unpinned toolchain gives
-  you a different lint set than CI. CI resolves the same file, and every job
-  asserts it did
+  `gpy-agent/rust-toolchain.toml`, which `rustup` picks up automatically. Don't
+  override it with `RUSTUP_TOOLCHAIN`; CI checks the pin.
 - [`just`](https://github.com/casey/just), the recipe runner the commands
   below use
 - [`yq`](https://github.com/mikefarah/yq) (mikefarah, ≥ 4.52.4; `brew install
@@ -37,6 +34,9 @@ That avoids spending time on a change that would not get merged.
   use to parse workflow and TOML files
 - [`cargo nextest`](https://nexte.st/) — `cargo install cargo-nextest` (or
   `brew install cargo-nextest`); the Rust test suite runs through it
+- `cargo-audit` and `cargo-deny`; `just check` stops without them
+- `shellcheck`, `actionlint` and `cargo-machete`; `just check` fails if one is
+  missing
 - Fish, Zsh, and Bash 4.4 or newer (macOS's `/bin/bash` is 3.2; `brew install
   bash`), to run every shell suite. `just check` fails when one is missing
   (`just check-rust` needs none). The supported shell versions for users are on
@@ -86,9 +86,7 @@ the quick loop. Run `just check-platforms` before a change to `cfg`-gated code
 Lint policy: the `[lints]` tables in `gpy-agent/Cargo.toml`; run it with
 `just lint`. File-size and new-`allow` rules:
 [`scripts/README.md`](scripts/README.md). The 800-line file cap counts test
-files too (`gpy-agent/tests/` targets, `tests.rs` and `*_tests.rs`); the ones
-still over it are on the allowlist, and new tests for their code go in a new
-file.
+files too (`gpy-agent/tests/` targets, `tests.rs` and `*_tests.rs`).
 
 Shell scripts must be shellcheck-clean or carry an inline
 `# shellcheck disable=` with a reason on the line beneath it. A bare disable
@@ -146,14 +144,10 @@ Do not open a public issue or PR for a security vulnerability. Use
 [GitHub private vulnerability reporting](https://github.com/jpease/gpy/security/advisories/new).
 See [`SECURITY.md`](SECURITY.md) for what to include and what to expect.
 
-## Canonical Developer References
+## Developer Docs
 
-Detailed technical and architecture docs live in [`docs/dev/`](docs/dev/README.md):
-
-- Architecture and design rationale
-- Segment and plugin development guides
-- Theme and plugin authoring guides
-- Performance budgets and benchmarking references
+Architecture, design rationale, theme and plugin guides, and performance budgets
+are in [`docs/dev/`](docs/dev/README.md).
 
 ## License
 

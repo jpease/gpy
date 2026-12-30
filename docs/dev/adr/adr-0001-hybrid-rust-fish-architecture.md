@@ -6,6 +6,8 @@ Accepted (2024-10)
 
 Written for Fish; the same split applies to Zsh and Bash ([ADR-0011](adr-0011-plugin-shell-coverage.md)).
 
+Superseded in part by [ADR-0014](adr-0014-gpy-prompt-renders-every-prompt.md): the shell layer is a thin wrapper, and `gpy prompt` renders the prompt and talks to the agent.
+
 ## Context
 
 Prompt rendering in Fish shell needs to be:

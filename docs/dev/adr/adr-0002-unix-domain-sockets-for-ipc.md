@@ -4,6 +4,8 @@
 
 Accepted (2024-10)
 
+Superseded in part by [ADR-0014](adr-0014-gpy-prompt-renders-every-prompt.md): the client is the `gpy` binary for every shell, not the shell itself.
+
 ## Context
 
 The hybrid Rust/Fish architecture requires inter-process communication between the Fish shell and the Rust agent. The IPC mechanism must be:
@@ -50,10 +52,10 @@ Use **Unix Domain Sockets** for IPC between Fish and the Rust agent.
 
 **Socket Location:**
 ```
-<runtime root>/gpy.sock  (runtime root: first of $XDG_RUNTIME_DIR/gpy, $XDG_CACHE_HOME/gpy, ~/.cache/gpy, /tmp/gpy)
+<runtime root>/gpy.sock  (runtime root: first of $XDG_RUNTIME_DIR/gpy, $XDG_CACHE_HOME/gpy, ~/.cache/gpy)
 ```
 
-[note 2026-11-16: Superseded in part. The `/tmp/gpy` fallback is gone; with no usable `XDG_RUNTIME_DIR`, `XDG_CACHE_HOME` or `HOME`, the agent fails closed (`start` exits 1, `status` exits 4).]
+With no usable `XDG_RUNTIME_DIR`, `XDG_CACHE_HOME` or `HOME`, the agent fails closed (`start` exits 1, `status` exits 4).
 
 **Permissions:**
 - Socket file: 0600 (user read/write only)
@@ -142,10 +144,6 @@ Use **Unix Domain Sockets** for IPC between Fish and the Rust agent.
 Initial benchmarks showed TCP localhost has 2-5x higher latency:
 - Unix socket: ~0.04ms
 - TCP localhost: ~0.1-0.4ms
-
-For a prompt that renders on every command, this adds up:
-- 1000 commands/day × 1ms extra = 1 second wasted
-- User-perceivable delay (>10ms total)
 
 ### Why Not Shared Memory?
 

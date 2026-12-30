@@ -4,6 +4,8 @@
 
 Accepted (2026-10). Supersedes in part [ADR-0004](adr-0004-sigusr1-live-updates.md) (the signal used for repaints) and [ADR-0005](adr-0005-theme-hot-reload.md) (the signal used for reloads).
 
+Superseded in part by [ADR-0014](adr-0014-gpy-prompt-renders-every-prompt.md): the Fish and Zsh handlers only repaint, and `gpy prompt` consumes the flag files on the next render, in all three shells.
+
 ## Context
 
 The agent used three signals to talk to registered shells: SIGUSR1 (repaint), SIGUSR2 (reload theme/config) and SIGALRM (re-register after an agent restart). All three have a default disposition of *terminate*.
@@ -31,7 +33,7 @@ With no flag present, SIGURG is a plain repaint. Existence checks are shell buil
 
 Bash installs no SIGURG trap and leaves SIGURG ignored. Readline cannot repaint an idle prompt, so a bash handler could only re-render a `PS1` nobody sees, and it did harm: bash 5 nested those renders while doorbells kept arriving (a hang), bash 3.2 ran them at the idle prompt, and any trapped signal makes a running `wait` return early. Instead `__gpy_precmd` performs steps 1 and 2 before every render, at the cost of two `[[ -e ]]` tests when no flag exists; the render itself is step 3.
 
-The repaint throttle variable is renamed from `GPY_SIGUSR1_THROTTLE_MS` to `GPY_SIGURG_THROTTLE_MS`; the old name is no longer read.
+The repaint throttle variable is renamed from `GPY_SIGUSR1_THROTTLE_MS` to `GPY_SIGURG_THROTTLE_MS` (removed in 0.11.0).
 
 ## Alternatives Considered
 

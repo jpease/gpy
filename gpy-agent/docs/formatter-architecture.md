@@ -11,11 +11,16 @@ codes or Fish-specific quoting; it builds an `ipc::Response` and hands it to a f
 - `formatter/prompt/mod.rs` renders the fully-coloured prompt segments through the Starship-compatible template engine (`src/template/`). It serves three formats that share one color encoding and differ only in how segment text is escaped (`PromptDialect`): `ansi` (Fish, text verbatim), `bash-prompt` (escaped for `PS1` with `promptvars`) and `zsh-prompt` (escaped for `PROMPT` with `prompt_subst`/`prompt_percent`), so data such as directory and branch names is never expanded as prompt code
 - `formatter/style_encoder.rs` encodes the template engine's format-agnostic `Span`s into shell-specific escape sequences (one shared implementation for every shell). A span is either `Text` (escaped by the prompt dialects) or a `PromptToken` (the clock's `\D{…}`/`%D{…}`, emitted raw so the shell keeps it ticking)
 - `formatter/separator.rs` is the single powerline-separator implementation shared by every segment resolver
+- `formatter/chrome.rs` builds the `$style`, `$bg` and cap variables each resolver draws around its content
+- `formatter/cluster.rs` finds character-cluster boundaries for truncating text
+- `formatter/color_depth.rs` fits the encoder's 24-bit colour to what the terminal shows
+- `src/prompt/` is `gpy prompt`, which draws the whole Bash, Zsh or Fish prompt; `prompt/dialect.rs` holds what differs between them
 - `formatter/*_resolver.rs` (one per agent-rendered segment) map that segment's data to Starship-compatible template variable names. `hostname` and `username` are bundled script plugins, not resolvers.
 
 All formatters receive the same `RenderContext`, which carries the active `Config`, `ThemeConfig`,
-the previous segment's resolved foreground/background colors, the active color `Palette`, and a
-`SegmentPosition` (first/middle/last) used to pick delimiters and continue color chaining.
+the previous segment's resolved foreground/background colors, the active color `Palette`, a
+`SegmentPosition` (first/middle/last) used to pick delimiters and continue color chaining,
+what was gathered about the directory, and the CI state for the git segment.
 
 ## Adding Another Format
 
@@ -35,7 +40,7 @@ the previous segment's resolved foreground/background colors, the active color `
 
 ## Interaction Points
 
-- CLI (`main.rs`) and IPC (`ipc/mod.rs`) both use the shared `Format` enum, so validation, defaults, and help text stay in sync
+- CLI (`main.rs`) and IPC (`ipc/mod.rs`) share the `Format` enum; the CLI rejects an unknown format name, IPC falls back to `json`
 - Agent oneshot handlers build `Response` values and immediately delegate to `create_formatter`
 - IPC server obtains current config/theme from the managers, builds a `RenderContext`, and renders through the trait
-- A new shell needs a formatter (plus its `Format` variant) and shell-side integration; the agent's data collection and watchers are unaffected
+- A new shell needs a formatter (plus its `Format` variant), a dialect in `src/prompt/dialect.rs` and shell-side integration; data collection and watchers are unaffected

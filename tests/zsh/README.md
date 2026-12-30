@@ -5,7 +5,7 @@ Every `*.test.zsh` in this directory is auto-discovered and run by
 `XDG_CACHE_HOME`/`XDG_CONFIG_HOME`. A file must exit non-zero on failure and
 print `PASS`/`FAIL` lines a reader can follow; the file name says what it
 covers. All files here test `zsh/gpy.zsh`; repository-policy checks live in
-`tests/bash/`.
+`tests/repo/`.
 
 Rendered prompt output for all three shells is pinned by
 `tests/bash/prompt_golden.test.bash`; the tests here cover what `zsh/gpy.zsh`
