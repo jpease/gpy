@@ -36,6 +36,12 @@ impl CiPoller {
         }
     }
 
+    /// A prompt asked about `root`: recheck an old finished result.
+    pub(crate) fn looked(&self, root: &Path) {
+        self.render.instant_cache.ci().looked(root, Instant::now());
+        self.poll(root);
+    }
+
     /// Start the query for the commit checked out at `root` on a thread of its
     /// own, if one is due and a shell is there to see it. Its own thread, not
     /// the blocking pool, so a hung client never holds up a request.

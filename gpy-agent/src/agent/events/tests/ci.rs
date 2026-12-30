@@ -166,6 +166,41 @@ fn commit_all_with_file(repo: &Path) {
     commit_all(repo);
 }
 
+#[test]
+fn a_remote_ref_event_asks_again_though_the_scan_is_unchanged() {
+    let setup = setup(true);
+    commit_all_with_file(&setup.repo);
+    refresh_repo_status_with(
+        &NativeGitBackend,
+        &setup.ctx,
+        &setup.repo,
+        &setup.config,
+        None,
+    );
+    let asked = |times: usize| {
+        let started = Instant::now();
+        while setup.source.asked() < times {
+            assert!(started.elapsed() < Duration::from_secs(10), "asked {times}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    asked(1);
+
+    let pushed = setup.repo.join(".git/refs/remotes/origin/topic");
+    handle_file_event(
+        &setup.ctx,
+        &DebouncedEvent {
+            event: FileEvent::Git {
+                paths: GitPaths::single(pushed),
+            },
+            repo: setup.repo.clone(),
+        },
+        &setup.config,
+    );
+    // Without the event the next query is 10 s away.
+    asked(2);
+}
+
 /// Runs `during_scan` while git scans, then reports what git reports.
 struct Interrupted<'a> {
     during_scan: &'a dyn Fn(),

@@ -392,6 +392,9 @@ impl GitHandler {
             return Err(HandlerError::FeatureDisabled("Git"));
         }
 
+        // A prompt asks here once its entry ages out.
+        self.ci.looked(&git_root);
+
         // `git_root` is already canonical.
         let watch = self.watch_state(&git_root, &config);
         if let Some(cached_status) = self.trusted_cached(&git_root, watch) {

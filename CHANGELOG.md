@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The CI icon catches up sooner: after a push from a branch with no upstream, after late-starting checks, and after a re-run, when it could show the old result for 5 minutes.
+
 ## [0.17.0] - 2026-12-30
 
 ### Upgrading

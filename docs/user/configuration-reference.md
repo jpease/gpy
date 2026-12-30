@@ -202,7 +202,7 @@ The agent must be running. It uses the environment it was started with, so run `
 
 Nothing is drawn when there is no result: an unpushed commit, no CI, a host that is not listed, a client that is missing or logged out, or no network.
 
-The agent asks only about repositories a shell is in: every 20 seconds while CI runs, every 5 minutes once it has finished, and at once after a commit, checkout or push. Without a result it asks after 10 seconds, then less often, up to every 5 minutes. After an error it waits 30 seconds, growing to 30 minutes. Fish and Zsh repaint an idle prompt; Bash shows the change at its next prompt.
+The agent asks only about repositories a shell is in, at once after a commit, checkout, push or fetch, and every 20 seconds while CI runs. A new finished result is checked again after 20, 40, 80 and 160 seconds, then every 5 minutes. A prompt drawn over a result more than a minute old also checks, so a re-run shows while you work. Without a result it asks after 10 seconds, then less often, up to every 5 minutes. After an error it waits 30 seconds, growing to 30 minutes. Fish and Zsh repaint an idle prompt; Bash shows the change at its next prompt.
 
 The remote your branch tracks is asked first, then a remote named `upstream` if the first has no result. GitLab merged-results pipelines run on a different commit and are not shown.
 

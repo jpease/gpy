@@ -18,8 +18,13 @@ use std::time::{Duration, Instant};
 /// How often a commit with checks still running is asked about.
 const RUNNING_INTERVAL: Duration = Duration::from_secs(20);
 
-/// How often a finished result is checked again, for a re-run.
+/// How often an unchanged finished result is checked again, for a re-run. A
+/// result new since the last change is first checked sooner, from
+/// [`RUNNING_INTERVAL`] doubling up to this: workflows can start late.
 const SETTLED_INTERVAL: Duration = Duration::from_mins(5);
+
+/// How old a finished result must be for a prompt drawn over it to ask again.
+const LOOK_INTERVAL: Duration = Duration::from_mins(1);
 
 /// First wait after "no result": a pipeline appears seconds after a push.
 /// Doubles up to [`SETTLED_INTERVAL`].
@@ -90,8 +95,10 @@ struct Record {
     state: Option<CiState>,
     /// When to ask next.
     due: Instant,
-    /// Queries in a row that gave no state.
-    misses: u32,
+    /// Answers in a row with the same state since the last change.
+    streak: u32,
+    /// When the last answer arrived.
+    answered: Option<Instant>,
     /// The query in flight.
     job: Option<u64>,
     /// Something changed while a query was in flight: ask again at once.
@@ -105,7 +112,8 @@ impl Record {
         Self {
             state: None,
             due,
-            misses: 0,
+            streak: 0,
+            answered: None,
             job: None,
             again: false,
             tick: 0,
@@ -115,7 +123,7 @@ impl Record {
     /// Ask again at once, with the back-off forgotten.
     const fn renew(&mut self, now: Instant) {
         self.due = now;
-        self.misses = 0;
+        self.streak = 0;
         self.again = self.job.is_some();
     }
 }
@@ -141,16 +149,16 @@ impl Inner {
     }
 }
 
-/// The wait before the next query, after `misses` queries in a row without a
-/// state, the last of which ended as `outcome`.
-fn next_delay(outcome: Result<Option<CiState>, QueryError>, misses: u32) -> Duration {
+/// The wait before the next query, after `streak` answers in a row with the
+/// same state, the last of which ended as `outcome`.
+fn next_delay(outcome: Result<Option<CiState>, QueryError>, streak: u32) -> Duration {
     let (first, longest) = match outcome {
         Ok(Some(CiState::Running)) => return RUNNING_INTERVAL,
-        Ok(Some(_)) => return SETTLED_INTERVAL,
+        Ok(Some(_)) => (RUNNING_INTERVAL, SETTLED_INTERVAL),
         Ok(None) => (NO_RESULT_DELAY, SETTLED_INTERVAL),
         Err(_) => (FAILURE_DELAY, FAILURE_DELAY_MAX),
     };
-    let doublings = misses.saturating_sub(1).min(16);
+    let doublings = streak.saturating_sub(1).min(16);
     first
         .saturating_mul(1_u32.checked_shl(doublings).unwrap_or(u32::MAX))
         .min(longest)
@@ -211,6 +219,30 @@ impl CiBoard {
     /// The result for the commit checked out at `root`.
     pub(crate) fn shown(&self, root: &Path) -> Option<CiState> {
         self.inner.lock_or_recover().shown(root)
+    }
+
+    /// A remote-tracking ref of `root` changed: a push or fetch may have
+    /// started new checks, even where the scan sees no difference.
+    pub(crate) fn remote_moved(&self, root: &Path, now: Instant) {
+        let mut inner = self.inner.lock_or_recover();
+        if let Some(record) = inner.key(root).and_then(|key| inner.records.get_mut(&key)) {
+            record.renew(now);
+        }
+    }
+
+    /// A prompt asked about `root`: a finished result older than
+    /// [`LOOK_INTERVAL`] is due again, so a re-run shows while someone works.
+    pub(crate) fn looked(&self, root: &Path, now: Instant) {
+        let mut inner = self.inner.lock_or_recover();
+        if let Some(record) = inner.key(root).and_then(|key| inner.records.get_mut(&key))
+            && record.job.is_none()
+            && record.state.is_some_and(|state| state != CiState::Running)
+            && record
+                .answered
+                .is_some_and(|at| now.saturating_duration_since(at) >= LOOK_INTERVAL)
+        {
+            record.due = record.due.min(now);
+        }
     }
 
     /// Repositories whose checked-out commit is due a query.
@@ -291,19 +323,21 @@ impl CiBoard {
             return false;
         };
         let state = outcome.unwrap_or(None);
-        let changed = current && record.state != state;
-        record.state = state;
-        record.job = None;
-        record.misses = if state.is_some() {
-            0
+        let same = record.state == state;
+        let changed = current && !same;
+        record.streak = if same {
+            record.streak.saturating_add(1)
         } else {
-            record.misses.saturating_add(1)
+            1
         };
+        record.state = state;
+        record.answered = Some(now);
+        record.job = None;
         if record.again {
             record.renew(now);
         } else {
             record.due = now
-                .checked_add(next_delay(outcome, record.misses))
+                .checked_add(next_delay(outcome, record.streak))
                 .unwrap_or(now);
         }
         drop(guard);
@@ -519,10 +553,11 @@ mod tests {
     #[test]
     fn waits_follow_the_outcome() {
         let secs = Duration::from_secs;
-        for (outcome, misses, expected) in [
-            (Ok(Some(CiState::Running)), 0, secs(20)),
-            (Ok(Some(CiState::Passed)), 0, secs(300)),
-            (Ok(Some(CiState::Failed)), 0, secs(300)),
+        for (outcome, streak, expected) in [
+            (Ok(Some(CiState::Running)), 9, secs(20)),
+            (Ok(Some(CiState::Passed)), 1, secs(20)),
+            (Ok(Some(CiState::Passed)), 4, secs(160)),
+            (Ok(Some(CiState::Failed)), 5, secs(300)),
             (Ok(None), 1, secs(10)),
             (Ok(None), 2, secs(20)),
             (Ok(None), 40, secs(300)),
@@ -531,11 +566,73 @@ mod tests {
             (Err(QueryError::Refused), 40, secs(1800)),
         ] {
             assert_eq!(
-                next_delay(outcome, misses),
+                next_delay(outcome, streak),
                 expected,
-                "{outcome:?} {misses}"
+                "{outcome:?} {streak}"
             );
         }
+    }
+
+    #[test]
+    fn a_new_finished_result_is_rechecked_soon_then_less_often() {
+        let mut now = Instant::now();
+        let board = board_at('a', now);
+        for wait in [20, 40, 80, 160, 300, 300] {
+            answer(&board, Ok(Some(CiState::Passed)), now);
+            now += Duration::from_secs(wait - 1);
+            assert!(!is_due(&board, now), "not before {wait} s");
+            now += Duration::from_secs(1);
+            assert!(is_due(&board, now), "after {wait} s");
+        }
+        answer(&board, Ok(Some(CiState::Failed)), now);
+        assert!(
+            is_due(&board, now + Duration::from_secs(20)),
+            "a changed state starts over"
+        );
+    }
+
+    #[test]
+    fn a_remote_ref_change_asks_at_once_though_the_scan_is_the_same() {
+        let now = Instant::now();
+        let root = Path::new(ROOT);
+        let board = board_at('a', now);
+        answer(&board, Ok(None), now);
+        assert!(!is_due(&board, now));
+
+        board.remote_moved(root, now);
+        assert!(is_due(&board, now));
+
+        let claim = board.claim(root, now).expect("due");
+        board.remote_moved(root, now);
+        claim.finish(Ok(None), now);
+        assert!(is_due(&board, now), "the answer may predate the push");
+    }
+
+    #[test]
+    fn a_prompt_rechecks_only_an_old_finished_result() {
+        let start = Instant::now();
+        let root = Path::new(ROOT);
+        let board = board_at('a', start);
+        // Back off to the longest wait, so only a look can make it due.
+        let mut now = start;
+        for wait in [0, 20, 40, 80, 160] {
+            now += Duration::from_secs(wait);
+            answer(&board, Ok(Some(CiState::Passed)), now);
+        }
+        board.looked(root, now + Duration::from_secs(59));
+        assert!(!is_due(&board, now + Duration::from_secs(59)), "too fresh");
+        now += Duration::from_mins(1);
+        assert!(!is_due(&board, now), "nobody looked");
+        board.looked(root, now);
+        assert!(is_due(&board, now));
+
+        let unfinished = board_at('b', start);
+        answer(&unfinished, Ok(None), start);
+        unfinished.looked(root, start + Duration::from_mins(1));
+        assert!(
+            !is_due(&unfinished, start + Duration::from_secs(9)),
+            "no result keeps its own back-off"
+        );
     }
 
     #[test]
