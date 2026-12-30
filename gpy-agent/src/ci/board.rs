@@ -99,6 +99,8 @@ struct Record {
     streak: u32,
     /// When the last answer arrived.
     answered: Option<Instant>,
+    /// The last query failed.
+    failed: bool,
     /// The query in flight.
     job: Option<u64>,
     /// Something changed while a query was in flight: ask again at once.
@@ -114,6 +116,7 @@ impl Record {
             due,
             streak: 0,
             answered: None,
+            failed: false,
             job: None,
             again: false,
             tick: 0,
@@ -322,14 +325,27 @@ impl CiBoard {
         else {
             return false;
         };
-        let state = outcome.unwrap_or(None);
-        let same = record.state == state;
-        let changed = current && !same;
-        record.streak = if same {
+        // One failed query keeps the result, so a hiccup does not blink the
+        // icon; a second clears it, as an old answer may no longer be true.
+        let failed = outcome.is_err();
+        let state = match outcome {
+            Ok(state) => state,
+            Err(_) if !record.failed => record.state,
+            Err(_) => None,
+        };
+        let changed = current && record.state != state;
+        // Failures in a row, or answers in a row with the same state.
+        let repeats = if failed {
+            record.failed
+        } else {
+            !record.failed && record.state == state
+        };
+        record.streak = if repeats {
             record.streak.saturating_add(1)
         } else {
             1
         };
+        record.failed = failed;
         record.state = state;
         record.answered = Some(now);
         record.job = None;
@@ -636,15 +652,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_query_draws_nothing_and_an_answer_ends_the_back_off() {
+    fn a_second_failed_query_draws_nothing_and_an_answer_ends_the_back_off() {
         let mut now = Instant::now();
         let board = board_at('a', now);
         answer(&board, Ok(Some(CiState::Running)), now);
         now += Duration::from_secs(20);
         answer(&board, Err(QueryError::Refused), now);
-        assert_eq!(board.shown(Path::new(ROOT)), None);
+        assert_eq!(
+            board.shown(Path::new(ROOT)),
+            Some(CiState::Running),
+            "one failure keeps the result"
+        );
         now += Duration::from_secs(30);
         answer(&board, Err(QueryError::Refused), now);
+        assert_eq!(board.shown(Path::new(ROOT)), None);
         now += Duration::from_secs(59);
         assert!(!is_due(&board, now), "the wait doubled");
         now += Duration::from_secs(1);

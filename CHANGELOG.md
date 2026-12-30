@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The CI icon catches up sooner: after a push from a branch with no upstream, after late-starting checks, and after a re-run, when it could show the old result for 5 minutes.
 - The `default` theme puts a space after the CI icon, so a terminal no longer shrinks a Nerd Font icon to fit against the end cap.
+- The CI icon no longer blinks off when a single query fails; a second failure in a row still clears it.
 
 ## [0.17.0] - 2026-12-30
 
