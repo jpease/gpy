@@ -89,13 +89,13 @@ or Bash, or its Kubernetes, AWS or Docker modules. GPY has none of these built i
 
 Median time to draw a whole prompt in Zsh on an M4 Max:
 
-| Repository | GPY 0.15 | Starship 1.28 |
+| Repository | GPY 0.17 | Starship 1.28 |
 |---|---:|---:|
-| express (225 files) | 3.4 ms | 13.2 ms |
-| kubernetes (27,597 files) | 3.6 ms | 147 ms |
+| express (225 files) | 3.4 ms | 13.8 ms |
+| kubernetes (27,597 files) | 3.6 ms | 151 ms |
 
 GPY is fast here because the agent has already done the git work. A saved file
-shows up about 140 ms later. Without the agent, Starship is faster on small
+shows up about 135 ms later. Without the agent, Starship is faster on small
 repositories and GPY on large ones.
 
 The agent adds git's untracked cache to a repository's index unless you have set
