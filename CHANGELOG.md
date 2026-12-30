@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-30
+
 ### Added
 - The git segment can show the CI state of the checked-out commit (#236). `git.ci_enabled` turns it on; it is off by default because it uses the network, through `gh` for GitHub and `glab` for GitLab. List self-hosted servers in `git.ci_hosts`; a theme with its own git `format` needs `$ci`. See "CI status" in `docs/user/configuration-reference.md`.
 
@@ -1484,7 +1486,8 @@ repository was public; their notes are not carried over.
 - `install-oneline.sh` installs the Fish, Zsh and Bash scripts from one archive, `gpy-shell-files.tar.gz`, after checking its published SHA-256, instead of downloading each script from a branch or tag unverified. `GPY_VERSION` can therefore only name 0.4.0 or later.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
-[Unreleased]: https://github.com/jpease/gpy/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/jpease/gpy/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/jpease/gpy/releases/tag/v0.17.0
 [0.16.1]: https://github.com/jpease/gpy/releases/tag/v0.16.1
 [0.16.0]: https://github.com/jpease/gpy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/jpease/gpy/releases/tag/v0.15.0
