@@ -7,7 +7,9 @@
 use super::dir_identity;
 #[cfg(unix)]
 use super::tests::tracked_clients;
-use super::tests::{RecordingTarget, no_fault, recording_watcher, test_registry, tracked_worktree};
+use super::tests::{
+    RecordingTarget, init_git_dir, no_fault, recording_watcher, test_registry, tracked_worktree,
+};
 use super::{MultiRepoWatcher, WatchTarget};
 use crate::watcher::WatchRegistry;
 use crate::{Error, Result};
@@ -450,7 +452,7 @@ fn a_replaced_worktree_root_is_rearmed() {
     let root = base.join("work");
     let git_dir = base.join("store");
     std::fs::create_dir_all(&root).expect("root");
-    std::fs::create_dir_all(&git_dir).expect("git dir");
+    init_git_dir(&git_dir);
     let point_at_store = |dir: &Path| {
         std::fs::write(dir.join(".git"), format!("gitdir: {}\n", git_dir.display()))
             .expect(".git pointer");
@@ -649,13 +651,14 @@ fn external_and_common_gitdirs_are_registered_before_they_are_armed() {
     let temp_dir = TempDir::new().expect("temp dir");
     let base = std::fs::canonicalize(temp_dir.path()).expect("canonical base");
     let common = base.join("main.git");
-    std::fs::create_dir_all(common.join("refs")).expect("common refs");
+    init_git_dir(&common);
     let root = base.join("wt");
     std::fs::create_dir_all(&root).expect("worktree root");
     let link_worktree = |name: &str| {
         let admin = common.join("worktrees").join(name);
         std::fs::create_dir_all(&admin).expect("admin dir");
         std::fs::write(admin.join("commondir"), "../..\n").expect("commondir");
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
         std::fs::write(root.join(".git"), format!("gitdir: {}\n", admin.display()))
             .expect(".git pointer");
         admin
@@ -711,9 +714,9 @@ fn failed_rearm_restores_the_previous_watches() {
     let root = base.join("work");
     let old_gitdir = base.join("store-a");
     let new_gitdir = base.join("store-b");
-    for dir in [&root, &old_gitdir, &new_gitdir] {
-        std::fs::create_dir_all(dir).expect("create dir");
-    }
+    std::fs::create_dir_all(&root).expect("create root");
+    init_git_dir(&old_gitdir);
+    init_git_dir(&new_gitdir);
     let point_git_at = |gitdir: &Path| {
         std::fs::write(root.join(".git"), format!("gitdir: {}\n", gitdir.display()))
             .expect(".git pointer");

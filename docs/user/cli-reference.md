@@ -881,7 +881,9 @@ If you turned the agent off, the check reads `Disabled via config (agent.enabled
 
 **Variables.** `GPY_*` variables that are set are listed with their effective value, the agent's under "Agent tuning" and the prompt's under "Prompt environment". An ignored value is a warning. Variables at their default are only counted.
 
-**Plugin performance.** Each enabled script plugin segment runs once, as the prompt would run it: in a clean environment, in the plugin's directory (or the current one when it declares `pwd`), and killed after `timeout_ms`. Doctor reports the time it took, what it would show and why it would be hidden. A segment that prints nothing is not a warning, because empty output hides a segment by design.
+**Plugin performance.** Each enabled script plugin segment runs once, as the prompt would run it: in a clean environment, in the plugin's directory (or the current one when it declares `pwd`), and killed after `timeout_ms`. Doctor reports the time it took, what it would show and why it would be hidden. A segment that prints nothing is not a warning, because empty output hides a segment by design. A script that is killed at `timeout_ms` or cannot be run fails the check, so doctor exits `1`.
+
+**CI status.** With `git.ci_enabled`, run doctor inside a repository to learn why a segment has no CI icon: a remote on a host that is neither `github.com`, `gitlab.com` nor in `git.ci_hosts` is a warning that shows the `ci_hosts` line to set.
 
 On a terminal, section headings are bold, fix commands are bold cyan and default values are dim. `NO_COLOR` or `TERM=dumb` turns this off.
 

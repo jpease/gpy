@@ -9,11 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.17.1] - 2026-12-30
 
+### Upgrading
+- **Breaking:** a `plugin.toml` with an unknown key is now rejected, and the plugin does not load; the error names the key to remove or correct (#386).
+- A `sudo` shell that keeps your environment no longer uses your agent: agent and clients must run as the same user.
+
 ### Security
-- Entering a directory could run a program it shipped. With mise installed, the language version probe used `mise exec`, which trusts the directory's config by itself and then runs what it names; a relative `PATH` entry did the same without mise. GPY may have left directories you visited trusted: review them with `mise trust --show` there, or remove entries under `~/.local/state/mise/trusted-configs`. A config you have not trusted now shows the version found without mise; run `mise trust` to use it.
+- Entering a directory could run a program it shipped, through `mise exec` (which trusts a directory's config by itself) or a relative `PATH` entry (which could also run a shipped `git`). GPY may have left directories you visited trusted: check `mise trust --show` there, or remove entries under `~/.local/state/mise/trusted-configs`.
+- A mise config you have not trusted now shows the version found without mise; run `mise trust` to use it.
+- A repository's own filter drivers, hooks and `gpg.program` no longer run from the prompt, submodules included. Global and system filters such as Git LFS still work.
+- The agent and its clients talk only to processes of the same user, so another user's socket can no longer put text, or commands Bash and Zsh would run, into your prompt.
+- A `.git` file, `.git` symlink or `commondir` pointing at `/`, your home, a parent directory or a non-repository is no longer watched.
+
+### Added
+- With `git.ci_enabled`, `gpy doctor` names a remote host missing from `git.ci_hosts` and shows the line to add (#388).
 
 ### Fixed
 - The CI icon catches up sooner: after a push from a branch with no upstream, after late-starting checks, and after a re-run, when it could show the old result for 5 minutes.
+- `gpy doctor` now exits non-zero when an enabled script segment is killed at `timeout_ms` or cannot be run (#385).
+- Help for `theme import --force` and `palette import --force` no longer mentions plugin palettes, which do not exist (#387).
 - The `default` theme puts a space after the CI icon, so a terminal no longer shrinks a Nerd Font icon to fit against the end cap.
 - The CI icon no longer blinks off when a single query fails; a second failure in a row still clears it.
 

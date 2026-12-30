@@ -58,7 +58,12 @@ fn full_scan_reports_the_head_commit_and_none_before_the_first() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let unborn = fs::canonicalize(dir.path()).expect("canonicalize temp dir");
     let deadline = NativeGitBackend::default_deadline();
-    run_git_until(&unborn, &["init", "-q"], deadline).expect("git init");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&unborn)
+        .status()
+        .expect("run git init");
+    assert!(init.success(), "git init");
     let scan_head = |repo: &Path| {
         NativeGitBackend::get_complete_status(repo, 0, false, Duration::from_secs(10))
             .expect("scan should succeed")

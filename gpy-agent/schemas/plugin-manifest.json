@@ -51,6 +51,7 @@
       "$ref": "#/$defs/GpyVersion"
     }
   },
+  "additionalProperties": false,
   "required": [
     "id",
     "name",
@@ -75,7 +76,8 @@
             }
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "EntryType": {
       "description": "Entry type for a plugin",

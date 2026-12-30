@@ -6,7 +6,7 @@
 
 use crate::cache::InstantPromptCache;
 use crate::env_config::{IPC_COLD_TIMEOUT_MS, IPC_TIMEOUT_MS};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::FileTypeExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub(crate) enum Reply {
     /// A complete, non-empty reply.
     Text(String),
-    /// No agent listening, or agent mode off.
+    /// No agent of this user listening, or agent mode off.
     Unreachable,
     /// Connected, but nothing usable in time: omit, never recompute.
     Late,
@@ -170,8 +170,10 @@ impl Link {
         if send_line(&mut stream, &format!("{request}\n"), budget).is_err() {
             return Reply::Late;
         }
+        // A reply over the cap is cut short, so it has no newline: unusable.
+        let limit = u64::try_from(crate::security::MAX_MESSAGE_SIZE).unwrap_or(u64::MAX);
         let mut reply = String::new();
-        match BufReader::new(stream).read_line(&mut reply) {
+        match BufReader::new(stream.take(limit)).read_line(&mut reply) {
             Ok(_) if reply.ends_with('\n') => {
                 if let Some(dir) = &self.throttle_dir {
                     clear_late_window(dir, self.pid);
@@ -288,7 +290,8 @@ fn send_line(stream: &mut UnixStream, line: &str, budget: Duration) -> std::io::
 enum Connect {
     /// Connected (accepted or queued), in blocking mode again.
     Open(UnixStream),
-    /// Nothing listening, or the socket could not be created.
+    /// Nothing listening, the listener is another user's (nothing may be sent
+    /// to it or read from it), or the socket could not be created.
     Refused,
     /// The agent's accept backlog is full: it is not accepting.
     Busy,
@@ -326,7 +329,7 @@ fn connect_now(socket: &Path) -> Connect {
         Err(Errno::EAGAIN | Errno::EINPROGRESS) => return Connect::Busy,
         Err(_) => return Connect::Refused,
     }
-    if stream.set_nonblocking(false).is_err() {
+    if crate::ipc::peer::verify(&stream).is_err() || stream.set_nonblocking(false).is_err() {
         return Connect::Refused;
     }
     Connect::Open(stream)
@@ -475,6 +478,62 @@ mod tests {
             .read_line(&mut reply)
             .expect("read the reply");
         assert_eq!(reply, "reply\n");
+    }
+
+    /// A listener run by another user gets nothing: no request, and its
+    /// reply never reaches the prompt.
+    #[test]
+    fn another_users_listener_is_sent_nothing_and_is_unreachable() {
+        use std::io::Read as _;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (link, listener) = listening_link(root.path());
+        let _other = crate::ipc::peer::OtherUser::pretend();
+
+        let request = serde_json::json!({"op": "status"});
+        assert_eq!(link.send(&request, Some(50)), Reply::Unreachable);
+        assert!(!link.maybe_refresh(&request, ["git", "git", ""], root.path()));
+
+        let mut connections = 0_u32;
+        while let Ok((mut stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).expect("blocking");
+            let mut received = Vec::new();
+            stream
+                .read_to_end(&mut received)
+                .expect("read to the close");
+            assert!(received.is_empty(), "{received:?}");
+            connections += 1;
+        }
+        assert_eq!(connections, 2, "both reached the listener");
+    }
+
+    /// The reply to one `status` request when the listener answers with
+    /// `len` bytes, newline included.
+    fn reply_of_length(len: usize) -> Reply {
+        use std::io::{Read as _, Write as _};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (link, listener) = listening_link(root.path());
+        listener.set_nonblocking(false).expect("blocking");
+        let agent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = String::new();
+            stream.read_to_string(&mut request).expect("the request");
+            let mut reply = vec![b'a'; len.saturating_sub(1)];
+            reply.push(b'\n');
+            // The client hangs up at its cap.
+            let _ = stream.write_all(&reply);
+        });
+        let reply = link.send(&serde_json::json!({"op": "status"}), Some(5_000));
+        agent.join().expect("the agent thread");
+        reply
+    }
+
+    #[test]
+    fn a_reply_is_read_up_to_the_message_size_cap() {
+        let cap = crate::security::MAX_MESSAGE_SIZE;
+        assert_eq!(reply_of_length(cap), Reply::Text("a".repeat(cap - 1)));
+        assert_eq!(reply_of_length(cap + 1), Reply::Late);
     }
 
     /// A link to a bound socket under `root`, and its listener.

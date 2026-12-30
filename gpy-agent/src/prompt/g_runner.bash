@@ -148,8 +148,8 @@ __gpy_g_prod() {
     {
         set +m
         trap - TERM
-        # builtin and no CDPATH: a cd wrapper of the user (this runs in the
-        # interactive shell under Bash) must not run, nor print into a record.
+        # No CDPATH: an inherited one must not redirect cd, nor make it print
+        # into a record.
         if [[ -n $cwd && $cwd != "$PWD" ]]; then
             CDPATH= builtin cd -- "$cwd" >/dev/null || exit 126
         fi

@@ -40,6 +40,85 @@ fn make_executable(path: &Path) {
 }
 
 #[test]
+fn doctor_fails_when_a_script_segment_times_out() {
+    let sandbox = AgentSandbox::new();
+    let plugin = sandbox.env.plugins_dir().join("slow");
+    for dir in ["segments", "bin"] {
+        std::fs::create_dir_all(plugin.join(dir)).unwrap();
+    }
+    std::fs::write(
+        plugin.join("plugin.toml"),
+        "id = \"slow\"\nname = \"slow\"\nversion = \"0.1.0\"\napi_version = \"v1\"\n\
+         entry_type = \"script\"\nprovided_segments = [\"slow\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("segments/slow.toml"),
+        "command = \"bin/slow.sh\"\ntimeout_ms = 50\n",
+    )
+    .unwrap();
+    std::fs::write(plugin.join("bin/slow.sh"), "sleep 5\n").unwrap();
+    // Discovery refuses group- or world-writable plugin files, whatever the umask.
+    for path in ["", "segments", "bin"] {
+        make_executable(&plugin.join(path));
+    }
+    for path in ["plugin.toml", "segments/slow.toml", "bin/slow.sh"] {
+        make_executable(&plugin.join(path));
+    }
+    sandbox
+        .env
+        .write_config("[ui]\nenabled_segments = [\"slow\"]\n")
+        .unwrap();
+
+    let doctor = sandbox.gpy(&["doctor"]);
+    assert!(
+        doctor.stdout.contains("killed after timeout_ms 50"),
+        "{doctor:?}"
+    );
+    assert_eq!(doctor.exit_code, 1_i32, "{doctor:?}");
+}
+
+#[test]
+fn doctor_names_the_ci_hosts_line_for_an_unlisted_remote() {
+    let sandbox = AgentSandbox::new();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@git.example.com:group/name.git",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    sandbox
+        .env
+        .write_config("[git]\nci_enabled = true\nci_hosts = [\"ghe.example.com=github\"]\n")
+        .unwrap();
+
+    let output = sandbox
+        .env
+        .gpy_command()
+        .arg("doctor")
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ci_hosts = [\"ghe.example.com=github\", \"git.example.com=gitlab\"]"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn doctor_reports_not_running_when_no_agent() {
     let sandbox = AgentSandbox::new();
 

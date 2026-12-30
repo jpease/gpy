@@ -121,6 +121,9 @@ never a bare `sh` from `PATH`.
 ### IPC
 
 - Unix domain socket only, no network listener; mode and directory rules above
+- Both ends verify from the kernel (`getpeereid`/`SO_PEERCRED`) that the peer
+  runs as their own effective user, root included, so the socket and directory
+  permissions are not the only protection (`gpy-agent/src/ipc/peer.rs`)
 - Path validation against directory traversal
 - Messages validated against the protocol schema
   (`gpy-agent/src/ipc/protocol/mod.rs`, `gpy-agent/schemas/`)
@@ -135,19 +138,27 @@ The agent's one repository write and the watcher's probe files
 (`gpy-agent/src/watcher/filesystem/probe.rs`) are described in
 [SECURITY.md](../../SECURITY.md#file-system-access).
 
+Before watching a git directory named by a `.git` file, `.git` symlink or
+`commondir`, the agent requires it to look like a git directory and refuses
+`/`, the home directory and its ancestors, and ancestors of the worktree
+(except the bare repository a linked worktree is nested in).
+
 ### Subprocesses
 
 - Commands are built as argument vectors through `std::process::Command`, so
   repository, branch and path names are passed as arguments and never spliced
   into a shell string.
-- `git` is the program your `PATH` finds, searched by the operating system as
-  for a command you type. GPY trusts it as it trusts `gpy` itself: whoever can
-  put a `git` earlier on your `PATH` runs code at every prompt in a repository.
-  There is one exception, on macOS. When the search ends at Apple's
+- `git` is the first one in an absolute entry of your `PATH`. Relative and
+  empty entries are skipped, and removed from the `PATH` git itself receives,
+  because they are searched from a directory a repository can fill. GPY trusts
+  that `git` as it trusts `gpy` itself: whoever can put a `git` earlier on
+  your `PATH` runs code at every prompt in a repository.
+  There is one shortcut, on macOS. When the search ends at Apple's
   `/usr/bin/git`, a shim that looks up the real binary on every call, GPY runs
   that binary directly: `usr/bin/git` in the developer directory that the
   root-owned `/var/db/xcode_select_link` points at
-  (`gpy-agent/src/git/native/program.rs`). Plain `git` is run instead when:
+  (`gpy-agent/src/git/native/program.rs`). What the search finds is run instead
+  when:
   - `DEVELOPER_DIR`, `TOOLCHAINS` or `SDKROOT` is set, since each changes what
     the shim picks;
   - the link is missing or relative, or its target lacks
@@ -155,8 +166,7 @@ The agent's one repository write and the watcher's probe files
     `usr/bin/git`;
   - the developer directory has a `git` where `xcrun` looks first (the default
     toolchain's or the macOS platform's `usr/bin`);
-  - a relative or empty `PATH` entry, or anything named `git`, comes before
-    `/usr/bin`.
+  - anything named `git` is in an absolute `PATH` entry before `/usr/bin`.
 
   This is a guess at what the shim would run, not a reimplementation of it.
   Git does not receive the `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH`
@@ -176,14 +186,15 @@ The agent's one repository write and the watcher's probe files
 - Every agent `git` command runs with `-c core.fsmonitor=false`, so a
   repository's `core.fsmonitor` command is never run (the agent gets no
   fsmonitor speed-up; an `update-index` may drop the fsmonitor extension from
-  the index, which your next `git` command rebuilds). Hooks are not run by
-  the read commands the agent uses.
-- That flag does not stop every command a repository's config can name: a
-  repository-local `filter.<driver>.clean` or `filter.<driver>.process`
-  that `.gitattributes` assigns to a path still runs when `git status`
-  compares that path's content with the index, as it does for any `git
-  status` in that checkout. The agent does not detect or disable filter
-  drivers, so a prompt in an untrusted checkout can run them.
+  the index, which your next `git` command rebuilds). Every command also sets
+  `core.hooksPath=/dev/null` and `log.showSignature=false`, so no hook
+  (`post-index-change` on the agent's index write included) or `gpg.program`
+  runs.
+- Filter drivers that repository or worktree config mentions (includes among
+  them, submodules too) are redefined for each command that reads content with
+  the system or global definition, or with nothing
+  (`gpy-agent/src/git/native/filters.rs`). A local `lfs.extension.*` also
+  switches off the global LFS filter. This needs git 2.31.
 - With `git.ci_enabled` (off by default) the agent runs `gh` and `glab`, the
   only programs it starts to reach the network. The remote URL is the
   repository's, so it is untrusted (`gpy-agent/src/ci/cli/mod.rs`):

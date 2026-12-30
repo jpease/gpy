@@ -198,7 +198,7 @@ To set it up:
 
 The agent must be running. It uses the environment it was started with, so run `gpy restart` after exporting a new `GH_TOKEN` or `GITLAB_TOKEN`. A theme with its own git `format` needs `$ci` in it; the built-in themes have it.
 
-`github.com` and `gitlab.com` need no `ci_hosts` entry. Any other host is never asked unless you list it, whatever its name. Add the port when the web server uses a non-standard one and the remote URL names it.
+`github.com` and `gitlab.com` need no `ci_hosts` entry. Any other host is never asked unless you list it, whatever its name. Add the port when the web server uses a non-standard one and the remote URL names it. `gpy doctor`, run in the repository, names a host that is not listed.
 
 Nothing is drawn when there is no result: an unpushed commit, no CI, a host that is not listed, a client that is missing or logged out, or no network.
 

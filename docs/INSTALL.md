@@ -359,7 +359,8 @@ gpy doctor
 
 - **Rust**: 1.101 or later
 - **Git**: 2.34 or later. Older git is untested and may let a repository's
-  promisor remote run a program, because it can ignore `GIT_NO_LAZY_FETCH`.
+  promisor remote or filter drivers run a program, because it can ignore
+  `GIT_NO_LAZY_FETCH` and (before 2.31) `GIT_CONFIG_COUNT`.
   Ubuntu 20.04 runs the release binaries, but its stock git (2.25.1) is below
   this minimum.
 - **Shell**: see [Compatibility](user/compatibility.md#shells)

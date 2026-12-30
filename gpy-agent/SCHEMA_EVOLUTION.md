@@ -45,9 +45,11 @@ classes. Before 1.0, a BREAKING change bumps the minor component.
   Downgrades are not supported for theme files: an older GPY ignores
   `extends`, so it rejects an overlay without `[segments]` and `[ui]` and
   loads any other overlay without its base.
-- **Plugin manifests.** `segments/<id>.toml` rejects unknown keys;
-  `plugin.toml` ignores them. A theme's `[segments.<plugin-segment>]` table
-  accepts only style keys.
+- **Plugin manifests.** `plugin.toml` and `segments/<id>.toml` reject unknown
+  keys and name them (`plugin.toml` since 0.17.1). A new manifest key is
+  therefore refused by older releases; a plugin that uses one cannot load
+  there, whatever its `min_gpy_version` says. A theme's
+  `[segments.<plugin-segment>]` table accepts only style keys.
 - **IPC requests.** Every request is one newline-terminated JSON object with an
   `op` field. Unknown fields are ignored. A request the agent refuses (bad or
   control-character JSON, an unknown `op`, a missing field, an invalid or

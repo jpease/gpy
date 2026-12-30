@@ -4,6 +4,8 @@ mod client_pid;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod handlers;
+#[cfg(unix)]
+pub(crate) mod peer;
 pub mod protocol;
 pub mod registry;
 pub mod server;

@@ -175,6 +175,57 @@ fn common_dir_from_worktrees_layout(git_dir: &Path) -> Option<PathBuf> {
     fs::canonicalize(parent.parent()?).ok()
 }
 
+/// The common dir of the worktree at `root`, after checking that its git
+/// directories are safe to watch: `.git` files, `.git` symlinks and
+/// `commondir` pointers come from the repository and can name any directory.
+/// Both paths must be canonical. A real `<root>/.git` that points nowhere else
+/// is always safe. `Ok(None)` when `git_dir` is its own common dir.
+///
+/// # Errors
+/// Returns the directory that must not be watched: `/`, the home directory or
+/// an ancestor of it, an ancestor of `root` (other than the bare repository a
+/// linked worktree is nested in), or one that is no git directory.
+pub(crate) fn watchable_common_dir(
+    root: &Path,
+    git_dir: &Path,
+) -> std::result::Result<Option<PathBuf>, PathBuf> {
+    let common = resolve_common_dir(git_dir);
+    if common.is_none() && git_dir == root.join(".git") {
+        return Ok(None);
+    }
+
+    let home = crate::paths::home_path().map(|home| fs::canonicalize(&home).unwrap_or(home));
+    let covers_home_or_root = |dir: &Path| {
+        dir.parent().is_none()
+            || home
+                .as_deref()
+                .is_some_and(|user_home| user_home.starts_with(dir))
+    };
+    let above_root = |dir: &Path| dir != root && root.starts_with(dir);
+
+    // `symlink_metadata`: an old-style symlink HEAD may point at an unborn ref.
+    if covers_home_or_root(git_dir)
+        || above_root(git_dir)
+        || fs::symlink_metadata(git_dir.join("HEAD")).is_err()
+    {
+        return Err(git_dir.to_path_buf());
+    }
+
+    let shared = common.as_deref().unwrap_or(git_dir);
+    // `git worktree add` inside a bare repository nests the worktree in it.
+    let nested_in_common = git_dir.parent() == Some(shared.join("worktrees").as_path());
+    if covers_home_or_root(shared)
+        || (!nested_in_common && above_root(shared))
+        || fs::symlink_metadata(shared.join("HEAD")).is_err()
+        || !shared.join("objects").is_dir()
+        || !shared.join("refs").is_dir()
+    {
+        return Err(shared.to_path_buf());
+    }
+
+    Ok(common)
+}
+
 /// High-level repository states used for prompt rendering and IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

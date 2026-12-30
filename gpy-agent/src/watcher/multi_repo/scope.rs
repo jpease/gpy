@@ -36,8 +36,9 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
         self.registry.worktree_enabled() && !is_home_or_filesystem_root(git_root)
     }
 
-    /// The repository `cwd` belongs to; `None` when outside any repo or the
-    /// repository filter skips it.
+    /// The repository `cwd` belongs to; `None` when outside any repo, the
+    /// repository filter skips it, or its git directory is not safe to watch
+    /// ([`crate::git::watchable_common_dir`]).
     ///
     /// # Errors
     /// Returns an error if the repository's git directory cannot be resolved.
@@ -64,6 +65,15 @@ impl<T: WatchTarget> MultiRepoWatcher<T> {
                     git_root.display()
                 ))
             })?;
+        if let Err(rejected) = crate::git::watchable_common_dir(&git_root, &git_dir) {
+            debug_log!(
+                "watcher",
+                "Not watching {}: its git metadata points at {}, which is not safe to watch",
+                git_root.display(),
+                rejected.display()
+            );
+            return Ok(None);
+        }
         let watch_worktree = self.worktree_watch_wanted(&git_root);
         Ok(Some(RepoTarget {
             git_root,

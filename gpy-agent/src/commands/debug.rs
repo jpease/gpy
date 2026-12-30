@@ -112,7 +112,7 @@ pub fn prompt() -> Result<()> {
     tokio::runtime::Runtime::new()?.block_on(async {
         let mut stream = timeout(
             Duration::from_millis(CONNECT_TIMEOUT_MS),
-            UnixStream::connect(socket_path),
+            crate::ipc::peer::connect_async(socket_path),
         )
         .await
         .map_err(|_| {

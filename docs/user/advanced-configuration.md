@@ -81,6 +81,10 @@ it.
 
 `gpy status` prints the socket in use.
 
+The agent and its clients talk only to processes running as the same user; anything else on
+the socket counts as no agent. This includes root: a `sudo` shell that keeps your
+environment does not use your agent.
+
 ## Security limits
 
 The agent accepts messages up to 64 KiB and up to 1000 connections per second. These

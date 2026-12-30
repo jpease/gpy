@@ -87,6 +87,18 @@ like this, which means git itself failed:
 `Operation not permitted` after an upgrade means an old agent lost access to the
 directory; `gpy restart` replaces it.
 
+## A Git LFS file shows as modified
+
+GPY never runs a filter driver set in a repository's own config, because an
+unpacked folder could use one to run any program. Filters from your global or
+system Git config still run. A repository set up only with
+`git lfs install --local` therefore may show an LFS file as modified in the
+prompt after its timestamp changes, although `git status` does not. Run
+`git lfs install` once to set the filter globally.
+
+A repository that configures its own Git LFS extension (`lfs.extension.*`) has
+the global LFS filter switched off for it as well.
+
 ## A segment is missing
 
 - **Now and then:** the agent answered too late, so the prompt went ahead without

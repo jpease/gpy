@@ -1,6 +1,9 @@
 //! Which program the git runner executes.
 //!
-//! It is `git`, found on `PATH` by the OS, with one exception. On macOS,
+//! It is the first `git` in an absolute `PATH` entry: a relative one is
+//! searched from a working directory, which a repository can fill. git gets
+//! the same `PATH`, so a program a global filter names is not taken from one
+//! either. There is one shortcut. On macOS,
 //! when that search ends at Apple's `/usr/bin/git`, the runner executes the
 //! binary that shim would run. The shim (`xcrun`) spends about 2.75 ms on
 //! every call finding the same file, and about a second when its lookup
@@ -9,26 +12,47 @@
 //! The developer directory is read only from the root-owned
 //! `/var/db/xcode_select_link`. `DEVELOPER_DIR`, `TOOLCHAINS` or `SDKROOT` in
 //! the environment, a toolchain that ships its own `git`, or a `PATH` search
-//! that may not end at the shim all leave plain `git`. The shim also checks
-//! the Xcode installation and licence; those checks are skipped, so git can
-//! run where the shim would refuse.
+//! that may not end at the shim all run what the search finds. The shim also
+//! checks the Xcode installation and licence; those checks are skipped, so git
+//! can run where the shim would refuse.
 
 use std::path::PathBuf;
+use std::process::Command;
 
-/// The program to run as git.
-pub(super) fn git() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        let lookup = Lookup {
-            var: &|name| std::env::var_os(name),
-            shim: std::path::Path::new("/usr/bin/git"),
-            select_link: std::path::Path::new("/var/db/xcode_select_link"),
-        };
-        if let Some(real) = lookup.behind_shim() {
-            return real;
-        }
+/// A command for git, or `None` when no absolute `PATH` entry holds one.
+pub(super) fn command() -> Option<Command> {
+    let path = std::env::var_os("PATH");
+    // With no `PATH` at all, the directories the OS would search.
+    let mut entries: Vec<PathBuf> = path.as_deref().map_or_else(
+        || vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+        |value| std::env::split_paths(value).collect(),
+    );
+    let listed = entries.len();
+    entries.retain(|entry| entry.is_absolute());
+
+    let mut command =
+        Command::new(behind_shim().or_else(|| crate::process::find_program(&entries, "git"))?);
+    if entries.len() != listed {
+        command.env("PATH", std::env::join_paths(&entries).ok()?);
     }
-    PathBuf::from("git")
+    Some(command)
+}
+
+/// The binary Apple's git shim would run, when that shortcut applies.
+#[cfg(target_os = "macos")]
+fn behind_shim() -> Option<PathBuf> {
+    Lookup {
+        var: &|name| std::env::var_os(name),
+        shim: std::path::Path::new("/usr/bin/git"),
+        select_link: std::path::Path::new("/var/db/xcode_select_link"),
+    }
+    .behind_shim()
+}
+
+/// There is no git shim to see behind.
+#[cfg(not(target_os = "macos"))]
+const fn behind_shim() -> Option<PathBuf> {
+    None
 }
 
 /// Environment variables that change which developer directory or tool the
@@ -83,16 +107,15 @@ impl Lookup<'_> {
             .then_some(git)
     }
 
-    /// Whether a `PATH` search for `git` ends at the shim. A relative or
-    /// empty entry before it, which is searched from the working directory,
-    /// or anything named `git` in an earlier directory, means it may not.
+    /// Whether a search of the absolute `PATH` entries for `git` ends at the
+    /// shim. Anything named `git` in an earlier one means it may not.
     fn shim_is_first_git(&self) -> bool {
         let (Some(path), Some(shim_dir)) = ((self.var)("PATH"), self.shim.parent()) else {
             return false;
         };
         for dir in std::env::split_paths(&path) {
             if !dir.is_absolute() {
-                return false;
+                continue;
             }
             if dir == shim_dir {
                 return self.shim.is_file();
@@ -212,6 +235,15 @@ mod tests {
         // The same directory spelled with a trailing slash.
         let spelled = OsString::from(format!("{}/", mac.at("usr/bin").display()));
         assert_eq!(mac.behind_shim(&[("PATH", spelled)], "link"), real);
+
+        // Relative entries are not searched.
+        for dirs in [
+            &[".", "usr/bin"][..],
+            &["", "usr/bin"],
+            &["relative/bin", "usr/bin"],
+        ] {
+            assert_eq!(mac.with_path(dirs), real, "PATH {dirs:?}");
+        }
     }
 
     #[test]
@@ -225,15 +257,12 @@ mod tests {
         mac.link(&mac.at("gone"), "dangling/git");
         mac.link(&mac.at("usr/bin"), "alias-of-usr-bin");
 
-        let cases: [&[&str]; 10] = [
+        let cases: [&[&str]; 7] = [
             &["brew", "usr/bin"],
             &["dir-named-git", "usr/bin"],
             &["not-executable", "usr/bin"],
             &["dangling", "usr/bin"],
             &["alias-of-usr-bin"],
-            &[".", "usr/bin"],
-            &["", "usr/bin"],
-            &["relative/bin", "usr/bin"],
             &["empty", "brew"],
             &["empty"],
         ];

@@ -355,8 +355,9 @@ server.
 repositories need ([ADR-0003](adr/adr-0003-gix-for-git-operations.md),
 [design-decisions.md](design-decisions.md)). The CLI brings git's own
 optimizations such as `core.untrackedCache`. Every command runs with
-`core.fsmonitor` off; a repository-local `filter.<driver>.clean` or `process`
-command still runs ([security model](security-model.md#subprocesses)).
+`core.fsmonitor`, hooks and signature checks off, and repository-local filter
+drivers are redefined for the commands that read file content
+([security model](security-model.md#subprocesses)).
 
 **Debouncing and cooldown**: the 100 ms debounce turns the several writes of one
 `git commit` into one scan and one signal. The 150 ms cache cooldown skips a

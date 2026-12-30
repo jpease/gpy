@@ -5,6 +5,7 @@
 use super::ConfigReload;
 use super::liveness::{ShutdownWait, wait_for_agent_shutdown, wait_for_socket_release};
 use super::outcome::StatusProbe;
+use crate::ipc::peer;
 use crate::ipc::socket_identity::SocketIdentity;
 use crate::ipc::wire::{Op, decode_control_reply};
 use crate::ipc::{AgentStatus, Response};
@@ -69,12 +70,7 @@ enum PingConnect {
 /// # Errors
 /// A connect failure that is not evidence about the agent (`EACCES`, `EPERM`, ...).
 async fn ping_connect(socket_path: &Path) -> Result<PingConnect> {
-    match tokio::time::timeout(
-        PING_CONNECT_TIMEOUT,
-        tokio::net::UnixStream::connect(socket_path),
-    )
-    .await
-    {
+    match tokio::time::timeout(PING_CONNECT_TIMEOUT, peer::connect_async(socket_path)).await {
         Ok(Ok(stream)) => Ok(PingConnect::Stream(stream)),
         Ok(Err(e)) => match connect_error_class(&e) {
             ConnectErrorClass::NotListening => Ok(PingConnect::Outcome(PingOutcome::NotListening)),
@@ -257,7 +253,7 @@ async fn request_line(
     budget: Duration,
 ) -> std::result::Result<String, RequestFailure> {
     tokio::time::timeout(budget, async {
-        let stream = tokio::net::UnixStream::connect(socket_path)
+        let stream = peer::connect_async(socket_path)
             .await
             .map_err(RequestFailure::Connect)?;
         exchange_line(stream, message)
@@ -500,11 +496,9 @@ impl AgentClient {
                 if attempt > 0 {
                     tokio::time::sleep(STALE_PROBE_BACKOFF).await;
                 }
-                let connect = tokio::time::timeout(
-                    PING_CONNECT_TIMEOUT,
-                    tokio::net::UnixStream::connect(&self.socket),
-                )
-                .await;
+                let connect =
+                    tokio::time::timeout(PING_CONNECT_TIMEOUT, peer::connect_async(&self.socket))
+                        .await;
                 // Accepted, queued, timed out in the queue, or a local
                 // failure: none of them proves the socket stale.
                 let refused = matches!(
@@ -570,6 +564,33 @@ mod tests {
     use std::io::{Error as IoError, ErrorKind, Read, Write};
     use std::path::Path;
     use std::time::Duration;
+
+    /// Another user's listener is neither an agent nor a stale socket to
+    /// remove, and is sent nothing.
+    #[test]
+    fn another_users_listener_is_sent_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("agent.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let client = client_at(&socket_path);
+        let _other = crate::ipc::peer::OtherUser::pretend();
+
+        assert!(client.ping().is_err(), "not evidence about our agent");
+        assert!(client.shutdown().is_err());
+        assert!(client.git_reply(dir.path()).is_err());
+        assert_matches!(client.probe_status(), StatusProbe::Failed(_));
+        assert!(!client.socket_is_stale(), "not ours to remove");
+
+        while let Ok((mut stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).expect("blocking");
+            let mut received = Vec::new();
+            stream
+                .read_to_end(&mut received)
+                .expect("read to the close");
+            assert!(received.is_empty(), "{received:?}");
+        }
+    }
 
     /// The daemon's wire `Response::Ack`, pinned by
     /// `ack_wire_form_is_what_the_json_formatter_emits`.
