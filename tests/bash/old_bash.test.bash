@@ -19,6 +19,7 @@ if "$old" -c '((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[
     # Not a skip: Linux has no such Bash, and the macOS legs run the checks.
     echo "NOTE: no Bash older than 4.4 ($old is newer): the version guard is not exercised"
     test_finish "old Bash guard"
+    exit 0
 fi
 
 version="$("$old" -c 'printf "%s" "$BASH_VERSION"')"
