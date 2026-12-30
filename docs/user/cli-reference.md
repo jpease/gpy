@@ -658,7 +658,17 @@ Enabled clock segment
 
 A built-in segment goes back to its default position: before the next built-in that is listed, else at the end. A plugin segment is added at the end.
 
-Run `gpy segments` for the names; `lang` is accepted for `language`. `username` and `hostname` are bundled plugins that show only in some sessions; see [Bundled `hostname` and `username`](configuration-reference.md#bundled-hostname-and-username).
+**Valid Segments:**
+- `git` - Git repository status
+- `lang` / `language` - Programming language detection
+- `clock` - Current time
+- `duration` - Command execution time
+- `directory` - Current working directory
+- `status` - Whether the previous command succeeded (✔/✖)
+- `username` - Current user name; a bundled script plugin
+- `hostname` - Machine hostname; a bundled script plugin
+
+Segments of your own plugins work too; `gpy segments` lists them. `username` and `hostname` show only in some sessions; see [Bundled `hostname` and `username`](configuration-reference.md#bundled-hostname-and-username).
 
 #### `gpy disable <segment>`
 

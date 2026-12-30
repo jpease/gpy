@@ -9,7 +9,8 @@
 #
 # Documentation is Markdown in the repository root and under docs/ and assets/,
 # and images under docs/ and assets/. Markdown elsewhere can be a fixture or sit
-# beside a tool, and docs/ also holds example plugins, so both count as code.
+# beside a tool, and docs/ also holds example plugins, so both count as code. So
+# does a page the Bash, Fish or Zsh tests read: a docs-only run skips them.
 #
 # stdout (and nothing else): `docs-only=true|false`, ready for $GITHUB_OUTPUT.
 # Any doubt (not a merge commit, a git error, an empty diff) is `false`: the full
@@ -31,6 +32,7 @@ files="$(git -c core.quotePath=true diff --name-only --no-renames 'HEAD^1' HEAD)
 
 while IFS= read -r file; do
     case "$file" in
+        docs/user/cli-reference.md) emit false "$file is read by the shell tests" ;;
         docs/*.md | assets/*.md) ;;
         docs/*.png | docs/*.gif | docs/*.jpg | docs/*.svg) ;;
         assets/*.png | assets/*.gif | assets/*.jpg | assets/*.svg) ;;

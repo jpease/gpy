@@ -83,6 +83,11 @@ pub fn handle_file_event(ctx: &AgentContext, event: &DebouncedEvent, config: &Co
 
             // `event.repo` is canonical, so the cache `*_canonical` fast paths apply.
             let git_root = &event.repo;
+            if names_remote_ref(paths) {
+                ctx.instant_cache
+                    .ci()
+                    .remote_moved(git_root, Instant::now());
+            }
             let paths_hint = git_paths_hint(paths, git_root);
             if paths_hint.is_none() {
                 // HEAD, refs or the index may have moved: a full scan already
@@ -671,6 +676,20 @@ fn note_worktree_change(ctx: &AgentContext, event: &DebouncedEvent) {
     {
         ctx.language_cache.note_worktree_change(&event.repo);
     }
+}
+
+/// Whether a git event names a remote-tracking ref, which a push or fetch
+/// writes. A whole-repository event does not say, so it does not count.
+fn names_remote_ref(paths: &GitPaths) -> bool {
+    paths.as_slice().is_some_and(|changed| {
+        changed.iter().any(|path| {
+            path.components()
+                .zip(path.components().skip(1))
+                .any(|(first, second)| {
+                    first.as_os_str() == "refs" && second.as_os_str() == "remotes"
+                })
+        })
+    })
 }
 
 /// Whether a git event covers a path of the working tree, not only paths

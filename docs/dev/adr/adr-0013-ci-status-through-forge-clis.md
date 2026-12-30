@@ -30,16 +30,16 @@ The instant-prompt cache reads the board when it renders a git entry, and writes
 
 ### Polling
 
-Only commits checked out in a repository with a registered shell are asked about. A 5 s timer in the agent's event loop looks for due queries, and a git scan that finds a new commit, branch or upstream position makes one due at once.
+Only commits checked out in a repository with a registered shell are asked about. A 5 s timer in the agent's event loop looks for due queries. A query is due at once when a git scan finds a new commit, branch or upstream position, or when a remote-tracking ref changes. A prompt that asks the agent about a finished result older than 60 s makes it due too.
 
 | Last answer | Next query |
 |---|---|
 | Running | 20 s |
-| Passed, warnings, failed | 5 min |
+| Passed, warnings, failed | 20 s, doubling to 5 min while unchanged |
 | No result, unknown host, client missing or logged out | 10 s, doubling to 5 min |
 | Query failed (offline, rate-limited, timed out) | 30 s, doubling to 30 min |
 
-At 20 s, one repository costs 180 requests an hour of GitHub's 5000 points. A pipeline appears a few seconds after a push, hence the short first wait after "no result". A failed query draws nothing, because an old answer may no longer be true.
+At 20 s, one repository costs 180 requests an hour of GitHub's 5000 points. A pipeline appears a few seconds after a push, hence the short first wait after "no result"; some of its checks can appear later, hence the short first waits after a finished one. One failed query keeps the last result, so a hiccup does not blink the icon. A second draws nothing, because an old answer may no longer be true.
 
 At most 4 queries run at once, each on a thread of its own rather than on the blocking pool that serves requests.
 

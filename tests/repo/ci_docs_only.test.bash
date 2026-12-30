@@ -65,6 +65,17 @@ classify true README.md
 classify true docs/INSTALL.md docs/dev/adr/adr-0001.md assets/README.md
 classify true docs/user/gallery.md assets/gallery/theme-text.png assets/demo.gif
 
+echo "--- pages the shell tests read ---"
+# A docs-only run skips tests/bash, tests/fish and tests/zsh.
+mapfile -t read_by_shells < <(grep -rhoE '\$\{?ROOT\}?/(docs|assets)/[A-Za-z0-9_./-]+\.md' \
+    "$ROOT/tests/bash" "$ROOT/tests/fish" "$ROOT/tests/zsh" | sed 's|^[^/]*/||' | sort -u)
+if ((${#read_by_shells[@]} == 0)); then
+    fail "found no page read by the shell tests; the search no longer matches them"
+fi
+for page in "${read_by_shells[@]}"; do
+    classify false "$page"
+done
+
 echo "--- anything else ---"
 classify false README.md src/main.rs
 classify false demo/README.md
