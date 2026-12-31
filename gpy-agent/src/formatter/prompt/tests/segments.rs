@@ -276,3 +276,43 @@ fn status_without_format_emits_empty() {
         .expect("render");
     assert_eq!(got, "");
 }
+
+/// The CI icon sits with the branch it reports on, apart from the local counts.
+#[test]
+fn bundled_git_formats_draw_ci_between_the_icon_and_the_branch() {
+    let repo = Response::RepositoryStatus(crate::git::RepositoryStatus {
+        branch: "main".to_owned(),
+        ahead: 0,
+        behind: 0,
+        ahead_capped: false,
+        behind_capped: false,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicts: 0,
+        state: crate::git::RepositoryState::Clean,
+        stash_count: 0,
+        detached: false,
+        stale_error: false,
+        rebase_progress: None,
+    });
+    let mut config = Config::default();
+    config.git.ci_enabled = true;
+    config.git.icons.ci_passed = crate::config::types::Icon::new("ok").ok();
+    for name in ["default", "text", "starship"] {
+        let path = format!(
+            "{}/../config/themes/{name}.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let theme = crate::theme::load::load_theme_from_path(std::path::Path::new(&path))
+            .expect("bundled theme");
+        let rc = RenderContext::new(&config, &theme, SegmentPosition::MIDDLE)
+            .with_ci(Some(crate::ci::CiState::Passed));
+        let text = plain_text(
+            &PromptFormatter::default()
+                .render(&repo, &rc)
+                .expect("render"),
+        );
+        assert!(text.contains("ok main"), "{name}: {text:?}");
+    }
+}
