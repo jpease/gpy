@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The `default` theme puts two spaces between the CI icon and the branch name, so a wide Nerd Font icon does not crowd the name.
+
 ## [0.17.2] - 2026-12-30
 
 ### Changed
