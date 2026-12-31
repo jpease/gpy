@@ -299,7 +299,11 @@ fn bundled_git_formats_draw_ci_between_the_icon_and_the_branch() {
     let mut config = Config::default();
     config.git.ci_enabled = true;
     config.git.icons.ci_passed = crate::config::types::Icon::new("ok").ok();
-    for name in ["default", "text", "starship"] {
+    for (name, expected) in [
+        ("default", "ok  main"),
+        ("text", "ok main"),
+        ("starship", "ok main"),
+    ] {
         let path = format!(
             "{}/../config/themes/{name}.toml",
             env!("CARGO_MANIFEST_DIR")
@@ -313,6 +317,6 @@ fn bundled_git_formats_draw_ci_between_the_icon_and_the_branch() {
                 .render(&repo, &rc)
                 .expect("render"),
         );
-        assert!(text.contains("ok main"), "{name}: {text:?}");
+        assert!(text.contains(expected), "{name}: {text:?}");
     }
 }
