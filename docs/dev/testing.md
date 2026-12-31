@@ -117,8 +117,9 @@ times. The PR gate runs, each as its own job so one failure never hides
 another's verdict:
 
 - the Rust gate (format, strict clippy, nextest, doc tests, `cargo audit`,
-  `cargo deny`, a release build; on macOS that build is `release-dist`, and
-  its `gpy` must link only libSystem);
+  `cargo deny`);
+- the release build; on macOS that build is `release-dist`, and its `gpy` must
+  link only libSystem;
 - the Fish, Bash and Zsh integration suites and the repository invariant
   tests on `ubuntu-latest` and `macos-latest`;
 - the repository checks (licenses, privacy patterns, links, file size), Fish

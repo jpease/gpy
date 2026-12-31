@@ -52,7 +52,7 @@ jobs:
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
-          shared-key: rust
+          shared-key: release
           save-if: "false"
 
       # Head first, then base into the same target directory: the

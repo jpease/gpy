@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Watch a pull request's PR Quality Gate run on jpease/gpy, or any run by ID,
-# until it finishes, then print every job that did not succeed with its
-# check-run annotations. For a pull request it is a run of the head commit at
+# until it has a verdict, then print every job that did not succeed with its
+# check-run annotations. The verdict is the first of: a gating job failing,
+# `gate-result` succeeding, or the run finishing. Jobs named "(non-gating)"
+# are not waited for. For a pull request it is a run of the head commit at
 # start, awaited for about a minute.
 # The annotations carry the reason: a test failure, a timeout, or GitHub
 # never assigning a runner ("not acquired by Runner of type hosted").
@@ -18,7 +20,7 @@
 #        scripts/ci-watch.sh --run <run-id>
 # Environment: GPY_CI_WATCH_RERUNS (see above), GPY_CI_WATCH_POLL (seconds
 # between status polls, default 60).
-# Exit status: 0 when the run succeeded, 1 otherwise, 2 on usage error.
+# Exit status: 0 when gate-result or the run succeeded, 1 otherwise, 2 on usage error.
 set -euo pipefail
 
 repo=jpease/gpy
@@ -62,7 +64,7 @@ run_field() {
 unsuccessful_jobs() {
     gh api "repos/$repo/actions/runs/$run/jobs" --paginate \
         -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
-            | "\(.id)\t\(.conclusion)\t\(.name)\trunner=\(.runner_name // "")"'
+            | "\(.id)\t\(.conclusion // "-")\t\(.name)\trunner=\(.runner_name // "")"'
 }
 
 annotations() {
@@ -89,11 +91,49 @@ only_unacquired() {
     return "$found"
 }
 
+# Prints the verdict the latest attempt's jobs already give, if any: `failed`
+# once a gating job has failed, `passed` once gate-result has succeeded.
+early_verdict() {
+    local job conclusion name verdict=""
+    while IFS=$'\t' read -r job conclusion name; do
+        [[ "$name" != *"(non-gating)"* ]] || continue
+        if grep -qxF -- "$name" <<<"$aggregates"; then
+            [[ "$name" != gate-result || "$conclusion" != success ]] || verdict="${verdict:-passed}"
+        elif [ "$conclusion" = failure ]; then
+            verdict=failed
+        fi
+    done < <(gh api "repos/$repo/actions/runs/$run/jobs" --paginate \
+        -q '.jobs[] | "\(.id)\t\(.conclusion // "-")\t\(.name)"')
+    printf '%s' "$verdict"
+}
+
+# The unsuccessful jobs that gate, each with its annotations.
+report() {
+    unsuccessful_jobs |
+        while IFS=$'\t' read -r job conclusion name runner; do
+            # A job still running has no conclusion and nothing to report.
+            [ "$conclusion" != - ] || continue
+            printf '\n%s [%s] %s (job %s)\n' "$name" "$conclusion" "$runner" "$job"
+            annotations "$job"
+        done
+}
+
 echo "watching run $run${pr:+ (PR $pr)}"
 reruns=0
 while :; do
     # Poll the run itself: `gh run watch` can exit non-zero while jobs still run.
     while [ "$(run_field status)" != completed ]; do
+        case "$(early_verdict)" in
+        passed)
+            echo "run $run: gate-result succeeded"
+            exit 0
+            ;;
+        failed)
+            echo "run $run: a gating job failed; the run is still going:"
+            report
+            exit 1
+            ;;
+        esac
         sleep "$poll"
     done
     conclusion="$(run_field conclusion)"
@@ -118,9 +158,5 @@ while :; do
 done
 
 echo "run $run concluded $conclusion:"
-unsuccessful_jobs |
-    while IFS=$'\t' read -r job conclusion name runner; do
-        printf '\n%s [%s] %s (job %s)\n' "$name" "$conclusion" "$runner" "$job"
-        annotations "$job"
-    done
+report
 exit 1

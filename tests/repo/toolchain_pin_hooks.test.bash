@@ -50,6 +50,7 @@ check_entry() {
 
 echo "--- Rust entry points fail fast naming the override ---"
 check_entry "quality-check --rust-only" ./scripts/quality-check.sh --rust-only
+check_entry "quality-check --release-build" ./scripts/quality-check.sh --release-build
 check_entry "quality-check --clippy" ./scripts/quality-check.sh --clippy
 check_entry "quality-check --fast" ./scripts/quality-check.sh --fast
 check_entry "quality-check --fix" ./scripts/quality-check.sh --fix

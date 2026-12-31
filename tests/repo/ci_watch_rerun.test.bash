@@ -50,7 +50,15 @@ case "$1 $2" in
         echo '[]' | emit
     fi
     ;;
-"run view") emit <"$state/run.$attempt.json" ;;
+"run view")
+    # A watcher that never reaches a verdict must not hang the suite.
+    echo . >>"$state/views"
+    if [[ "$(wc -l <"$state/views")" -ge 50 ]]; then
+        echo '{"status":"completed","conclusion":"timed_out","attempt":1}' | emit
+    else
+        emit <"$state/run.$attempt.json"
+    fi
+    ;;
 "run rerun")
     echo "$((attempt + 1))" >"$state/attempt"
     echo rerun >>"$state/reruns"
@@ -91,7 +99,7 @@ attempt() {
     for job in "$@"; do
         id="${job%%:*}"
         rest="${job#*:}"
-        jobs+="${jobs:+,}{\"id\":$id,\"conclusion\":\"${rest%%:*}\",\"name\":\"${rest#*:}\",\"runner_name\":null}"
+        jobs+="${jobs:+,}{\"id\":$id,\"conclusion\":$(c="${rest%%:*}"; [[ -n "$c" ]] && printf '"%s"' "$c" || echo null),\"name\":\"${rest#*:}\",\"runner_name\":null}"
     done
     printf '{"jobs":[%s]}' "$jobs" >"$state/jobs.$n.json"
 }
@@ -181,6 +189,42 @@ for args in "" "--run"; do
         fail "'ci-watch.sh $args': rc=$rc: $out"
     fi
 done
+
+# running N JOB...: attempt N is still going; a job's conclusion may be empty.
+running() {
+    local n="$1"
+    shift
+    attempt "$n" "" "$@"
+    printf '{"status":"in_progress","conclusion":null,"attempt":%s}' "$n" >"$state/run.$n.json"
+}
+PENDING='14::gate-legs / Shell gate (ubuntu-latest, bash2)'
+
+new_state early_failure
+running 1 "$RUST" "$PENDING"
+watch
+if [[ "$rc" -eq 1 && "$out" == *"Rust gate (ubuntu-latest) [failure]"* && "$out" != *bash2* ]]; then
+    pass "a gating failure is reported while the run is still going"
+else
+    fail "early failure: rc=$rc: $out"
+fi
+
+new_state early_success
+running 1 '12:success:gate-result' '15::Coverage (non-gating)'
+watch
+if [[ "$rc" -eq 0 && "$out" == *"gate-result succeeded"* ]]; then
+    pass "a green gate-result ends the watch before the non-gating jobs do"
+else
+    fail "early success: rc=$rc: $out"
+fi
+
+new_state non_gating_failure
+running 1 '16:failure:Advisory benchmarks (non-gating)' "$PENDING"
+watch
+if [[ "$out" != *"a gating job failed"* && "$(wc -l <"$state/views")" -ge 49 ]]; then
+    pass "a failed non-gating job does not end the watch"
+else
+    fail "non-gating failure: rc=$rc: $out"
+fi
 
 # head_state NAME APPEARS: the branch already has a green run of an older
 # commit; the head commit's run shows up on lookup number APPEARS.
