@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-30
+
 ### Changed
 - The `default` theme puts two spaces between the CI icon and the branch name, so a wide Nerd Font icon does not crowd the name.
 
@@ -1453,6 +1455,7 @@ repository was public; their notes are not carried over.
 - Releases also publish `install-oneline.sh`, `uninstall.sh` and `uninstall.fish` (checksummed and attested like every other asset); the installer's uninstall hint points at them.
 
 [Unreleased]: https://github.com/jpease/gpy/compare/v0.17.0...HEAD
+[0.17.3]: https://github.com/jpease/gpy/releases/tag/v0.17.3
 [0.17.2]: https://github.com/jpease/gpy/releases/tag/v0.17.2
 [0.17.1]: https://github.com/jpease/gpy/releases/tag/v0.17.1
 [0.17.0]: https://github.com/jpease/gpy/releases/tag/v0.17.0
