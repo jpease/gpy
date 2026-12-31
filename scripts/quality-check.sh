@@ -407,6 +407,8 @@ Usage: $0 [OPTION]
     (none)        Full gate: repo checks, shell lint and suites, Rust checks
     --fast        Repo checks, Fish syntax, shellcheck, golden prompts, Rust lint and tests
     --rust-only   fmt, clippy, tests, doc tests, audit, deny, unused dependencies, release build
+    --release-build
+                  Only the release build
     --shell-only [PARTS]
                   Fish lint, shellcheck and the Fish/Bash/Zsh suites (no Rust
                   checks). PARTS limits it to a comma-separated subset of
@@ -423,6 +425,7 @@ A missing fish_indent, shellcheck or cargo-machete (and, under --rust-only,
 cargo-audit or cargo-deny) is skipped locally and fails under CI or when
 GPY_GATE_STRICT=1 is set (\`just check\` sets it).
 
+GPY_GATE_SKIP_RELEASE=1 leaves the release build out of --rust-only.
 GPY_GATE_RELEASE_PROFILE names the Cargo profile of the release build
 (default: release).
 EOF
@@ -472,9 +475,17 @@ case "${1:-}" in
         pushd gpy-agent >/dev/null
         run_rust_lint_and_tests --no-fail-fast
         run_rust_deep_checks
-        run_release_build
+        # CI's Rust leg sets this: its release build is a separate job.
+        [[ -n "${GPY_GATE_SKIP_RELEASE:-}" ]] || run_release_build
         popd >/dev/null
         finish_report "Rust"
+        ;;
+    --release-build)
+        require_pinned_toolchain
+        pushd gpy-agent >/dev/null
+        run_release_build
+        popd >/dev/null
+        finish_report "Release build"
         ;;
     --shell-only)
         if [[ -n "${2:-}" ]]; then

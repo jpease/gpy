@@ -51,7 +51,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Rust leg owns saving the shared cache; the shell legs only restore.
+      # The Rust leg owns saving the debug cache; the shell legs only restore.
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:
@@ -70,13 +70,42 @@ jobs:
       - name: Install shells and shell-suite prerequisites
         uses: ./.github/actions/install-shells
 
-      # The gate's one release build. macOS builds release-dist for the check
-      # below; Linux stays on release, whose dependencies pr-gate.yml's perf
-      # job restores from the cache main saves.
+      # The release build has its own job, so it runs beside the tests.
       - name: Rust toolchain gate
         env:
-          GPY_GATE_RELEASE_PROFILE: ${{ runner.os == 'macOS' && 'release-dist' || 'release' }}
+          GPY_GATE_SKIP_RELEASE: "1"
         run: just check-rust
+
+  release-build:
+    name: Release build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.docs-only && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Its own cache: pr-gate.yml's performance jobs restore the release
+      # dependencies main saves here.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: ${{ inputs.cache }}
+          shared-key: release
+          save-if: ${{ inputs.save-cache }}
+
+      # macOS builds release-dist for the check below; Linux stays on release,
+      # the profile the performance jobs build.
+      - name: Release build
+        env:
+          GPY_GATE_RELEASE_PROFILE: ${{ runner.os == 'macOS' && 'release-dist' || 'release' }}
+        run: ./scripts/quality-check.sh --release-build
 
       # dyld loads every linked framework at exec, so one a dependency pulls
       # in costs every `gpy` start (IOKit and CoreFoundation alone: ~0.8 ms).
@@ -98,9 +127,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three shards of `quality-check.sh --shell-only` per OS, balanced on
-        # measured wall time: the Bash suite in two halves (bash1, bash2),
-        # and everything else. `checks` gives the same result on every
+        # Shards of `quality-check.sh --shell-only`, balanced on measured wall
+        # time: the Bash suite (in two halves on Linux, one job on macOS, where
+        # runner slots are scarce) and everything else. `checks` gives the same result on every
         # platform, so only Linux runs it; every other part runs on both. The
         # lists are for docs-only, for skip-macos-shell, and every shard
         # (tests/repo/ci_gate_shape).
@@ -115,8 +144,7 @@ jobs:
           {"os": "ubuntu-latest", "parts": "bash1"},
           {"os": "ubuntu-latest", "parts": "bash2"},
           {"os": "ubuntu-latest", "parts": "checks,repo,fish,zsh"},
-          {"os": "macos-latest", "parts": "bash1"},
-          {"os": "macos-latest", "parts": "bash2"},
+          {"os": "macos-latest", "parts": "bash1,bash2"},
           {"os": "macos-latest", "parts": "repo,fish,zsh"}
           ]') }}
 

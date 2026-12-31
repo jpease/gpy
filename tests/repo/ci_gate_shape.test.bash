@@ -202,8 +202,12 @@ expect "skip-macos-shell defaults to running every shard" false "$GATE_LEGS" \
 expect "the Rust job runs on both systems, and on Linux for docs-only" \
     '${{ fromJSON(inputs.docs-only && '\''["ubuntu-latest"]'\'' || '\''["ubuntu-latest", "macos-latest"]'\'') }}' \
     "$GATE_LEGS" '.jobs.rust.strategy.matrix.os'
-expect "no caller input can skip the Rust or shell job" "" "$GATE_LEGS" \
-    '[.jobs.rust.if, .jobs.shell.if] | map(select(. != null)) | join(",")'
+# shellcheck disable=SC2016 # a literal GitHub expression, not a shell expansion
+expect "the release build runs where the Rust job does" \
+    '${{ fromJSON(inputs.docs-only && '\''["ubuntu-latest"]'\'' || '\''["ubuntu-latest", "macos-latest"]'\'') }}' \
+    "$GATE_LEGS" '.jobs."release-build".strategy.matrix.os'
+expect "no caller input can skip the Rust, release or shell job" "" "$GATE_LEGS" \
+    '[.jobs.rust.if, .jobs."release-build".if, .jobs.shell.if] | map(select(. != null)) | join(",")'
 
 callers=0
 for wf in .github/workflows/*.yml; do

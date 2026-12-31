@@ -11,6 +11,7 @@ The local quality gate.
 ./scripts/quality-check.sh               # full gate
 ./scripts/quality-check.sh --fast        # repo checks, Fish syntax, shellcheck, golden prompts, Rust lint and tests
 ./scripts/quality-check.sh --rust-only   # fmt, clippy, tests, doc tests, audit, deny, machete, release build
+./scripts/quality-check.sh --release-build   # the release build alone (its own job in CI)
 ./scripts/quality-check.sh --clippy      # clippy only, exactly as the gate runs it (`just lint`)
 ./scripts/quality-check.sh --shell-only  # Fish lint, shellcheck, actionlint, repo invariants, Fish/Bash/Zsh suites
 ./scripts/quality-check.sh --shell-only bash,zsh  # a subset of checks,repo,fish,bash,zsh; bash1 and bash2 are its halves (CI shards by them)
@@ -104,6 +105,6 @@ finds no file fails, as does a `--shell-only` list that names no part.
 | `test-fresh-install.sh` | Install into a stock `ubuntu:24.04` container, render a prompt per shell, then run each `tests/docker/scenarios/*.sh` (upgrades from older releases, `gpy setup` idempotency and more) in a fresh container. |
 | `wsl-smoke.sh [--prompts \| --prompts-only]` | Inside WSL: font detection via `gpy setup`, `gpy-agent oneshot git` on Linux and Windows-drive repos, and optionally the golden prompts for Bash, Zsh and Fish. `GPY_AGENT_BIN` and `GPY_WSL_DRVFS_DIR` override paths. |
 | `install-hooks.sh [--uninstall]` | Install (or remove, failing without `prek`) the prek hook shims from `.pre-commit-config.yaml`. |
-| `ci-watch.sh <pr-number> [run-id]` or `--run <run-id>` | Watch a CI run, print each failed job's annotations, and re-run jobs that never got a runner. |
+| `ci-watch.sh <pr-number> [run-id]` or `--run <run-id>` | Watch a CI run until a gating job fails or `gate-result` passes, print each failed job's annotations, and re-run jobs that never got a runner. |
 | `profile_prompt.py`, `profile_agent.py` | Profile `gpy prompt` startup (macOS only) and the running agent with `samply`. |
 | `gen-language-table.py <languages.yaml> <source-label>` | Regenerate `gpy-agent/src/language/linguist/table.rs`. |
